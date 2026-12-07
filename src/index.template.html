@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>택배 주문 변환</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+
+<!-- 맨 위 노란 테이프 띠: 지금 어느 단계인지 보여준다 -->
+<header class="tape">
+  <ol class="steps" id="steps">
+    <li data-step="1">파일 올리기</li>
+    <li data-step="2">AI 읽기</li>
+    <li data-step="3">확인</li>
+    <li data-step="4">엑셀 내보내기</li>
+  </ol>
+  <button class="tape-btn" id="btnSettings" type="button">설정</button>
+</header>
+
+<main>
+  <h1>택배 주문 변환</h1>
+  <p class="lead">문자 백업 파일을 올리면 주문을 읽어서 대한통운 접수용 엑셀로 바꿔 드려요. 내보내기 전에 한 줄씩 확인하고 고칠 수 있어요.</p>
+
+  <!-- 1단계: 파일 올리기 -->
+  <section id="secLoad">
+    <div class="drop" id="drop">
+      <p class="big">문자 백업 파일을 여기에 끌어다 놓으세요</p>
+      <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). 문자 화면 캡처 사진을 놓아도 돼요.</p>
+      <button class="btn" id="btnPick" type="button">파일 고르기</button>
+      <input type="file" id="fileInput" accept=".xml,.html,.htm,text/xml,text/html,image/*" multiple hidden>
+      <div class="alt">
+        <button class="linkbtn" id="btnPaste" type="button">캡처 사진이나 문자 직접 넣기</button>
+        <button class="linkbtn" id="btnDemo" type="button">예시로 미리 보기</button>
+      </div>
+    </div>
+
+    <div class="loaded card" id="loaded" hidden>
+      <div id="fileInfo"></div>
+      <div class="field">
+        <label for="cutoff">이 시각 뒤에 온 문자를 새 주문으로 읽어요</label>
+        <input type="datetime-local" id="cutoff">
+        <div class="sub">엑셀을 내보내면 그때까지 읽은 시각이 자동으로 기억돼요.</div>
+      </div>
+      <label class="check"><input type="checkbox" id="dualOnly"> 듀얼번호(*77)로 온 대화만 읽기</label>
+      <div class="notice" id="candInfo"></div>
+      <div class="row">
+        <button class="btn" id="btnRead" type="button">AI로 읽기</button>
+        <span class="muted" id="readStatus"></span>
+      </div>
+      <div class="progress" id="progress" hidden><i></i></div>
+    </div>
+  </section>
+
+  <!-- 3단계: 확인 화면 -->
+  <section id="secReview" hidden style="margin-top:26px">
+    <h2>읽은 주문 확인</h2>
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="today" aria-selected="true" type="button">오늘 출고 <span id="nToday">0</span></button>
+      <button class="tab" role="tab" data-tab="hold" aria-selected="false" type="button">보류 <span id="nHold">0</span></button>
+      <button class="tab" role="tab" data-tab="drop" aria-selected="false" type="button">버림 <span id="nDrop">0</span></button>
+      <span class="spacer"></span>
+      <button class="btn ghost small" id="btnAddRow" type="button">줄 추가</button>
+    </div>
+    <div class="review">
+      <div>
+        <div class="tablewrap">
+          <table class="orders">
+            <thead><tr>
+              <th>확인할 점</th><th>품목명</th><th>받는 분</th><th>전화번호</th><th>주소</th><th>박스</th><th>출고</th><th></th>
+            </tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="empty" id="rowsEmpty" hidden>이 칸에는 주문이 없어요.</div>
+        </div>
+        <details class="more" id="detSkipped" hidden>
+          <summary>주문이 아니라고 본 대화 <span id="nSkipped">0</span>개</summary>
+          <div id="skippedList"></div>
+        </details>
+        <details class="more" id="detFailed" hidden open>
+          <summary>읽지 못한 대화 <span id="nFailed">0</span>개</summary>
+          <div id="failedList"></div>
+        </details>
+      </div>
+      <aside class="panel card" id="panel">
+        <h2>원문 대화</h2>
+        <p class="muted" id="panelHint">표에서 줄을 누르면 그 손님과 주고받은 문자가 여기에 보여요.</p>
+        <div id="panelBody"></div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<!-- 4단계: 아래 고정 막대 -->
+<footer class="bar" id="bar" hidden>
+  <div class="count" id="barCount"></div>
+  <button class="btn" id="btnExport" type="button">엑셀 내보내기</button>
+</footer>
+
+<!-- 설정 창 -->
+<dialog id="dlgSettings">
+  <form class="dlg" method="dialog" id="formSettings">
+    <h2>설정</h2>
+    <div class="field">
+      <label for="setKey">Claude API 키</label>
+      <input type="password" id="setKey" autocomplete="off" placeholder="sk-ant-...">
+      <div class="sub">이 컴퓨터의 브라우저에만 저장돼요. 파일 안에는 들어가지 않아요.</div>
+    </div>
+    <div class="field">
+      <label for="setModel">읽는 모델</label>
+      <select id="setModel">
+        <option value="claude-haiku-5-5">빠르고 저렴함 (claude-haiku-5-5)</option>
+        <option value="claude-sonnet-5-5">더 꼼꼼함 (claude-sonnet-5-5)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="setProducts">품목 표기 목록</label>
+      <textarea id="setProducts" placeholder="한 줄에 하나씩. 예)&#10;배오징어 800g 1개는 '배오징어 800-1'로 적는다&#10;갈치 1200g 한 세트를 통으로 보내면 '1200갈치 1셋트(통)'"></textarea>
+      <div class="sub">여기 적은 표기대로 품목명 칸을 채워요. 비워 두면 문자에 적힌 대로 적어요.</div>
+    </div>
+    <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn ghost small" id="btnTest" type="button">연결 시험</button>
+      <span class="muted" id="testStatus"></span>
+    </div>
+    <details>
+      <summary class="muted" style="cursor:pointer">저장된 것 지우기</summary>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn ghost small" id="btnClearCutoff" type="button">기억한 시각 지우기</button>
+        <button class="btn ghost small" id="btnClearHeld" type="button">보류 주문 모두 지우기</button>
+      </div>
+    </details>
+    <div class="actions">
+      <button class="btn ghost" type="button" id="btnSettingsClose">닫기</button>
+      <button class="btn" type="button" id="btnSettingsSave">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 직접 넣기 창: 캡처 사진 또는 붙여넣은 글자 -->
+<dialog id="dlgPaste">
+  <div class="dlg">
+    <h2>캡처 사진이나 문자 직접 넣기</h2>
+    <p class="muted" style="margin:0">백업 파일이 없을 때 쓰는 방법이에요. 문자 화면을 캡처한 사진을 넣거나, 문자 내용을 글자로 붙여넣으세요.</p>
+    <div class="field">
+      <label>문자 화면 캡처</label>
+      <button class="btn ghost small" id="btnShotPick" type="button">캡처 사진 고르기</button>
+      <input type="file" id="shotInput" accept="image/*" multiple hidden>
+      <div class="sub">여러 장, 여러 손님을 한꺼번에 넣어도 돼요. 화면 맨 위의 손님 번호가 보이게 캡처하세요. 사진을 복사해서 이 창에 붙여넣어도 돼요.</div>
+      <div class="shots" id="shotList"></div>
+    </div>
+    <div class="field">
+      <label for="pasteText">문자 내용 (글자로 붙여넣을 때)</label>
+      <textarea id="pasteText" style="min-height:120px"></textarea>
+    </div>
+    <div class="field">
+      <label for="pastePhone">손님 전화번호 (글자로 붙여넣었고 문자에 번호가 없을 때만)</label>
+      <input type="text" id="pastePhone" inputmode="tel" placeholder="010-0000-0000">
+    </div>
+    <div class="actions">
+      <button class="btn ghost" type="button" id="btnPasteClose">닫기</button>
+      <button class="btn" type="button" id="btnPasteRead">AI로 읽기</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 휴대폰에서 원문 대화를 띄우는 창 -->
+<dialog id="dlgThread">
+  <div class="dlg">
+    <h2>원문 대화</h2>
+    <div id="dlgThreadBody"></div>
+    <div class="actions"><button class="btn" type="button" id="btnThreadClose">닫기</button></div>
+  </div>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<!-- 엑셀 파일을 만드는 공개 라이브러리 SheetJS (Apache-2.0 라이선스) -->
+<script>
+/*__XLSX__*/
+</script>
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>

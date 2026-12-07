@@ -1,0 +1,1242 @@
+'use strict';
+/* ============================================================
+   택배 주문 변환 도구
+   하는 일: 문자 백업 파일을 읽는다 → 손님별 대화로 묶는다 →
+           AI가 주문을 읽는다 → 사람이 확인하고 고친다 →
+           대한통운 접수용 엑셀로 내보낸다.
+   ============================================================ */
+
+/* ---------- 1. 기본값 ---------- */
+
+// 브라우저 저장소에 쓰는 이름표들 (이 컴퓨터의 브라우저에만 저장된다)
+const STORE = {
+  key: 'tb_api_key',        // Claude API 키
+  model: 'tb_model',        // 읽는 모델 이름
+  products: 'tb_products',  // 품목 표기 목록
+  cutoff: 'tb_cutoff',      // 지난번에 어디까지 읽었는지 (시각)
+  held: 'tb_held',          // 보류해 둔 주문들
+};
+const DEFAULT_MODEL = 'claude-haiku-5-5';
+const API_URL = 'https://api.anthropic.com/v1/messages';
+const API_VERSION = '2026-10-21'; // Claude API 버전. 문서에 나온 최신 버전이다.
+// 대한통운에 올리는 엑셀의 머리글. 사촌동생이 쓰던 엑셀과 같은 순서다.
+const EXPORT_HEADERS = ['품목명', '받는분성명', '받는분전화번호', '받는분주소(전체, 분할)', '박스수량'];
+const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+const MAX_OLD_MSGS = 40;   // AI에게 참고로 보여줄 예전 문자 개수
+const OLD_DAYS = 120;      // 이보다 오래된 예전 문자는 보여주지 않는다
+const PARALLEL = 4;        // AI에게 한꺼번에 보내는 대화 수
+const SHOT_MAX_SIDE = 1568; // 캡처 사진의 긴 쪽을 이 크기로 줄여서 보낸다 (글자는 읽히고 용량은 줄어든다)
+const SHOTS_PER_CALL = 10;  // 한 번에 AI에게 보내는 캡처 사진 수
+
+// 화면이 기억하는 것들
+const state = {
+  fileName: '',
+  messages: [],     // 파일에서 읽은 문자 전체
+  threads: [],      // 손님 번호별로 묶은 대화
+  rows: [],         // 확인 화면의 주문 줄
+  skipped: [],      // AI가 주문이 아니라고 본 대화
+  failed: [],       // 읽다가 실패한 대화
+  cutoff: null,     // 이 시각 뒤에 온 문자를 새 주문으로 본다
+  fileNewest: null, // 파일 안에서 가장 최근 문자의 시각
+  tab: 'today',     // 지금 보고 있는 칸: today(오늘 출고) / hold(보류) / drop(버림)
+  selectedId: null, // 원문 대화를 보고 있는 줄
+  shots: [],        // 직접 넣기 창에 올려 둔 캡처 사진들
+  reading: false,   // AI가 읽는 중인지
+  demo: false,      // 예시 화면인지
+  nextId: 1,
+};
+
+/* ---------- 2. 작은 도구 함수들 ---------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const pad2 = (n) => String(n).padStart(2, '0');
+const clean = (v) => (v == null ? '' : String(v)).trim();
+
+// 화면 조각(태그)을 만드는 함수. 글자는 항상 textContent로 넣어서 문자 내용이 코드로 실행되지 않게 한다.
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k === 'value') node.value = v;
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else if (v === true) node.setAttribute(k, '');
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+// 날짜를 글자로 바꾸는 함수들
+const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const fmtTime = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const fmtLocalInput = (d) => `${fmtDate(d)}T${fmtTime(d)}`;
+const fmtDayKo = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEK[d.getDay()]}요일`;
+const fmtFull = (d) => `${fmtDate(d)}(${WEEK[d.getDay()]}) ${fmtTime(d)}`;
+const todayStr = () => fmtDate(new Date());
+
+// 브라우저 저장소 읽고 쓰기. 저장소를 못 쓰는 환경에서도 멈추지 않게 감싼다.
+const store = {
+  get(k, fallback = '') { try { const v = localStorage.getItem(k); return v == null ? fallback : v; } catch (e) { return fallback; } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { /* 무시 */ } },
+  getJSON(k, fallback) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } },
+  setJSON(k, v) { return this.set(k, JSON.stringify(v)); },
+};
+
+// 화면 아래에 잠깐 뜨는 알림
+function toast(text, bad = false, ms = 5000) {
+  const node = el('div', { class: 'toast' + (bad ? ' bad' : ''), text });
+  $('#toasts').append(node);
+  setTimeout(() => node.remove(), ms);
+}
+
+// 오류에 종류(code)를 붙여서 상황별로 다르게 안내한다
+class AppError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+/* ---------- 3. 전화번호와 주소 다듬기 ---------- */
+
+// 백업 파일의 번호에서 듀얼번호 표시(*77)와 국가번호를 떼고 숫자만 남긴다
+function normalizeNumber(raw) {
+  let a = clean(raw).replace(/[\s\-()]/g, '');
+  let dual = false;
+  if (a.startsWith('*77')) { dual = true; a = a.slice(3); }
+  if (a.startsWith('+82')) a = '0' + a.slice(3);
+  return { phone: a.replace(/[^\d]/g, ''), dual };
+}
+
+// 010-1234-5678 모양으로 맞춘다. 전화번호처럼 생기지 않았으면 적힌 그대로 둔다.
+function formatPhone(raw) {
+  const d = clean(raw).replace(/\D/g, '');
+  if (/^01[016789]\d{8}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (/^01[016789]\d{7}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  if (/^02\d{7,8}$/.test(d)) return `02-${d.slice(2, d.length - 4)}-${d.slice(-4)}`;
+  if (/^0\d{9,10}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, d.length - 4)}-${d.slice(-4)}`;
+  return clean(raw);
+}
+const isValidPhone = (s) => /^0\d{8,10}$/.test(clean(s).replace(/\D/g, ''));
+// 주소처럼 생겼는지 대강 본다: 어느 정도 길고, 숫자가 있고, 시·군·구·로·길 같은 글자가 있어야 한다
+const looksLikeAddress = (s) => s.replace(/\s/g, '').length >= 8 && /\d/.test(s) && /[시군구도읍면동리로길]/.test(s);
+
+/* ---------- 4. 백업 파일 읽기 ---------- */
+
+// "2026. 12. 7. 오전 11:22:54" 같은 한국식 시각을 읽는다
+function parseKoreanDate(s) {
+  const m = s.match(/(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?\s*(오전|오후)\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (m) {
+    let h = Number(m[5]) % 12;
+    if (m[4] === '오후') h += 12;
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), h, Number(m[6]), Number(m[7] || 0));
+  }
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? null : new Date(t);
+}
+
+// 문자 한 건을 도구가 쓰는 모양으로 정리한다. 본문 앞의 [듀] 표시도 여기서 뗀다.
+function makeMsg(dir, dt, rawAddr, rawBody, isMms) {
+  const { phone, dual } = normalizeNumber(rawAddr);
+  const body = clean(rawBody).replace(/\r\n?/g, '\n').replace(/^\[듀\]\s?/, '').trim();
+  return { dir, dt, phone, dual, body, mms: !!isMms, isNew: false };
+}
+
+// 칸 안의 글자에서 전화번호처럼 생긴 부분을 찾는다 (연락처 이름이 같이 적혀 있어도 번호만 고른다)
+function pickAddress(text) {
+  const found = clean(text).match(/(\*77)?\+?\d[\d\-\s]{6,}\d/g);
+  return found ? found[found.length - 1] : clean(text);
+}
+
+// (가) 보기용 HTML 파일: 유형 / 날짜 / 이름·번호 / 내용 네 칸짜리 표
+function parseHtmlView(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  const out = [];
+  let unread = 0;
+  for (const tr of doc.querySelectorAll('tr')) {
+    const tds = tr.querySelectorAll('td');
+    if (tds.length < 4) continue; // 머리글 줄은 건너뛴다
+    const kind = clean(tds[0].textContent);
+    let dir = null;
+    if (/^(수신|받은|Received)/i.test(kind)) dir = 'in';
+    else if (/^(전송|발신|보낸|Sent)/i.test(kind)) dir = 'out';
+    const dt = parseKoreanDate(clean(tds[1].textContent));
+    if (!dir || !dt) { unread++; continue; }
+    // 사진은 [사진]이라는 글자로, 줄바꿈 태그는 실제 줄바꿈으로 바꾼다
+    const cell = tds[3].cloneNode(true);
+    cell.querySelectorAll('img').forEach((img) => img.replaceWith(doc.createTextNode('[사진]')));
+    cell.querySelectorAll('br').forEach((br) => br.replaceWith(doc.createTextNode('\n')));
+    const isMms = /보낸 사람|받는 사람|From|To:/i.test(kind);
+    out.push(makeMsg(dir, dt, pickAddress(tds[2].textContent), cell.textContent, isMms));
+  }
+  return { messages: out, unread };
+}
+
+// (나) 원본 XML 백업 파일: <sms .../> 와 <mms>...</mms> 로 이루어져 있다
+function parseXmlBackup(text) {
+  // 사진 데이터는 아주 길어서 읽기 전에 지운다 (주문 읽는 데 필요 없다)
+  const slim = text.replace(/\sdata="[^"]{200,}"/g, ' data=""');
+  const doc = new DOMParser().parseFromString(slim, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new AppError('file', '백업 파일을 읽지 못했어요. 파일이 깨졌을 수 있어요.');
+  const out = [];
+  let unread = 0;
+  const toDate = (v) => {
+    let n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (n < 1e11) n *= 1000; // 초 단위로 적힌 경우 밀리초로 바꾼다
+    return new Date(n);
+  };
+  // 일반 문자: type 1은 받은 것, 2는 보낸 것
+  for (const s of doc.querySelectorAll('sms')) {
+    const type = s.getAttribute('type');
+    const dir = type === '1' ? 'in' : type === '2' ? 'out' : null;
+    const dt = toDate(s.getAttribute('date'));
+    if (!dir || !dt) { unread++; continue; }
+    out.push(makeMsg(dir, dt, s.getAttribute('address'), s.getAttribute('body'), false));
+  }
+  // 긴 문자와 사진 문자(MMS): msg_box 1은 받은 것, 2는 보낸 것
+  for (const m of doc.querySelectorAll('mms')) {
+    const box = m.getAttribute('msg_box');
+    const dir = box === '1' ? 'in' : box === '2' ? 'out' : null;
+    const dt = toDate(m.getAttribute('date'));
+    if (!dir || !dt) { unread++; continue; }
+    const parts = [];
+    for (const p of m.querySelectorAll('part')) {
+      const ct = p.getAttribute('ct') || '';
+      if (ct === 'text/plain') parts.push(p.getAttribute('text') || '');
+      else if (ct.startsWith('image/')) parts.push('[사진]');
+    }
+    // 상대 번호: 받은 문자는 보낸 사람(137), 보낸 문자는 받는 사람(151)
+    let addr = '';
+    const want = dir === 'in' ? '137' : '151';
+    for (const a of m.querySelectorAll('addr')) {
+      if (a.getAttribute('type') === want) { addr = a.getAttribute('address') || ''; break; }
+    }
+    if (!addr || /insert-address-token/i.test(addr)) addr = (m.getAttribute('address') || '').split('~')[0];
+    out.push(makeMsg(dir, dt, addr, parts.join('\n'), true));
+  }
+  return { messages: out, unread };
+}
+
+// 파일 내용을 보고 어떤 형식인지 골라서 읽는다
+function parseBackup(text) {
+  if (/<smses[\s>]/.test(text)) return parseXmlBackup(text);
+  if (/<table[\s>]/i.test(text)) return parseHtmlView(text);
+  throw new AppError('file', 'SMS Backup & Restore로 만든 파일이 아닌 것 같아요. .xml 파일이나 보기용 .html 파일을 올려 주세요.');
+}
+
+/* ---------- 5. 손님별 대화로 묶기 ---------- */
+
+function buildThreads() {
+  const map = new Map();
+  for (const m of state.messages) {
+    if (!m.phone) continue;
+    if (!map.has(m.phone)) map.set(m.phone, { key: m.phone, phone: m.phone, dual: false, paste: false, msgs: [], newIn: 0 });
+    const t = map.get(m.phone);
+    t.msgs.push(m);
+    if (m.dual) t.dual = true;
+  }
+  // 붙여넣어서 만든 대화는 파일을 새로 올려도 남겨 둔다
+  const pasted = state.threads.filter((t) => t.paste);
+  state.threads = [...map.values(), ...pasted];
+  for (const t of state.threads) t.msgs.sort((a, b) => a.dt - b.dt);
+  markNew();
+}
+
+// 기준 시각 뒤에 온 문자에 '새 문자' 표시를 한다
+function markNew() {
+  for (const t of state.threads) {
+    t.newIn = 0;
+    for (const m of t.msgs) {
+      m.isNew = t.paste ? true : m.dt > state.cutoff;
+      if (m.isNew && m.dir === 'in') t.newIn++;
+    }
+  }
+}
+
+// AI에게 읽힐 대화: 새로 받은 문자가 하나라도 있는 대화만
+function candidates() {
+  const dualOnly = $('#dualOnly').checked;
+  return state.threads
+    .filter((t) => !t.paste && t.newIn > 0 && (!dualOnly || t.dual))
+    .sort((a, b) => a.msgs.find((m) => m.isNew).dt - b.msgs.find((m) => m.isNew).dt);
+}
+
+/* ---------- 6. AI에게 읽히기 ---------- */
+
+// AI에게 주는 지시문
+const SYSTEM_PROMPT = `너는 수산물 판매자의 택배 주문 정리를 돕는다. 손님과 가게가 주고받은 문자 대화 하나를 읽고, 택배로 보낼 주문을 뽑아 record_orders 도구로 기록한다.
+
+대화 읽는 법
+- 문자마다 앞에 [이전] 또는 [신규]가 붙어 있다. [이전]은 이미 처리가 끝난 예전 문자, [신규]는 이번에 새로 온 문자다.
+- [신규] 문자로 새로 들어온 주문만 기록한다. [이전] 문자에서 이미 끝난 주문은 다시 기록하지 않는다.
+- [이전] 문자는 주소나 받는 사람을 찾는 참고용으로만 쓴다.
+- '가게'가 보낸 문자도 읽는다. 가게가 품목과 금액을 정리해 준 문자, "주소는 같을까요" 같은 확인이 단서가 된다.
+- 가게의 "오늘 출고하겠습니다", "오늘 발송하겠습니다" 같은 문자는 [신규] 주문을 보낸다는 확인이다. 그 문자가 있다고 주문을 빼지 않는다.
+
+주문 나누기
+- 받는 주소 한 곳이 주문 하나다. 손님 한 명이 여러 주소로 보내 달라고 하면 주소마다 주문을 따로 만든다.
+- 같은 주소로 가는 추가 주문("~도 주세요", "추가요")은 새 주문을 만들지 말고 품목을 합치고 flags에 merged를 넣는다.
+- [신규] 문자가 문의, 인사, 감사, 입금 알림, 이미 끝난 주문에 대한 대답뿐이고 새 주문이 없으면 orders를 빈 배열로 둔다.
+
+칸 채우기
+- recipient_name: 받는 사람 이름. 입금자 이름과 받는 사람이 다르면 받는 사람을 쓴다. 닉네임은 이름이 아니다.
+- recipient_phone: 문자에 적힌 받는 사람 전화번호. 적혀 있지 않으면 빈 문자열로 둔다. 지어내지 않는다.
+- address: 손님이 적은 주소를 글자 그대로 옮긴다. 줄바꿈만 띄어쓰기로 바꾼다. 고치거나 보태지 않는다. 주소가 이상하거나 덜 적혔으면 flags에 addr_unclear를 넣는다.
+- 손님이 주소는 지난번과 같다고 하면 [이전] 문자에서 가장 최근 주소와 받는 사람을 가져오고 flags에 addr_from_old를 넣는다. 찾지 못하면 빈 문자열로 두고 addr_unclear를 넣는다.
+- items: 품목과 수량. 손님이나 가게가 말한 대로 "품목 수량"으로 적고 여러 개면 쉼표로 잇는다. 예: "특대하 1, 절단꽃게 3". 손질 요청은 괄호로 붙인다. 예: "갈치 3(토막)". 품목 표기 목록이 주어지면 그 표기를 따른다. 대화에 품목이 없으면 빈 문자열로 두고 flags에 items_missing을 넣는다. 입금액만 보고 품목을 추측하지 않는다.
+- box_count: 박스 수. 따로 말이 없으면 1.
+- nickname: 방송 닉네임이 적혀 있으면 적는다. 없으면 빈 문자열.
+- ship_date: 손님이 출고일이나 받을 날을 지정했으면 출고해야 하는 날짜를 YYYY-MM-DD로 적는다. 택배는 출고 다음 날 도착한다고 본다. "금요일에 받아야 한다"면 목요일이 출고일이다. 가게와 손님이 날짜를 다시 맞췄으면 마지막에 합의한 내용을 따른다. 지정이 없으면 빈 문자열.
+- ship_note: 날짜 지정과 관련해 손님이 한 말을 짧게 옮긴다. 없으면 빈 문자열.
+- reason: 사람이 확인할 때 도움이 되게, 어떻게 읽었는지 한 문장으로 적는다. 헷갈린 점이 있으면 그것을 적는다.
+- 확신이 없는 부분이 있으면 flags에 check를 넣는다.`;
+
+// AI가 답을 적어 내는 양식. 이 양식대로만 답하게 해서 프로그램이 읽기 쉽게 한다.
+const TOOL = {
+  name: 'record_orders',
+  description: '대화에서 읽어낸 택배 주문을 기록한다. 새 주문이 없으면 orders를 빈 배열로 둔다.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      orders: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            recipient_name: { type: 'string', description: '받는 사람 이름' },
+            recipient_phone: { type: 'string', description: '받는 사람 전화번호. 문자에 없으면 빈 문자열' },
+            address: { type: 'string', description: '받는 주소. 적힌 그대로' },
+            items: { type: 'string', description: '품목과 수량' },
+            box_count: { type: 'integer', description: '박스 수' },
+            nickname: { type: 'string', description: '방송 닉네임' },
+            ship_date: { type: 'string', description: '지정된 출고일 YYYY-MM-DD. 없으면 빈 문자열' },
+            ship_note: { type: 'string', description: '날짜 지정에 관해 손님이 한 말' },
+            flags: { type: 'array', items: { type: 'string', enum: ['addr_from_old', 'addr_unclear', 'items_missing', 'merged', 'check'] } },
+            reason: { type: 'string', description: '어떻게 읽었는지 한 문장' },
+          },
+          required: ['recipient_name', 'recipient_phone', 'address', 'items', 'box_count', 'nickname', 'ship_date', 'ship_note', 'flags', 'reason'],
+        },
+      },
+      summary: { type: 'string', description: '이 대화의 새 문자가 무슨 내용인지 한 문장' },
+    },
+    required: ['orders', 'summary'],
+  },
+};
+
+// 캡처 사진으로 읽을 때 덧붙이는 지시문
+const SHOTS_NOTE = `
+
+캡처 사진으로 읽을 때
+- 이번에는 글자 대신 문자 대화 화면을 캡처한 사진이 주어진다. 사진마다 앞에 "캡처 1", "캡처 2" 같은 번호가 붙어 있다.
+- 화면 맨 위에 보이는 번호가 손님 번호다. 앞의 *77은 떼고 customer_phone에 적는다. 번호가 같은 캡처들은 한 손님과의 대화가 이어진 것이니 합쳐서 읽는다. 번호가 다르면 다른 손님이다.
+- 왼쪽 회색 말풍선은 손님이, 오른쪽 색 말풍선은 가게가 보낸 문자다. 말풍선 앞의 [듀]는 무시한다.
+- [이전], [신규] 표시가 없다. 화면의 날짜 구분선과 내용을 보고, 손님별로 가장 최근에 들어온 주문만 기록한다. 그보다 앞서 끝난 주문은 주소를 찾는 참고용으로만 쓴다.
+- 화면이 잘려서 안 보이는 부분은 지어내지 않는다. 잘린 탓에 확실하지 않으면 flags에 check를 넣는다.
+- screens에는 그 주문을 읽는 데 쓴 캡처 번호를 적는다.`;
+
+// 캡처용 답 양식: 기본 양식에 손님 번호와 캡처 번호 칸을 더한 것
+const TOOL_SHOTS = JSON.parse(JSON.stringify(TOOL));
+TOOL_SHOTS.input_schema.properties.orders.items.properties.customer_phone = { type: 'string', description: '화면 맨 위에 보이는 손님 번호. *77은 뗀다' };
+TOOL_SHOTS.input_schema.properties.orders.items.properties.screens = { type: 'array', items: { type: 'integer' }, description: '이 주문을 읽는 데 쓴 캡처 번호들' };
+TOOL_SHOTS.input_schema.properties.orders.items.required.push('customer_phone', 'screens');
+
+// 요청 끝에 붙이는 안내: 양식(도구)을 쓸 수 없는 환경에서는 같은 모양의 JSON 글로 답하게 한다
+const answerGuide = (forShots) => `
+
+답하는 방법: record_orders 도구로 기록한다. 도구를 쓸 수 없으면 설명이나 인사 없이 아래 모양의 JSON 하나만 출력한다.
+{"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","screens":[1]' : ''}}],"summary":""}
+flags에 넣을 수 있는 값: addr_from_old, addr_unclear, items_missing, merged, check. 새 주문이 없으면 orders는 빈 배열.`;
+
+// 대화를 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
+function threadToText(thread) {
+  const oldLimit = new Date(state.cutoff.getTime() - OLD_DAYS * 86400000);
+  const old = thread.msgs.filter((m) => !m.isNew && m.dt >= oldLimit).slice(-MAX_OLD_MSGS);
+  const fresh = thread.msgs.filter((m) => m.isNew);
+  const line = (m) => `[${m.isNew ? '신규' : '이전'}] ${fmtFull(m.dt)} ${m.dir === 'in' ? '손님' : '가게'}:\n${m.body || '(내용 없음)'}`;
+  return [...old, ...fresh].map(line).join('\n\n');
+}
+
+// 캡처 사진 묶음을 AI에게 보낼 요청으로 만든다. 사진마다 앞에 번호를 붙인다.
+function buildShotsPayload(batch) {
+  const now = new Date();
+  const products = clean(store.get(STORE.products));
+  const content = [{ type: 'text', text: `오늘 날짜: ${fmtDate(now)}(${WEEK[now.getDay()]})\n문자 화면 캡처 ${batch.shots.length}장이다.` + (batch.note ? `\n사람이 덧붙인 글: ${batch.note}` : '') }];
+  batch.shots.forEach((shot, i) => {
+    content.push({ type: 'text', text: `캡처 ${i + 1}` });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.data } });
+  });
+  content.push({ type: 'text', text: answerGuide(true).trim() });
+  return {
+    model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
+    max_tokens: 4000,
+    system: SYSTEM_PROMPT + SHOTS_NOTE + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
+    tools: [TOOL_SHOTS],
+    tool_choice: { type: 'tool', name: TOOL_SHOTS.name },
+    messages: [{ role: 'user', content }],
+  };
+}
+
+// AI에게 보낼 요청 내용을 만든다
+function buildPayload(thread) {
+  if (thread.shots && thread.batch) return buildShotsPayload(thread);
+  const now = new Date();
+  const products = clean(store.get(STORE.products));
+  const head = [
+    `오늘 날짜: ${fmtDate(now)}(${WEEK[now.getDay()]})`,
+    `손님 번호: ${thread.phone ? formatPhone(thread.phone) : '알 수 없음'}`,
+  ];
+  if (thread.paste) head.push('참고: 아래는 사람이 문자를 복사해 붙여넣은 것이라 누가 보낸 줄인지 표시가 없다. 내용을 보고 판단한다.');
+  return {
+    model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
+    max_tokens: 3000,
+    system: SYSTEM_PROMPT + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
+    tools: [TOOL],
+    tool_choice: { type: 'tool', name: TOOL.name },
+    messages: [{ role: 'user', content: `${head.join('\n')}\n\n대화:\n${threadToText(thread)}${answerGuide(false)}` }],
+  };
+}
+
+// Claude API를 한 번 부른다. 실패하면 이유에 맞는 안내 문구를 붙여서 알린다.
+async function callClaude(payload) {
+  const key = clean(store.get(STORE.key));
+  if (!key) throw new AppError('no_key', 'API 키가 없어요. 설정에서 넣어 주세요.');
+  let res;
+  try {
+    res = await fetch(API_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': API_VERSION,
+        // 브라우저에서 직접 부를 때 꼭 필요한 표시
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    throw new AppError('network', '인터넷 연결이 안 되거나 브라우저가 요청을 막았어요. 인터넷을 확인하고 설정의 연결 시험을 눌러 보세요.');
+  }
+  if (!res.ok) {
+    let detail = '';
+    try { const j = await res.json(); detail = (j && j.error && j.error.message) || ''; } catch (e) { /* 무시 */ }
+    if (res.status === 401) throw new AppError('auth', 'API 키가 맞지 않아요. 설정에서 다시 확인해 주세요.');
+    if (res.status === 404) throw new AppError('auth', '모델 이름이 맞지 않아요. 설정에서 읽는 모델을 다시 골라 주세요.');
+    if (res.status === 429 || res.status >= 500) throw new AppError('retry', `요청이 잠깐 밀렸어요 (${res.status}).`);
+    if (/credit|balance|billing/i.test(detail)) throw new AppError('auth', 'API 크레딧이 부족해요. Console에서 크레딧을 확인해 주세요.');
+    throw new AppError('api', `요청이 거절됐어요 (${res.status}). ${detail}`);
+  }
+  return res.json();
+}
+
+// 글 속에서 JSON 덩어리를 찾아 읽는다 (```로 감싼 것, 또는 첫 { 부터 마지막 } 까지)
+function jsonFromText(text) {
+  if (!text) return null;
+  const tries = [];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenced) tries.push(fenced[1]);
+  const a = text.indexOf('{');
+  const b = text.lastIndexOf('}');
+  if (a >= 0 && b > a) tries.push(text.slice(a, b + 1));
+  for (const t of tries) { try { return JSON.parse(t); } catch (e) { /* 다음 후보로 */ } }
+  return null;
+}
+
+// AI 답에서 주문 목록을 꺼낸다. 양식(도구)으로 온 답이 기본이고, 글로 온 답이면 그 안의 JSON을 읽는다.
+// 둘 다 아니면 무엇이 왔는지 알 수 있게 오류에 적어 준다.
+function extractResult(data) {
+  const blocks = Array.isArray(data && data.content) ? data.content : [];
+  for (const b of blocks) if (b && b.input && Array.isArray(b.input.orders)) return b.input;
+  const text = blocks.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n');
+  const parsed = jsonFromText(text);
+  if (parsed && Array.isArray(parsed.orders)) return parsed;
+  const kinds = blocks.map((b) => (b && b.type) || '?').join(', ') || '없음';
+  const head = text ? `, 답 앞부분: ${text.replace(/\s+/g, ' ').slice(0, 90)}` : '';
+  throw new AppError('parse', `AI 답을 읽지 못했어요. (끝난 이유: ${(data && data.stop_reason) || '모름'}, 받은 조각: ${kinds}${head})`);
+}
+
+// 대화 하나를 읽는다. 잠깐 밀린 경우에는 조금 기다렸다가 두 번까지 다시 시도한다.
+async function readThread(thread) {
+  const payload = buildPayload(thread);
+  const waits = [2000, 6000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return extractResult(await callClaude(payload));
+    } catch (e) {
+      if (e.code === 'retry' && attempt < waits.length) { await new Promise((r) => setTimeout(r, waits[attempt])); continue; }
+      throw e;
+    }
+  }
+}
+
+// 여러 대화를 몇 개씩 나눠서 읽고, 결과를 주문 줄로 옮긴다
+async function runAI(threads) {
+  if (!threads.length || state.reading) return;
+  state.reading = true;
+  setStep(2);
+  $('#btnRead').disabled = true;
+  const bar = $('#progress');
+  bar.hidden = false;
+  let done = 0;
+  let stopError = null;
+  const queue = threads.slice();
+  const showProgress = () => {
+    bar.firstElementChild.style.width = `${Math.round((done / threads.length) * 100)}%`;
+    $('#readStatus').textContent = `대화 ${threads.length}개 중 ${done}개 읽음`;
+  };
+  showProgress();
+  const worker = async () => {
+    while (queue.length && !stopError) {
+      const t = queue.shift();
+      try {
+        applyResult(t, await readThread(t));
+      } catch (e) {
+        // 키가 틀렸거나 연결이 막힌 경우에는 나머지도 똑같이 실패하므로 여기서 멈춘다
+        if (['auth', 'no_key', 'network'].includes(e.code)) stopError = e;
+        state.failed.push({ thread: t, message: e.message || '알 수 없는 오류' });
+      }
+      done++;
+      showProgress();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, threads.length) }, worker));
+  if (stopError) {
+    for (const t of queue) state.failed.push({ thread: t, message: stopError.message });
+    toast(stopError.message, true, 9000);
+  }
+  state.reading = false;
+  bar.hidden = true;
+  if (state.messages.length) renderCandInfo(); else $('#btnRead').disabled = true;
+  $('#readStatus').textContent = stopError ? '읽다가 멈췄어요.' : `대화 ${threads.length}개를 다 읽었어요.`;
+  showReview();
+}
+
+/* ---------- 7. 주문 줄 만들기와 확인 표시 ---------- */
+
+// 확인 표시의 이름과 색. red는 꼭 볼 것, yellow는 주의, blue는 알림.
+const FLAG = {
+  name_missing: ['이름 없음', 'red'],
+  phone_invalid: ['전화번호 확인', 'red'],
+  addr_missing: ['주소 없음', 'red'],
+  addr_short: ['주소 확인', 'red'],
+  items_missing: ['품목 없음', 'red'],
+  addr_unclear: ['주소 확인', 'red'],
+  check: ['확인 필요', 'red'],
+  phone_from_sender: ['보낸 번호로 채움', 'yellow'],
+  addr_from_old: ['예전 주소 사용', 'yellow'],
+  dup: ['중복 가능', 'yellow'],
+  held_overlap: ['보류 주문과 겹침', 'yellow'],
+  ship_date: ['출고일 지정', 'blue'],
+  merged: ['추가 주문 합침', 'blue'],
+  held_due: ['보류했던 주문', 'blue'],
+};
+// 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
+const DISMISSABLE = ['addr_unclear', 'check', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due'];
+
+function newRow(extra) {
+  return Object.assign({
+    id: state.nextId++, threadKey: '', source: 'manual',
+    items: '', name: '', phone: '', address: '', boxes: 1,
+    shipDate: '', shipNote: '', nickname: '', reason: '',
+    marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
+  }, extra || {});
+}
+
+// AI가 읽은 주문 하나를 표의 한 줄로 바꾼다
+function rowFromAI(thread, o) {
+  const row = newRow({ threadKey: thread.key, source: 'ai' });
+  row.items = clean(o.items);
+  row.name = clean(o.recipient_name);
+  row.address = clean(o.address).replace(/\s*\n\s*/g, ' ');
+  row.boxes = Math.max(1, parseInt(o.box_count, 10) || 1);
+  row.nickname = clean(o.nickname);
+  row.shipNote = clean(o.ship_note);
+  row.reason = clean(o.reason);
+  row.marks = (Array.isArray(o.flags) ? o.flags : []).filter((f) => DISMISSABLE.includes(f));
+  // 받는 사람 번호가 문자에 없으면 문자를 보낸 번호를 넣고 표시해 둔다
+  const phone = clean(o.recipient_phone);
+  if (phone) row.phone = formatPhone(phone);
+  else if (isValidPhone(thread.phone)) { row.phone = formatPhone(thread.phone); row.marks.push('phone_from_sender'); }
+  // 출고일이 지정된 주문: 날짜가 오늘보다 뒤면 보류로 보낸다
+  const sd = clean(o.ship_date);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(sd)) {
+    row.shipDate = sd;
+    row.marks.push('ship_date');
+    if (sd > todayStr()) row.status = 'hold';
+  } else if (row.shipNote && !row.marks.includes('check')) {
+    row.marks.push('check');
+  }
+  return row;
+}
+
+function applyResult(thread, result) {
+  const orders = Array.isArray(result.orders) ? result.orders : [];
+  if (!orders.length) { state.skipped.push({ thread, summary: clean(result.summary) }); return; }
+  if (thread.shots && thread.batch) { applyShotsResult(thread, orders); return; }
+  for (const o of orders) state.rows.push(rowFromAI(thread, o));
+}
+
+// 캡처 묶음의 결과: 손님 번호가 같은 주문끼리 묶어서, 그 손님의 캡처 사진을 원문으로 연결한다
+function applyShotsResult(batch, orders) {
+  const groups = new Map();
+  for (const o of orders) {
+    const phone = normalizeNumber(o.customer_phone).phone;
+    const key = phone || `모름-${groups.size}`;
+    if (!groups.has(key)) groups.set(key, { phone, orders: [], screens: new Set() });
+    const g = groups.get(key);
+    g.orders.push(o);
+    for (const n of Array.isArray(o.screens) ? o.screens : []) if (batch.shots[n - 1]) g.screens.add(n - 1);
+  }
+  for (const g of groups.values()) {
+    // AI가 캡처 번호를 안 적었으면 묶음 전체를 보여준다
+    const shots = g.screens.size ? [...g.screens].sort((a, b) => a - b).map((i) => batch.shots[i]) : batch.shots;
+    const child = { key: `shot-${state.nextId++}`, phone: g.phone, dual: false, paste: true, shots, msgs: [], newIn: 0 };
+    state.threads.push(child);
+    for (const o of g.orders) state.rows.push(rowFromAI(child, o));
+  }
+}
+
+// 줄 하나에 붙일 확인 표시를 계산한다
+function flagsOf(row) {
+  const f = [];
+  if (!clean(row.name)) f.push('name_missing');
+  if (!isValidPhone(row.phone)) f.push('phone_invalid');
+  if (!clean(row.address)) f.push('addr_missing');
+  else if (!looksLikeAddress(row.address)) f.push('addr_short');
+  if (!clean(row.items)) f.push('items_missing');
+  if (row.dup) f.push('dup');
+  if (row.heldOverlap) f.push('held_overlap');
+  for (const m of row.marks) if (!f.includes(m) && !(m === 'addr_unclear' && f.includes('addr_short'))) f.push(m);
+  return f;
+}
+const hasRed = (row) => flagsOf(row).some((k) => FLAG[k][1] === 'red');
+
+// 줄끼리 비교해야 알 수 있는 표시: 같은 번호·같은 주소가 두 번 있는지, 보류해 둔 주문과 같은 손님인지
+function recomputeCross() {
+  const seen = new Map();
+  const heldKeys = new Set(state.rows.filter((r) => r.source === 'held' && r.status !== 'drop').map((r) => r.threadKey));
+  for (const r of state.rows) {
+    r.dup = false;
+    r.heldOverlap = r.status !== 'drop' && r.threadKey !== '' && heldKeys.has(r.threadKey) &&
+      state.rows.some((x) => x !== r && x.threadKey === r.threadKey && x.status !== 'drop' && (x.source === 'held') !== (r.source === 'held'));
+    if (r.status !== 'today') continue;
+    const k = clean(r.phone).replace(/\D/g, '') + '|' + clean(r.address).replace(/\s/g, '');
+    if (k.length < 12) continue;
+    if (seen.has(k)) { r.dup = true; seen.get(k).dup = true; } else seen.set(k, r);
+  }
+}
+
+/* ---------- 8. 보류 주문 저장과 불러오기 ---------- */
+
+// 원문 대화를 조금 떼어 같이 저장한다 (다음 백업 파일에 그 대화가 없어도 볼 수 있게)
+function snapOf(row) {
+  const t = state.threads.find((x) => x.key === row.threadKey);
+  if (!t) return row.snap || null;
+  return t.msgs.slice(-30).map((m) => ({ dir: m.dir, t: m.dt.getTime(), body: m.body, isNew: m.isNew }));
+}
+
+// 보류로 넘긴 줄만 브라우저 저장소에 적어 둔다
+function saveHeld() {
+  if (state.demo) return;
+  const list = state.rows
+    .filter((r) => r.source === 'held' && !r.exported && r.status !== 'drop')
+    .map((r) => ({
+      items: r.items, name: r.name, phone: r.phone, address: r.address, boxes: r.boxes,
+      shipDate: r.shipDate, shipNote: r.shipNote, nickname: r.nickname, reason: r.reason,
+      marks: r.marks.filter((m) => m !== 'held_due'), threadKey: r.threadKey, status: r.status, snap: snapOf(r),
+    }));
+  store.setJSON(STORE.held, list);
+}
+
+// 저장해 둔 보류 주문을 불러온다. 출고일이 됐으면 오늘 출고 칸으로 올린다.
+function loadHeld() {
+  const list = store.getJSON(STORE.held, []);
+  if (!Array.isArray(list)) return;
+  for (const h of list) {
+    const row = newRow(Object.assign({}, h, { source: 'held', marks: Array.isArray(h.marks) ? h.marks.slice() : [] }));
+    const due = (row.shipDate && row.shipDate <= todayStr()) || h.status === 'today';
+    row.status = due ? 'today' : 'hold';
+    if (due) row.marks.push('held_due');
+    state.rows.push(row);
+  }
+}
+
+/* ---------- 9. 화면 그리기 ---------- */
+
+// 맨 위 띠에서 지금 단계를 표시한다
+function setStep(n) {
+  for (const li of document.querySelectorAll('#steps li')) {
+    const s = Number(li.dataset.step);
+    li.classList.toggle('is-now', s === n);
+    li.classList.toggle('is-done', s < n);
+  }
+}
+
+// 파일을 올린 뒤 보여주는 요약
+function renderLoaded() {
+  $('#loaded').hidden = false;
+  const info = $('#fileInfo');
+  info.replaceChildren(
+    el('strong', { text: state.fileName || '붙여넣은 문자' }),
+    el('div', { class: 'muted', text: `대화 ${state.threads.length}개, 문자 ${state.messages.length}건. 가장 최근 문자는 ${state.fileNewest ? fmtFull(state.fileNewest) : '알 수 없음'}.` }),
+  );
+  $('#cutoff').value = fmtLocalInput(state.cutoff);
+  renderCandInfo();
+}
+
+function renderCandInfo() {
+  const n = candidates().length;
+  const box = $('#candInfo');
+  box.classList.toggle('bad', n === 0);
+  box.textContent = n
+    ? `새 문자가 온 대화가 ${n}개 있어요. AI로 읽으면 주문만 골라서 표로 만들어요.`
+    : '이 시각 뒤에 새로 온 문자가 없어요. 시각을 앞으로 당기거나 새 백업 파일을 올려 주세요.';
+  $('#btnRead').disabled = n === 0 || state.reading;
+}
+
+// 확인 화면 전체를 다시 그린다
+function showReview() {
+  $('#secReview').hidden = false;
+  $('#bar').hidden = false;
+  setStep(3);
+  recomputeCross();
+  renderRows();
+  renderLists();
+  renderBar();
+}
+
+// 길이가 긴 칸은 내용에 맞춰 높이를 늘린다
+function autoGrow(area) {
+  area.style.height = 'auto';
+  area.style.height = `${area.scrollHeight + 2}px`;
+}
+
+// 확인 표시(칩)를 그린다. 지울 수 있는 표시는 누르면 사라진다.
+function renderChips(row, holder) {
+  const chips = flagsOf(row).map((k) => {
+    const [label, color] = FLAG[k];
+    const canDismiss = row.marks.includes(k);
+    return el('button', {
+      class: `chip ${color}`, type: 'button', text: label,
+      title: canDismiss ? '확인했으면 눌러서 지우기' : '칸을 고치면 사라져요',
+      disabled: !canDismiss,
+      onclick: () => {
+        row.marks = row.marks.filter((m) => m !== k);
+        if (row.source === 'held') saveHeld();
+        renderChips(row, holder);
+        renderBar();
+      },
+    });
+  });
+  const subs = [];
+  if (row.nickname) subs.push(el('div', { class: 'sub', text: `닉네임 ${row.nickname}` }));
+  if (row.shipNote) subs.push(el('div', { class: 'sub', text: `손님 요청: ${row.shipNote}` }));
+  holder.replaceChildren(el('div', { class: 'chips' }, chips), ...subs);
+}
+
+// 표의 한 줄을 만든다
+function renderRow(row) {
+  const tr = el('tr', { 'data-id': row.id, class: (row.id === state.selectedId ? 'is-selected ' : '') + (row.exported ? 'is-exported' : '') });
+  const flagCell = el('td', { class: 'c-flags', 'data-label': '확인할 점' });
+  renderChips(row, flagCell);
+
+  // 칸 하나를 고칠 때마다 줄의 값을 바꾸고 표시를 다시 계산한다
+  const onEdit = (field, input, required) => () => {
+    row[field] = field === 'boxes' ? Math.max(1, parseInt(input.value, 10) || 1) : input.value;
+    if (required) input.classList.toggle('is-empty', !clean(input.value));
+    if (input.tagName === 'TEXTAREA') autoGrow(input);
+    recomputeCross();
+    refreshChips();
+    renderBar();
+    if (row.source === 'held') saveHeld();
+  };
+  const text = (field, label, cls, opts = {}) => {
+    const input = opts.area
+      ? el('textarea', { rows: 1, 'aria-label': label })
+      : el('input', { type: 'text', 'aria-label': label, inputmode: opts.inputmode });
+    input.value = row[field];
+    input.classList.toggle('is-empty', !clean(row[field]));
+    input.addEventListener('input', onEdit(field, input, true));
+    if (field === 'phone') input.addEventListener('blur', () => { input.value = row.phone = formatPhone(input.value); refreshChips(); });
+    return el('td', { class: cls, 'data-label': label }, input);
+  };
+
+  const boxInput = el('input', { type: 'number', min: 1, 'aria-label': '박스 수량' });
+  boxInput.value = row.boxes;
+  boxInput.addEventListener('input', onEdit('boxes', boxInput, false));
+
+  // 출고 칸: 오늘 출고 / 보류 / 버림. 보류면 날짜를 고를 수 있다.
+  const sel = el('select', { 'aria-label': '출고' },
+    el('option', { value: 'today', text: '오늘 출고' }),
+    el('option', { value: 'hold', text: '보류' }),
+    el('option', { value: 'drop', text: '버림' }));
+  sel.value = row.status;
+  const dateInput = el('input', { type: 'date', 'aria-label': '출고할 날짜', hidden: row.status !== 'hold' });
+  dateInput.value = row.shipDate;
+  sel.addEventListener('change', () => {
+    row.status = sel.value;
+    if (row.source === 'held') saveHeld();
+    recomputeCross(); renderRows(); renderBar();
+  });
+  dateInput.addEventListener('change', () => { row.shipDate = dateInput.value; if (row.source === 'held') saveHeld(); });
+
+  tr.append(
+    flagCell,
+    text('items', '품목명', 'c-items', { area: true }),
+    text('name', '받는 분', 'c-name'),
+    text('phone', '전화번호', 'c-phone', { inputmode: 'tel' }),
+    text('address', '주소', 'c-addr', { area: true }),
+    el('td', { class: 'c-box', 'data-label': '박스' }, boxInput),
+    el('td', { class: 'c-ship', 'data-label': '출고' }, sel, dateInput),
+    el('td', { class: 'c-act' }, el('button', { class: 'btn ghost small', type: 'button', text: '원문', onclick: () => openThread(row, true) })),
+  );
+  // 줄 안의 아무 칸이나 누르면 오른쪽에 원문 대화를 보여준다
+  tr.addEventListener('focusin', () => openThread(row, false));
+  return tr;
+}
+
+function renderRows() {
+  const list = state.rows.filter((r) => r.status === state.tab);
+  const body = $('#rows');
+  body.replaceChildren(...list.map(renderRow));
+  $('#rowsEmpty').hidden = list.length > 0;
+  body.querySelectorAll('textarea').forEach(autoGrow);
+  $('#nToday').textContent = state.rows.filter((r) => r.status === 'today').length;
+  $('#nHold').textContent = state.rows.filter((r) => r.status === 'hold').length;
+  $('#nDrop').textContent = state.rows.filter((r) => r.status === 'drop').length;
+  for (const tab of document.querySelectorAll('.tab')) tab.setAttribute('aria-selected', String(tab.dataset.tab === state.tab));
+}
+
+// 표를 다시 그리지 않고 확인 표시만 새로 고친다 (글자를 치는 중에 칸이 초점을 잃지 않게)
+function refreshChips() {
+  for (const tr of document.querySelectorAll('#rows tr')) {
+    const row = state.rows.find((r) => r.id === Number(tr.dataset.id));
+    if (row) renderChips(row, tr.querySelector('.c-flags'));
+  }
+}
+
+// 아래 막대: 오늘 출고 건수와 박스 수
+function renderBar() {
+  const today = state.rows.filter((r) => r.status === 'today');
+  const boxes = today.reduce((sum, r) => sum + (Number(r.boxes) || 1), 0);
+  const red = today.filter(hasRed).length;
+  $('#barCount').textContent = `오늘 출고 ${today.length}건, 박스 ${boxes}개` + (red ? `, 고칠 줄 ${red}개` : '');
+  $('#btnExport').disabled = today.length === 0;
+}
+
+// 목록에 보여줄 대화 이름: 전화번호가 있으면 번호, 캡처 묶음이면 장수
+const threadLabel = (t) => (t.shots && t.batch ? `캡처 사진 ${t.shots.length}장` : formatPhone(t.phone) || '붙여넣은 문자');
+
+// 주문이 아니라고 본 대화, 읽지 못한 대화 목록
+function renderLists() {
+  const lastNew = (t) => { const m = t.msgs.filter((x) => x.isNew && x.dir === 'in').pop(); return m ? m.body.replace(/\n/g, ' ').slice(0, 60) : ''; };
+  $('#detSkipped').hidden = state.skipped.length === 0;
+  $('#nSkipped').textContent = state.skipped.length;
+  $('#skippedList').replaceChildren(...state.skipped.map((s) => el('div', { class: 'listrow' },
+    el('div', { class: 'grow' }, el('strong', { text: threadLabel(s.thread) }), el('div', { class: 'muted', text: s.summary || lastNew(s.thread) })),
+    el('button', { class: 'btn ghost small', type: 'button', text: '대화 보기', onclick: () => openThread({ threadKey: s.thread.key, reason: s.summary }, true) }),
+    el('button', { class: 'btn ghost small', type: 'button', text: '주문으로 추가', onclick: () => addManualRow(s.thread) }),
+  )));
+  $('#detFailed').hidden = state.failed.length === 0;
+  $('#nFailed').textContent = state.failed.length;
+  $('#failedList').replaceChildren(...state.failed.map((f) => el('div', { class: 'listrow' },
+    el('div', { class: 'grow' }, el('strong', { text: threadLabel(f.thread) }), el('div', { class: 'muted', text: f.message })),
+    el('button', { class: 'btn ghost small', type: 'button', text: '다시 읽기', onclick: () => retryFailed(f) }),
+    el('button', { class: 'btn ghost small', type: 'button', text: '직접 입력', onclick: () => addManualRow(f.thread) }),
+  )));
+}
+
+async function retryFailed(f) {
+  state.failed = state.failed.filter((x) => x !== f);
+  await runAI([f.thread]);
+}
+
+function addManualRow(thread) {
+  const row = newRow({ threadKey: thread ? thread.key : '', phone: thread && isValidPhone(thread.phone) ? formatPhone(thread.phone) : '' });
+  state.rows.push(row);
+  state.tab = 'today';
+  showReview();
+  const tr = document.querySelector(`#rows tr[data-id="${row.id}"]`);
+  if (tr) tr.querySelector('textarea, input').focus();
+}
+
+// 원문 대화를 그린다. 새 문자는 노란 테이프 표시가 붙는다.
+function threadView(row) {
+  const t = state.threads.find((x) => x.key === row.threadKey);
+  const msgs = t ? t.msgs.map((m) => ({ dir: m.dir, dt: m.dt, body: m.body, isNew: m.isNew }))
+    : (row.snap || []).map((m) => ({ dir: m.dir, dt: new Date(m.t), body: m.body, isNew: m.isNew }));
+  const wrap = el('div');
+  if (row.reason) wrap.append(el('div', { class: 'reason', text: `AI가 읽은 방식: ${row.reason}` }));
+  // 캡처 사진으로 읽은 줄은 그 사진을 원문으로 보여준다
+  if (t && t.shots && t.shots.length) {
+    wrap.append(el('div', { class: 'shotview' }, t.shots.map((shot) => el('img', { src: shot.url, alt: '문자 화면 캡처' }))));
+    return wrap;
+  }
+  if (!msgs.length) { wrap.append(el('p', { class: 'muted', text: '이 줄에는 연결된 문자가 없어요.' })); return wrap; }
+  // 예전 문자는 최근 8건만 먼저 보여주고, 나머지는 버튼을 눌러야 보인다
+  const firstNew = msgs.findIndex((m) => m.isNew);
+  const start = Math.max(0, (firstNew < 0 ? msgs.length : firstNew) - 8);
+  const list = el('div', { class: 'msgs' });
+  const draw = (from) => {
+    list.replaceChildren();
+    let day = '';
+    for (const m of msgs.slice(from)) {
+      const d = fmtDayKo(m.dt);
+      if (d !== day) { day = d; list.append(el('div', { class: 'daymark', text: d })); }
+      list.append(el('div', { class: `msg ${m.dir}${m.isNew ? ' is-new' : ''}` }, m.body || '(내용 없음)', el('time', { text: `${m.dir === 'in' ? '손님' : '가게'} ${fmtTime(m.dt)}` })));
+    }
+  };
+  draw(start);
+  if (start > 0) {
+    const more = el('button', { class: 'linkbtn', type: 'button', text: `이전 문자 ${start}건 더 보기`, onclick: () => { draw(0); more.remove(); } });
+    wrap.append(more);
+  }
+  wrap.append(list);
+  return wrap;
+}
+
+// 줄을 누르면 원문 대화를 연다. 넓은 화면은 오른쪽 패널, 휴대폰은 창으로 띄운다.
+function openThread(row, forceDialog) {
+  if (row.id != null) {
+    state.selectedId = row.id;
+    for (const tr of document.querySelectorAll('#rows tr')) tr.classList.toggle('is-selected', Number(tr.dataset.id) === row.id);
+  }
+  const narrow = window.matchMedia('(max-width: 860px)').matches;
+  if (narrow || (forceDialog && row.id == null)) {
+    if (!forceDialog) return; // 휴대폰에서는 '원문' 버튼을 눌렀을 때만 띄운다
+    $('#dlgThreadBody').replaceChildren(threadView(row));
+    $('#dlgThread').showModal();
+    return;
+  }
+  $('#panelHint').hidden = true;
+  $('#panelBody').replaceChildren(threadView(row));
+}
+
+/* ---------- 10. 엑셀 내보내기 ---------- */
+
+function exportExcel() {
+  const today = state.rows.filter((r) => r.status === 'today');
+  if (!today.length) return;
+  // 빈칸이 있으면 내보내지 않고 알려준다
+  const missing = today.filter((r) => !clean(r.items) || !clean(r.name) || !clean(r.phone) || !clean(r.address));
+  if (missing.length) {
+    state.tab = 'today';
+    renderRows();
+    toast(`빈칸이 있는 줄이 ${missing.length}개 있어요. 빨간 칸을 채우거나 그 줄을 보류로 바꿔 주세요.`, true, 8000);
+    const tr = document.querySelector(`#rows tr[data-id="${missing[0].id}"]`);
+    if (tr) { tr.scrollIntoView({ block: 'center' }); const empty = tr.querySelector('.is-empty'); if (empty) empty.focus(); }
+    return;
+  }
+  // 표를 엑셀 한 장으로 만든다. 전화번호는 숫자가 아니라 글자로 넣어야 앞의 0이 지워지지 않는다.
+  const table = [EXPORT_HEADERS, ...today.map((r) => [clean(r.items), clean(r.name), formatPhone(r.phone), clean(r.address).replace(/\s+/g, ' '), Number(r.boxes) || 1])];
+  const sheet = XLSX.utils.aoa_to_sheet(table);
+  sheet['!cols'] = [{ wch: 32 }, { wch: 12 }, { wch: 16 }, { wch: 60 }, { wch: 9 }];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, '택배접수');
+  const name = `대한통운_${todayStr().replace(/-/g, '')}.xlsx`;
+  try {
+    XLSX.writeFile(book, name);
+  } catch (e) {
+    toast('엑셀 파일을 만들지 못했어요. 브라우저가 내려받기를 막았을 수 있어요.', true, 8000);
+    return;
+  }
+
+  // 내보낸 뒤 정리: 보낸 줄은 흐리게, 보류 줄은 저장, 어디까지 읽었는지 기억
+  for (const r of today) r.exported = true;
+  for (const r of state.rows) if (r.status === 'hold') r.source = 'held';
+  saveHeld();
+  if (!state.demo && state.fileNewest) store.set(STORE.cutoff, String(state.fileNewest.getTime()));
+  setStep(4);
+  renderRows();
+  const held = state.rows.filter((r) => r.status === 'hold').length;
+  const red = today.filter(hasRed).length;
+  toast(`${name} 파일을 내려받았어요. ${today.length}건이 들어 있어요.` + (held ? ` 보류 ${held}건은 저장해 뒀어요.` : '') + (red ? ` 빨간 표시가 남은 줄이 ${red}개 있으니 올리기 전에 한 번 더 봐 주세요.` : ''), false, 9000);
+}
+
+/* ---------- 11. 파일 올리기, 붙여넣기, 예시 ---------- */
+
+// 새 파일을 올리면 이전에 읽은 내용은 비우고 보류 주문만 남긴다
+function resetSession() {
+  const pastedRows = state.rows.filter((r) => /^(paste|shot)-/.test(String(r.threadKey)) && !r.exported);
+  state.rows = [];
+  state.demo = false;
+  loadHeld();
+  state.rows.push(...pastedRows);
+  state.skipped = []; state.failed = []; state.selectedId = null;
+  $('#panelBody').replaceChildren(); $('#panelHint').hidden = false;
+}
+
+function useMessages(messages, fileName) {
+  resetSession();
+  state.fileName = fileName;
+  state.messages = messages;
+  state.fileNewest = messages.reduce((mx, m) => (!mx || m.dt > mx ? m.dt : mx), null);
+  // 기준 시각: 지난번에 기억해 둔 시각. 없으면 가장 최근 문자 전날 낮 12시.
+  const saved = Number(store.get(STORE.cutoff, ''));
+  if (saved > 0) state.cutoff = new Date(saved);
+  else { const d = new Date(state.fileNewest); d.setDate(d.getDate() - 1); d.setHours(12, 0, 0, 0); state.cutoff = d; }
+  buildThreads();
+  // 듀얼번호로 온 대화가 하나라도 있으면 그것만 읽게 기본으로 켠다 (개인 문자가 AI에 가지 않게)
+  $('#dualOnly').checked = state.threads.some((t) => t.dual);
+  renderLoaded();
+  if (state.rows.length) showReview(); else setStep(1);
+}
+
+async function loadFile(file) {
+  try {
+    const text = await file.text();
+    const { messages, unread } = parseBackup(text);
+    if (!messages.length) throw new AppError('file', '파일에서 문자를 찾지 못했어요.');
+    useMessages(messages, file.name);
+    if (unread) toast(`읽지 못한 줄이 ${unread}개 있어요. 나머지는 정상으로 읽었어요.`, true);
+  } catch (e) {
+    toast(e.message || '파일을 읽지 못했어요.', true, 8000);
+  }
+}
+
+// 캡처 사진 한 장을 줄여서 AI에게 보낼 수 있는 글자(base64)로 바꾼다
+async function fileToShot(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const url = canvas.toDataURL('image/jpeg', 0.85);
+  return { name: file.name || '캡처', url, data: url.split(',')[1] };
+}
+
+// 고른 사진들을 직접 넣기 창의 목록에 더한다
+async function addShots(files) {
+  const images = [...files].filter((f) => f.type.startsWith('image/'));
+  for (const f of images) {
+    try { state.shots.push(await fileToShot(f)); }
+    catch (e) { toast(`${f.name || '사진'}을 읽지 못했어요. 캡처 사진(PNG, JPG)인지 확인해 주세요.`, true); }
+  }
+  renderShotList();
+}
+
+// 창 안에 작은 사진으로 보여준다. x를 누르면 뺀다.
+function renderShotList() {
+  $('#shotList').replaceChildren(...state.shots.map((shot, i) => el('div', { class: 'shot' },
+    el('img', { src: shot.url, alt: `캡처 ${i + 1}` }),
+    el('button', { type: 'button', text: '×', 'aria-label': `캡처 ${i + 1} 빼기`, onclick: () => { state.shots.splice(i, 1); renderShotList(); } }),
+  )));
+}
+
+// 캡처 사진들을 열 장씩 묶어서 AI에게 읽힌다
+async function readShots(note) {
+  const batches = [];
+  for (let i = 0; i < state.shots.length; i += SHOTS_PER_CALL) {
+    const batch = { key: `shots-${state.nextId++}`, phone: '', dual: false, paste: true, batch: true, note, shots: state.shots.slice(i, i + SHOTS_PER_CALL), msgs: [], newIn: 0 };
+    state.threads.push(batch);
+    batches.push(batch);
+  }
+  state.shots = [];
+  renderShotList();
+  await runAI(batches);
+}
+
+// 직접 넣기 창의 'AI로 읽기': 캡처 사진이 있으면 사진으로, 없으면 붙여넣은 글자로 읽는다
+async function readPasted() {
+  const text = clean($('#pasteText').value);
+  if (!text && !state.shots.length) { toast('캡처 사진을 넣거나 문자 내용을 붙여넣어 주세요.', true); return; }
+  if (!clean(store.get(STORE.key))) { $('#dlgPaste').close(); openSettings(); toast('먼저 API 키를 넣어 주세요.', true); return; }
+  if (state.shots.length) {
+    if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
+    $('#pasteText').value = ''; $('#pastePhone').value = '';
+    $('#dlgPaste').close();
+    $('#loaded').hidden = false;
+    if (!state.messages.length) {
+      $('#fileInfo').replaceChildren(el('strong', { text: '캡처 사진' }));
+      $('#candInfo').textContent = '캡처 사진을 읽어요. 백업 파일을 올리면 여러 대화를 한꺼번에 읽을 수 있어요.';
+    }
+    await readShots(text);
+    return;
+  }
+  const phone = normalizeNumber($('#pastePhone').value).phone;
+  if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
+  const now = new Date();
+  const thread = { key: `paste-${state.nextId++}`, phone, dual: false, paste: true, newIn: 1,
+    msgs: [{ dir: 'in', dt: now, phone, dual: false, body: text, mms: false, isNew: true }] };
+  state.threads.push(thread);
+  $('#pasteText').value = ''; $('#pastePhone').value = '';
+  $('#dlgPaste').close();
+  $('#loaded').hidden = false;
+  if (!state.messages.length) {
+    $('#fileInfo').replaceChildren(el('strong', { text: '붙여넣은 문자' }));
+    $('#candInfo').textContent = '붙여넣은 문자를 읽어요. 백업 파일을 올리면 여러 대화를 한꺼번에 읽을 수 있어요.';
+  }
+  await runAI([thread]);
+}
+
+// 예시 화면: 실제 손님이 아닌 지어낸 주문으로 화면이 어떻게 생겼는지 보여준다 (AI를 부르지 않는다)
+function loadDemo() {
+  resetSession();
+  state.rows = [];
+  state.threads = [];
+  state.demo = true;
+  const base = new Date(); base.setHours(9, 0, 0, 0);
+  const at = (dayOffset, h, mi) => { const d = new Date(base); d.setDate(d.getDate() + dayOffset); d.setHours(h, mi, 0, 0); return d; };
+  const msg = (phone, dir, dt, body) => ({ dir, dt, phone, dual: true, body, mms: false, isNew: false });
+  const A = '01000001111', B = '01000002222', C = '01000003333', D = '01000004444';
+  state.messages = [
+    msg(A, 'in', at(-1, 21, 10), '특대하 1개 주문이요\n홍길동 010-0000-1111\n예시시 보기구 가상로 12, 101동 202호\n입금했습니다'),
+    msg(A, 'out', at(0, 9, 5), '오늘 출고하겠습니다 감사합니다'),
+    msg(B, 'in', at(-20, 20, 0), '예시도 샘플군 모의면 연습길 34 김예시'),
+    msg(B, 'in', at(-1, 21, 30), '절단꽃게 2키로 주문할게요'),
+    msg(B, 'out', at(-1, 21, 31), '주소는 지난번과 같을까요?'),
+    msg(B, 'in', at(-1, 21, 32), '네 같아요. 입금했습니다'),
+    msg(C, 'in', at(-1, 22, 0), '이미리 010-0000-3333\n예시시 시범구 견본로 56 본보기아파트 3동 404호'),
+    msg(C, 'in', at(-1, 22, 1), '닉네임 바다사랑 입니다. 109000원 입금했어요'),
+    msg(D, 'in', at(-1, 22, 40), 'A급대하 주문입니다. 금요일 출고 부탁드려요\n박보기 010-0000-4444\n예시도 가상시 연습동 78-9'),
+    msg(D, 'out', at(0, 9, 10), '네 금요일에 출고하겠습니다'),
+  ];
+  state.fileName = '예시 화면 (실제 주문이 아니에요)';
+  state.fileNewest = at(0, 9, 10);
+  state.cutoff = at(-1, 12, 0);
+  buildThreads();
+  $('#dualOnly').checked = true;
+  renderLoaded();
+  // 금요일이 며칠인지 계산해서 예시 보류 주문에 넣는다
+  const fri = new Date(); fri.setDate(fri.getDate() + ((5 - fri.getDay() + 7) % 7 || 7));
+  const T = (p) => state.threads.find((t) => t.key === p);
+  applyResult(T(A), { summary: '', orders: [{ recipient_name: '홍길동', recipient_phone: '010-0000-1111', address: '예시시 보기구 가상로 12, 101동 202호', items: '특대하 1', box_count: 1, nickname: '', ship_date: '', ship_note: '', flags: [], reason: '문자 한 통에 이름, 전화, 주소, 품목이 모두 있었다.' }] });
+  applyResult(T(B), { summary: '', orders: [{ recipient_name: '김예시', recipient_phone: '', address: '예시도 샘플군 모의면 연습길 34', items: '절단꽃게 2kg', box_count: 1, nickname: '', ship_date: '', ship_note: '', flags: ['addr_from_old'], reason: '주소가 지난번과 같다고 해서 예전 문자의 주소를 가져왔다.' }] });
+  applyResult(T(C), { summary: '', orders: [{ recipient_name: '이미리', recipient_phone: '010-0000-3333', address: '예시시 시범구 견본로 56 본보기아파트 3동 404호', items: '', box_count: 1, nickname: '바다사랑', ship_date: '', ship_note: '', flags: ['items_missing'], reason: '닉네임과 입금액만 있고 품목은 문자에 없었다.' }] });
+  applyResult(T(D), { summary: '', orders: [{ recipient_name: '박보기', recipient_phone: '010-0000-4444', address: '예시도 가상시 연습동 78-9', items: 'A급대하 1', box_count: 1, nickname: '', ship_date: fmtDate(fri), ship_note: '금요일 출고 부탁', flags: [], reason: '손님이 금요일 출고를 요청했고 가게가 그렇게 답했다.' }] });
+  $('#readStatus').textContent = '예시 화면이에요. 지어낸 주문이라 내보내도 기록에 남지 않아요.';
+  showReview();
+}
+
+/* ---------- 12. 설정 창 ---------- */
+
+function openSettings() {
+  $('#setKey').value = store.get(STORE.key);
+  const model = store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL;
+  const sel = $('#setModel');
+  // 목록에 없는 모델 이름이 저장돼 있으면 목록에 덧붙여서 보여준다
+  if (![...sel.options].some((o) => o.value === model)) sel.append(el('option', { value: model, text: model }));
+  sel.value = model;
+  $('#setProducts').value = store.get(STORE.products);
+  $('#testStatus').textContent = '';
+  $('#dlgSettings').showModal();
+}
+
+function saveSettings() {
+  const ok = store.set(STORE.key, clean($('#setKey').value));
+  store.set(STORE.model, $('#setModel').value);
+  store.set(STORE.products, $('#setProducts').value);
+  return ok;
+}
+
+// 아주 짧은 요청을 보내서 키와 연결이 되는지 확인한다
+async function testConnection() {
+  saveSettings();
+  const status = $('#testStatus');
+  status.textContent = '확인하는 중...';
+  try {
+    await callClaude({ model: $('#setModel').value, max_tokens: 16, messages: [{ role: 'user', content: '연결 확인입니다. "확인"이라고만 답하세요.' }] });
+    status.textContent = '연결됐어요. 이대로 쓰면 돼요.';
+  } catch (e) {
+    status.textContent = e.message;
+  }
+}
+
+/* ---------- 13. 버튼과 화면을 연결하기 ---------- */
+
+// 올린 파일이 사진이면 캡처로, 아니면 백업 파일로 다룬다
+async function takeFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const images = files.filter((f) => f.type.startsWith('image/'));
+  if (images.length) {
+    await addShots(images);
+    if (!$('#dlgPaste').open) $('#dlgPaste').showModal();
+    return;
+  }
+  loadFile(files[0]);
+}
+
+function init() {
+  loadHeld();
+  setStep(1);
+
+  // 파일 고르기와 끌어다 놓기
+  const drop = $('#drop');
+  $('#btnPick').addEventListener('click', () => $('#fileInput').click());
+  $('#fileInput').addEventListener('change', (e) => { takeFiles(e.target.files); e.target.value = ''; });
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('is-over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('is-over'); }));
+  drop.addEventListener('drop', (e) => takeFiles(e.dataTransfer.files));
+  // 화면 아무 데나 놓아도 브라우저가 파일을 열어 버리지 않게 막는다
+  ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => e.preventDefault()));
+
+  // 기준 시각과 듀얼번호 선택이 바뀌면 읽을 대화를 다시 센다
+  $('#cutoff').addEventListener('change', (e) => {
+    const d = new Date(e.target.value);
+    if (Number.isNaN(d.getTime())) return;
+    state.cutoff = d; markNew(); renderCandInfo();
+  });
+  $('#dualOnly').addEventListener('change', renderCandInfo);
+
+  // AI로 읽기: 키가 없으면 설정부터 연다
+  $('#btnRead').addEventListener('click', () => {
+    if (!clean(store.get(STORE.key))) { openSettings(); toast('먼저 API 키를 넣어 주세요.', true); return; }
+    // 다시 읽을 때는 앞서 AI가 읽은 줄을 비운다. 보류 주문과 붙여넣어 읽은 줄은 남긴다.
+    state.rows = state.rows.filter((r) => r.source === 'held' || /^(paste|shot)-/.test(String(r.threadKey)));
+    state.skipped = []; state.failed = [];
+    runAI(candidates());
+  });
+
+  // 확인 화면의 칸 바꾸기와 줄 추가
+  for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => { state.tab = tab.dataset.tab; renderRows(); });
+  $('#btnAddRow').addEventListener('click', () => addManualRow(null));
+  $('#btnExport').addEventListener('click', exportExcel);
+
+  // 설정 창
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnSettingsClose').addEventListener('click', () => $('#dlgSettings').close());
+  $('#btnSettingsSave').addEventListener('click', () => {
+    const ok = saveSettings();
+    $('#dlgSettings').close();
+    toast(ok ? '설정을 저장했어요.' : '이 브라우저에서는 설정을 저장할 수 없어요. 창을 닫으면 다시 넣어야 해요.', !ok);
+  });
+  $('#formSettings').addEventListener('submit', (e) => { e.preventDefault(); $('#btnSettingsSave').click(); });
+  $('#btnTest').addEventListener('click', testConnection);
+  $('#btnClearCutoff').addEventListener('click', () => { store.del(STORE.cutoff); toast('기억한 시각을 지웠어요.'); });
+  $('#btnClearHeld').addEventListener('click', () => {
+    store.del(STORE.held);
+    state.rows = state.rows.filter((r) => r.source !== 'held');
+    if (!$('#secReview').hidden) showReview();
+    toast('보류 주문을 모두 지웠어요.');
+  });
+
+  // 붙여넣기, 예시, 원문 창
+  $('#btnPaste').addEventListener('click', () => $('#dlgPaste').showModal());
+  $('#btnPasteClose').addEventListener('click', () => $('#dlgPaste').close());
+  $('#btnPasteRead').addEventListener('click', readPasted);
+  // 캡처 사진 고르기, 창에 끌어다 놓기, 복사한 사진 붙여넣기
+  $('#btnShotPick').addEventListener('click', () => $('#shotInput').click());
+  $('#shotInput').addEventListener('change', (e) => { addShots(e.target.files); e.target.value = ''; });
+  $('#dlgPaste').addEventListener('drop', (e) => { e.preventDefault(); addShots(e.dataTransfer.files); });
+  $('#dlgPaste').addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));
+    if (files.length) { e.preventDefault(); addShots(files); }
+  });
+  $('#btnDemo').addEventListener('click', loadDemo);
+  $('#btnThreadClose').addEventListener('click', () => $('#dlgThread').close());
+
+  // 내보내지 않은 주문이 있는데 창을 닫으려 하면 한 번 물어본다
+  window.addEventListener('beforeunload', (e) => {
+    if (!state.demo && state.rows.some((r) => r.source === 'ai' && !r.exported && r.status === 'today')) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  // 지난번에 보류해 둔 주문이 있으면 바로 보여준다
+  if (state.rows.length) showReview();
+}
+
+document.addEventListener('DOMContentLoaded', init);
