@@ -16,6 +16,7 @@ const STORE = {
   cutoff: 'tb_cutoff',      // 지난번에 어디까지 읽었는지 (시각)
   held: 'tb_held',          // 보류해 둔 주문들
 };
+const APP_VERSION = '12.07-5'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-haiku-5-5';
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2026-10-21'; // Claude API 버전. 문서에 나온 최신 버전이다.
@@ -372,10 +373,9 @@ function buildShotsPayload(batch) {
   content.push({ type: 'text', text: answerGuide(true).trim() });
   return {
     model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
-    max_tokens: 4000,
+    max_tokens: 8000,
     system: SYSTEM_PROMPT + SHOTS_NOTE + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
     tools: [TOOL_SHOTS],
-    tool_choice: { type: 'tool', name: TOOL_SHOTS.name },
     messages: [{ role: 'user', content }],
   };
 }
@@ -392,10 +392,9 @@ function buildPayload(thread) {
   if (thread.paste) head.push('참고: 아래는 사람이 문자를 복사해 붙여넣은 것이라 누가 보낸 줄인지 표시가 없다. 내용을 보고 판단한다.');
   return {
     model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
-    max_tokens: 3000,
+    max_tokens: 8000,
     system: SYSTEM_PROMPT + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
     tools: [TOOL],
-    tool_choice: { type: 'tool', name: TOOL.name },
     messages: [{ role: 'user', content: `${head.join('\n')}\n\n대화:\n${threadToText(thread)}${answerGuide(false)}` }],
   };
 }
@@ -460,13 +459,22 @@ function extractResult(data) {
 
 // 대화 하나를 읽는다. 잠깐 밀린 경우에는 조금 기다렸다가 두 번까지 다시 시도한다.
 async function readThread(thread) {
-  const payload = buildPayload(thread);
+  let payload = buildPayload(thread);
   const waits = [2000, 6000];
+  let triedPlain = false;
   for (let attempt = 0; ; attempt++) {
     try {
       return extractResult(await callClaude(payload));
     } catch (e) {
       if (e.code === 'retry' && attempt < waits.length) { await new Promise((r) => setTimeout(r, waits[attempt])); continue; }
+      // 모델이 양식(도구) 설정 자체를 거절하면, 양식을 빼고 글(JSON)로 답하게 해서 한 번 더 해 본다
+      if (e.code === 'api' && /tool/i.test(e.message) && !triedPlain) {
+        triedPlain = true;
+        payload = Object.assign({}, payload);
+        delete payload.tools;
+        delete payload.tool_choice;
+        continue;
+      }
       throw e;
     }
   }
@@ -1162,6 +1170,7 @@ async function takeFiles(fileList) {
 }
 
 function init() {
+  $('#ver').textContent = APP_VERSION;
   loadHeld();
   setStep(1);
 

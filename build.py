@@ -9,6 +9,8 @@ xlsx = (root / 'vendor/xlsx.full.min.js').read_text(encoding='utf-8')
 # 코드 안에 </script 라는 글자가 있으면 브라우저가 거기서 코드가 끝난 줄 알기 때문에 풀어 쓴다
 xlsx = xlsx.replace('</script', '<\\/script').replace('</SCRIPT', '<\\/SCRIPT')
 app = app.replace('</script', '<\\/script')
-out = tpl.replace('/*__CSS__*/', css).replace('/*__XLSX__*/', xlsx).replace('/*__APP__*/', app)
+import re
+ver = re.search(r"APP_VERSION = '([^']+)'", app).group(1)  # 코드에 적힌 버전을 읽어 온다
+out = tpl.replace('__VER__', ver).replace('/*__CSS__*/', css).replace('/*__XLSX__*/', xlsx).replace('/*__APP__*/', app)
 (root / 'index.html').write_text(out, encoding='utf-8')
 print('만든 파일: index.html', f'{(root / "index.html").stat().st_size/1024:.0f} KB')
