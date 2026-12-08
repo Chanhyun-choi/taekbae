@@ -211,3 +211,6 @@ dialog.busy .progress { width: 100%; height: 14px; }
   .spinner { animation: spin 1.8s linear infinite !important; }
   .progress > i.indet { animation: slide 2.4s ease-in-out infinite !important; }
 }
+
+/* 첫 화면의 두 단추: 백업 파일 고르기, 캡처 사진 넣기 */
+.picks { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }

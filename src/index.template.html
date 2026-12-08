@@ -28,12 +28,15 @@
   <!-- 1단계: 파일 올리기 -->
   <section id="secLoad">
     <div class="drop" id="drop">
-      <p class="big">문자 백업 파일을 여기에 끌어다 놓으세요</p>
-      <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). 문자나 카카오톡 화면 캡처 사진을 놓아도 돼요.</p>
-      <button class="btn" id="btnPick" type="button">파일 고르기</button>
-      <input type="file" id="fileInput" accept=".xml,.html,.htm,text/xml,text/html,image/*" multiple hidden>
+      <p class="big">문자 백업 파일을 올려 주세요</p>
+      <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). PC에서는 이 칸에 끌어다 놓아도 돼요. 문자나 카카오톡 화면 캡처는 "캡처 사진 넣기"로 넣어요.</p>
+      <div class="picks">
+        <button class="btn" id="btnPick" type="button">백업 파일 고르기</button>
+        <button class="btn ghost" id="btnPaste" type="button">캡처 사진 넣기</button>
+      </div>
+      <!-- 백업 파일 종류만 적어 둔다. 사진 종류를 넣으면 휴대폰이 사진 보관함과 카메라를 같이 띄운다. -->
+      <input type="file" id="fileInput" accept=".xml,.html,.htm,text/xml,application/xml,text/html" hidden>
       <div class="alt">
-        <button class="linkbtn" id="btnPaste" type="button">캡처 사진이나 문자 직접 넣기</button>
         <button class="linkbtn" id="btnDemo" type="button">예시로 미리 보기</button>
       </div>
     </div>
