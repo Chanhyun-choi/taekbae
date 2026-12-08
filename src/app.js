@@ -17,7 +17,7 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-3'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-4'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -46,6 +46,9 @@ const state = {
   shots: [],        // 직접 넣기 창에 올려 둔 캡처 사진들
   reading: false,   // AI가 읽는 중인지
   demo: false,      // 예시 화면인지
+  runNo: 0,         // 몇 번째 읽기인지 (나중에 읽은 줄을 위에 보여주는 데 쓴다)
+  lastReadKey: '',  // 마지막으로 읽은 백업 파일과 기준 시각 (같은 것을 실수로 다시 읽지 않게)
+  rereadUntil: 0,   // '한 번 더 누르면 다시 읽기'가 켜져 있는 시각
   nextId: 1,
 };
 
@@ -518,6 +521,8 @@ async function runAI(threads) {
   if (!threads.length || state.reading) return;
   state.reading = true;
   await configReady; // 관리 설정을 다 받은 뒤에 읽기 시작한다
+  state.runNo++;
+  const before = { rows: state.rows.length, skipped: state.skipped.length, failed: state.failed.length };
   setStep(2);
   $('#btnRead').disabled = true;
   const bar = $('#progress');
@@ -553,7 +558,20 @@ async function runAI(threads) {
   bar.hidden = true;
   if (state.messages.length) renderCandInfo(); else $('#btnRead').disabled = true;
   $('#readStatus').textContent = stopError ? '읽다가 멈췄어요.' : `대화 ${threads.length}개를 다 읽었어요.`;
+  // 이번에 새로 생긴 것을 세어서 알려준다. 새 줄이 있는 칸으로 옮기고 표 맨 위가 보이게 한다.
+  const fresh = state.rows.slice(before.rows);
+  const nSkip = state.skipped.length - before.skipped;
+  const nFail = state.failed.length - before.failed;
+  if (fresh.length) state.tab = fresh.some((r) => r.status === 'today') ? 'today' : 'hold';
   showReview();
+  if (fresh.length) {
+    toast(`주문 ${fresh.length}건을 읽어서 맨 위에 넣었어요.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : ''), false, 7000);
+  } else if (nFail && !stopError) {
+    toast(`읽지 못했어요. ${state.failed[state.failed.length - 1].message}`, true, 9000);
+  } else if (nSkip) {
+    toast('주문을 찾지 못했어요. 아래 "주문이 아니라고 본 대화"에 넣어 뒀으니 눌러서 확인해 보세요.', true, 9000);
+  }
+  if (fresh.length || nSkip || nFail) $('#secReview').scrollIntoView({ block: 'start' });
 }
 
 /* ---------- 7. 주문 줄 만들기와 확인 표시 ---------- */
@@ -583,7 +601,7 @@ const DISMISSABLE = ['addr_unclear', 'check', 'phone_from_sender', 'addr_from_ol
 
 function newRow(extra) {
   return Object.assign({
-    id: state.nextId++, threadKey: '', source: 'manual', origin: 'manual', custKey: '',
+    id: state.nextId++, batch: state.runNo, threadKey: '', source: 'manual', origin: 'manual', custKey: '',
     items: '', name: '', phone: '', address: '', boxes: 1,
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
@@ -848,7 +866,11 @@ function renderChips(row, holder) {
   if (row.nickname) subs.push(el('div', { class: 'sub', text: `닉네임 ${row.nickname}` }));
   if (row.shipNote) subs.push(el('div', { class: 'sub', text: `손님 요청: ${row.shipNote}` }));
   const origin = el('span', { class: `origin ${row.origin || 'manual'}`, text: ORIGIN[row.origin] || ORIGIN.manual });
-  holder.replaceChildren(origin, el('div', { class: 'chips' }, chips), ...subs);
+  // 두 번째 읽기부터는, 방금 읽은 줄이 어느 것인지 알 수 있게 표시한다
+  const isFresh = state.runNo > 1 && row.batch === state.runNo && row.source === 'ai';
+  const parts = [origin];
+  if (isFresh) parts.push(el('span', { class: 'fresh', text: '방금 읽음' }));
+  holder.replaceChildren(...parts, el('div', { class: 'chips' }, chips), ...subs);
 }
 
 // 표의 한 줄을 만든다
@@ -905,7 +927,7 @@ function renderRow(row) {
     text('address', '주소', 'c-addr', { area: true }),
     el('td', { class: 'c-box', 'data-label': '박스' }, boxInput),
     el('td', { class: 'c-ship', 'data-label': '출고' }, sel, dateInput),
-    el('td', { class: 'c-act' }, el('button', { class: 'btn ghost small', type: 'button', text: '원문', onclick: () => openThread(row, true) })),
+    el('td', { class: 'c-act' }, el('button', { class: 'btn ghost small', type: 'button', text: '대화 보기', onclick: () => openThread(row, true) })),
   );
   // 줄 안의 아무 칸이나 누르면 오른쪽에 원문 대화를 보여준다
   tr.addEventListener('focusin', () => openThread(row, false));
@@ -913,7 +935,8 @@ function renderRow(row) {
 }
 
 function renderRows() {
-  const list = state.rows.filter((r) => r.status === state.tab);
+  // 나중에 읽은 묶음이 위로 오게 한다 (백업을 읽은 뒤 캡처를 추가하면 캡처 줄이 맨 위)
+  const list = state.rows.filter((r) => r.status === state.tab).sort((a, b) => (b.batch - a.batch) || (a.id - b.id));
   const body = $('#rows');
   body.replaceChildren(...list.map(renderRow));
   $('#rowsEmpty').hidden = list.length > 0;
@@ -1114,25 +1137,52 @@ async function loadFile(file) {
 }
 
 // 캡처 사진 한 장을 줄여서 AI에게 보낼 수 있는 글자(base64)로 바꾼다
+// 사진 파일인지 본다. 어떤 폰은 파일 종류를 비워서 넘기기 때문에 이름의 끝 글자도 같이 본다.
+const isImageFile = (f) => (f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(f.name || '');
+
+// 사진을 그림으로 연다. 첫 방법이 안 되면(일부 사진 형식) 다른 방법으로 한 번 더 해 본다.
+async function openImage(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    return { img: bmp, width: bmp.width, height: bmp.height };
+  } catch (e) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve({ img, width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = reject;
+      img.src = URL.createObjectURL(file);
+    });
+  }
+}
+
 async function fileToShot(file) {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const { img: bmp, width, height } = await openImage(file);
+  const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(width, height));
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
   canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
   const url = canvas.toDataURL('image/jpeg', 0.85);
   return { name: file.name || '캡처', url, data: url.split(',')[1] };
 }
 
 // 고른 사진들을 직접 넣기 창의 목록에 더한다
-async function addShots(files) {
-  const images = [...files].filter((f) => f.type.startsWith('image/'));
+async function addShots(files, takeAll) {
+  // 사진 고르기 창에서 온 것은 전부 사진으로 보고, 그 밖에는 사진처럼 보이는 것만 받는다
+  const images = [...files].filter((f) => takeAll || isImageFile(f));
   for (const f of images) {
     try { state.shots.push(await fileToShot(f)); }
     catch (e) { toast(`${f.name || '사진'}을 읽지 못했어요. 캡처 사진(PNG, JPG)인지 확인해 주세요.`, true); }
   }
   renderShotList();
+}
+
+// 넣어 두고 아직 읽지 않은 캡처가 있으면 첫 화면에 알려준다 (창을 닫아도 잊지 않게)
+function renderPending() {
+  const box = $('#pendingInfo');
+  const waiting = state.shots.length > 0 && !$('#dlgPaste').open;
+  box.hidden = !waiting;
+  if (waiting) $('#pendingText').textContent = `캡처 사진 ${state.shots.length}장을 넣어 뒀어요. 아직 읽지 않았어요.`;
 }
 
 // 창 안에 작은 사진으로 보여준다. x를 누르면 뺀다.
@@ -1141,6 +1191,7 @@ function renderShotList() {
     el('img', { src: shot.url, alt: `캡처 ${i + 1}` }),
     el('button', { type: 'button', text: '×', 'aria-label': `캡처 ${i + 1} 빼기`, onclick: () => { state.shots.splice(i, 1); renderShotList(); } }),
   )));
+  renderPending();
 }
 
 // 캡처 사진들을 열 장씩 묶어서 AI에게 읽힌다
@@ -1280,10 +1331,11 @@ async function testConnection() {
 async function takeFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
-  const images = files.filter((f) => f.type.startsWith('image/'));
+  const images = files.filter(isImageFile);
   if (images.length) {
-    await addShots(images);
+    await addShots(images, true);
     if (!$('#dlgPaste').open) $('#dlgPaste').showModal();
+    renderPending();
     return;
   }
   loadFile(files[0]);
@@ -1316,7 +1368,17 @@ function init() {
   // AI로 읽기: 키가 없으면 설정부터 연다
   $('#btnRead').addEventListener('click', () => {
     if (!clean(store.get(STORE.key))) { openSettings(); toast('먼저 API 키를 넣어 주세요.', true); return; }
-    // 다시 읽을 때는 앞서 AI가 읽은 줄을 비운다. 보류 주문과 붙여넣어 읽은 줄은 남긴다.
+    const key = `${state.fileName}|${state.cutoff ? state.cutoff.getTime() : ''}|${$('#dualOnly').checked}`;
+    const already = state.lastReadKey === key && state.rows.some((r) => r.source === 'ai' && r.origin === 'backup');
+    if (already && state.shots.length) { readShots(''); return; } // 백업은 이미 읽었으니 넣어 둔 캡처만 읽는다
+    if (already && Date.now() > state.rereadUntil) {
+      state.rereadUntil = Date.now() + 7000;
+      toast('이 백업 파일은 이미 읽었어요. 다시 읽으면 표에서 고친 내용이 지워져요. 그래도 다시 읽으려면 한 번 더 누르세요.', true, 7000);
+      return;
+    }
+    state.rereadUntil = 0;
+    state.lastReadKey = key;
+    // 다시 읽을 때는 앞서 AI가 읽은 줄을 비운다. 보류 주문과 캡처·붙여넣기로 읽은 줄은 남긴다.
     state.rows = state.rows.filter((r) => r.source === 'held' || /^(paste|shot)-/.test(String(r.threadKey)));
     state.skipped = []; state.failed = [];
     runAI(candidates());
@@ -1347,12 +1409,20 @@ function init() {
   });
 
   // 붙여넣기, 예시, 원문 창
-  $('#btnPaste').addEventListener('click', () => $('#dlgPaste').showModal());
+  $('#btnPaste').addEventListener('click', () => { $('#dlgPaste').showModal(); renderPending(); });
   $('#btnPasteClose').addEventListener('click', () => $('#dlgPaste').close());
   $('#btnPasteRead').addEventListener('click', readPasted);
   // 캡처 사진 고르기, 창에 끌어다 놓기, 복사한 사진 붙여넣기
   $('#btnShotPick').addEventListener('click', () => $('#shotInput').click());
-  $('#shotInput').addEventListener('change', (e) => { addShots(e.target.files); e.target.value = ''; });
+  $('#shotInput').addEventListener('change', (e) => { addShots(e.target.files, true); e.target.value = ''; });
+  $('#dlgPaste').addEventListener('close', renderPending);
+  $('#btnPendingRead').addEventListener('click', () => {
+    if (!clean(store.get(STORE.key))) { openSettings(); toast('먼저 API 키를 넣어 주세요.', true); return; }
+    if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
+    $('#loaded').hidden = false;
+    readShots('');
+  });
+  $('#btnPendingOpen').addEventListener('click', () => { $('#dlgPaste').showModal(); renderPending(); });
   $('#dlgPaste').addEventListener('drop', (e) => { e.preventDefault(); addShots(e.dataTransfer.files); });
   $('#dlgPaste').addEventListener('paste', (e) => {
     const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));

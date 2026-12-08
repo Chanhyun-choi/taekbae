@@ -179,3 +179,14 @@ dialog::backdrop { background: rgba(20, 40, 59, .5); }
 .origin.manual, .origin.paste { border-style: dashed; }                  /* 사람이 넣은 것은 점선 */
 .memo { display: block; margin-top: 4px; text-align: left; font-size: 12.5px; font-weight: 700; color: var(--sea); background: #fff; border: 1.5px dashed var(--sea); border-radius: 6px; padding: 3px 7px; cursor: pointer; }
 .memo:hover { background: #E4F3F4; }
+
+/* ---------- 방금 읽은 줄 표시, 대기 중인 캡처 안내 ---------- */
+.fresh { display: inline-block; margin-left: 5px; font-size: 12px; font-weight: 800; color: var(--tape-ink); background: var(--tape); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
+.notice.pending { margin-top: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.notice.pending span { flex: 1; min-width: 180px; font-weight: 700; }
+/* 휴대폰에서는 '대화 보기' 단추를 줄(카드) 맨 위 오른쪽에 둔다 */
+@media (max-width: 860px) {
+  table.orders tr { position: relative; }
+  table.orders td.c-act { position: absolute; top: 10px; right: 12px; grid-column: auto; }
+  table.orders td.c-flags { padding-right: 104px; min-height: 36px; }
+}

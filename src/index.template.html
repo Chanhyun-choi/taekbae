@@ -38,6 +38,13 @@
       </div>
     </div>
 
+    <!-- 넣어 두고 아직 읽지 않은 캡처가 있을 때 -->
+    <div class="notice pending" id="pendingInfo" hidden>
+      <span id="pendingText"></span>
+      <button class="btn small" id="btnPendingRead" type="button">지금 읽기</button>
+      <button class="btn ghost small" id="btnPendingOpen" type="button">사진 확인</button>
+    </div>
+
     <div class="loaded card" id="loaded" hidden>
       <div id="fileInfo"></div>
       <div class="field">
@@ -86,7 +93,7 @@
         </details>
       </div>
       <aside class="panel card" id="panel">
-        <h2>원문 대화</h2>
+        <h2>대화 보기</h2>
         <p class="muted" id="panelHint">표에서 줄을 누르면 그 손님과 주고받은 문자가 여기에 보여요.</p>
         <div id="panelBody"></div>
       </aside>
@@ -172,7 +179,7 @@
 <!-- 휴대폰에서 원문 대화를 띄우는 창 -->
 <dialog id="dlgThread">
   <div class="dlg">
-    <h2>원문 대화</h2>
+    <h2>대화 보기</h2>
     <div id="dlgThreadBody"></div>
     <div class="actions"><button class="btn" type="button" id="btnThreadClose">닫기</button></div>
   </div>
