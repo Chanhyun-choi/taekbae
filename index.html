@@ -317,7 +317,7 @@ dialog.busy .progress { width: 100%; height: 14px; }
       </aside>
     </div>
   </section>
-  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.08-7</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
+  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.08-8</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
 </main>
 
 <!-- 4단계: 아래 고정 막대 -->
@@ -407,7 +407,7 @@ dialog.busy .progress { width: 100%; height: 14px; }
 <dialog id="dlgBusy" class="busy">
   <div class="dlg" role="status" aria-live="polite">
     <div class="spinner" aria-hidden="true"></div>
-    <h2>AI가 읽고 있어요</h2>
+    <h2>진행 중...</h2>
     <p class="busy-what" id="busyWhat"></p>
     <div class="progress run"><i id="busyBar"></i></div>
     <p class="busy-time" id="busyTime"></p>
@@ -464,7 +464,7 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-7'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-8'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -493,6 +493,7 @@ const state = {
   selectedId: null, // 원문 대화를 보고 있는 줄
   shots: [],        // 직접 넣기 창에 올려 둔 캡처 사진들
   reading: false,   // AI가 읽는 중인지
+  touched: false,   // 이 화면에서 뭔가 누르거나 적은 적이 있는지 (새 버전을 받아도 되는지 가리는 데 쓴다)
   demo: false,      // 예시 화면인지
   runNo: 0,         // 몇 번째 읽기인지 (나중에 읽은 줄을 위에 보여주는 데 쓴다)
   lastReadKey: '',  // 마지막으로 읽은 백업 파일과 기준 시각 (같은 것을 실수로 다시 읽지 않게)
@@ -520,6 +521,36 @@ async function loadConfig() {
   }
 }
 let configReady = Promise.resolve();
+
+// 하던 일이 있는지: 뭔가 누르거나 적었거나, 파일·캡처를 올렸거나, 읽는 중이거나, 창이 열려 있으면 그렇다.
+// 저장해 둔 보류 주문만 떠 있는 것은 하던 일로 치지 않는다(다시 열어도 그대로 나오기 때문).
+const hasWork = () => !!(state.touched || state.fileName || state.shots.length || state.reading || state.demo
+  || state.rows.some((r) => r.source !== 'held') || document.querySelector('dialog[open]'));
+
+// 새 버전이 올라왔는데 브라우저가 예전에 받아 둔 화면을 보여주고 있으면, 알아서 새 화면을 받아 온다.
+// 저장소의 version.json에 적힌 버전과 지금 화면의 버전을 견준다.
+async function checkVersion() {
+  try {
+    if (!/^https?:$/.test(location.protocol)) return; // 파일로 직접 연 경우는 견줄 곳이 없으니 건너뛴다
+    // 하던 일이 있으면 건드리지 않는다. 새로 받으면 읽어 둔 내용이 사라지기 때문이다.
+    if (hasWork()) return;
+    const res = await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const latest = clean((await res.json()).version);
+    if (!latest || latest === APP_VERSION) return;
+    // 이 버전으로 이미 한 번 새로 받았는데도 그대로면 더 하지 않는다. 끝없이 새로 고치는 것을 막는다.
+    let tried = '';
+    try { tried = sessionStorage.getItem('tb_reloaded_for') || ''; } catch (e) { /* 저장을 못 쓰는 환경 */ }
+    if (tried === latest) return;
+    // 받아 오는 사이에 일을 시작했으면 그만둔다
+    if (hasWork()) return;
+    try { sessionStorage.setItem('tb_reloaded_for', latest); } catch (e) { return; }
+    // 주소 뒤에 버전을 붙여 열면 브라우저가 예전 화면 대신 새 화면을 받는다
+    location.replace(`${location.pathname}?v=${encodeURIComponent(latest)}`);
+  } catch (e) {
+    // 인터넷이 안 되면 지금 화면 그대로 쓴다
+  }
+}
 
 // 지금 쓸 모델과 품목 표기 목록: 관리 설정이 먼저고, 없으면 이 기기에 저장된 값
 const currentModel = () => config.model || store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL;
@@ -1820,6 +1851,12 @@ function init() {
   configReady = loadConfig().then(() => { $('#modelNow').textContent = modelName(currentModel()) + (config.model ? ', 관리자가 정함' : ''); });
   loadHeld();
   setStep(1);
+
+  // 뭔가 누르거나 적으면 표시해 둔다. 그 뒤로는 새 버전이 있어도 화면을 갈아 치우지 않는다.
+  ['click', 'input', 'change', 'drop'].forEach((ev) => document.addEventListener(ev, () => { state.touched = true; }, true));
+  // 새 버전이 있는지 본다: 처음 열 때, 그리고 다른 화면에 갔다가 돌아왔을 때
+  checkVersion();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 
   // 파일 고르기와 끌어다 놓기
   const drop = $('#drop');

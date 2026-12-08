@@ -11,6 +11,7 @@
 - `src/app.js` 동작 코드, `src/app.css` 모양, `src/index.template.html` 화면 틀
 - `vendor/xlsx.full.min.js` 엑셀 파일을 만드는 공개 라이브러리 SheetJS (Apache-2.0)
 - `build.py` 조각들을 `index.html`로 합치는 스크립트 (`python3 build.py`)
+- `version.json` 지금 올라가 있는 버전. `build.py`가 같이 만든다. 화면은 열릴 때 이 파일을 보고, 예전에 받아 둔 화면이면 알아서 새 화면을 받아 온다
 
 ## 관리 설정 (config.json)
 

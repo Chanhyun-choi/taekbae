@@ -14,3 +14,7 @@ ver = re.search(r"APP_VERSION = '([^']+)'", app).group(1)  # 코드에 적힌 �
 out = tpl.replace('__VER__', ver).replace('/*__CSS__*/', css).replace('/*__XLSX__*/', xlsx).replace('/*__APP__*/', app)
 (root / 'index.html').write_text(out, encoding='utf-8')
 print('만든 파일: index.html', f'{(root / "index.html").stat().st_size/1024:.0f} KB')
+# 화면이 "새 버전이 올라왔나" 견줄 수 있게 버전만 적은 작은 파일도 같이 만든다
+import json
+(root / 'version.json').write_text(json.dumps({'version': ver}, ensure_ascii=False) + '\n', encoding='utf-8')
+print('버전 파일: version.json', ver)
