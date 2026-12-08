@@ -16,7 +16,7 @@ const STORE = {
   cutoff: 'tb_cutoff',      // 지난번에 어디까지 읽었는지 (시각)
   held: 'tb_held',          // 보류해 둔 주문들
 };
-const APP_VERSION = '12.07-5'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-haiku-5-5';
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2026-10-21'; // Claude API 버전. 문서에 나온 최신 버전이다.
@@ -282,6 +282,7 @@ const SYSTEM_PROMPT = `너는 수산물 판매자의 택배 주문 정리를 돕
 - 받는 주소 한 곳이 주문 하나다. 손님 한 명이 여러 주소로 보내 달라고 하면 주소마다 주문을 따로 만든다.
 - 같은 주소로 가는 추가 주문("~도 주세요", "추가요")은 새 주문을 만들지 말고 품목을 합치고 flags에 merged를 넣는다.
 - [신규] 문자가 문의, 인사, 감사, 입금 알림, 이미 끝난 주문에 대한 대답뿐이고 새 주문이 없으면 orders를 빈 배열로 둔다.
+- 주문하고 입금한 것은 분명한데 받는 주소가 대화 어디에도 없으면 주문을 빼지 않는다. address를 빈 문자열로 둔 채 기록하고 flags에 check를 넣는다.
 
 칸 채우기
 - recipient_name: 받는 사람 이름. 입금자 이름과 받는 사람이 다르면 받는 사람을 쓴다. 닉네임은 이름이 아니다.
@@ -291,7 +292,7 @@ const SYSTEM_PROMPT = `너는 수산물 판매자의 택배 주문 정리를 돕
 - items: 품목과 수량. 손님이나 가게가 말한 대로 "품목 수량"으로 적고 여러 개면 쉼표로 잇는다. 예: "특대하 1, 절단꽃게 3". 손질 요청은 괄호로 붙인다. 예: "갈치 3(토막)". 품목 표기 목록이 주어지면 그 표기를 따른다. 대화에 품목이 없으면 빈 문자열로 두고 flags에 items_missing을 넣는다. 입금액만 보고 품목을 추측하지 않는다.
 - box_count: 박스 수. 따로 말이 없으면 1.
 - nickname: 방송 닉네임이 적혀 있으면 적는다. 없으면 빈 문자열.
-- ship_date: 손님이 출고일이나 받을 날을 지정했으면 출고해야 하는 날짜를 YYYY-MM-DD로 적는다. 택배는 출고 다음 날 도착한다고 본다. "금요일에 받아야 한다"면 목요일이 출고일이다. 가게와 손님이 날짜를 다시 맞췄으면 마지막에 합의한 내용을 따른다. 지정이 없으면 빈 문자열.
+- ship_date: 손님이 출고일이나 받을 날을 지정했으면 출고해야 하는 날짜를 YYYY-MM-DD로 적는다. 택배는 출고 다음 날 도착한다고 본다. "금요일에 받아야 한다"면 목요일이 출고일이다. "수요일에 먹게 해 달라"도 수요일 도착이라는 뜻이다. 가게와 손님이 날짜를 다시 맞췄으면 마지막에 합의한 내용을 따르고, 가게가 "금요일에 출고하겠습니다"처럼 출고일을 직접 말했으면 그 날짜가 출고일이다. 지정이 없으면 빈 문자열.
 - ship_note: 날짜 지정과 관련해 손님이 한 말을 짧게 옮긴다. 없으면 빈 문자열.
 - reason: 사람이 확인할 때 도움이 되게, 어떻게 읽었는지 한 문장으로 적는다. 헷갈린 점이 있으면 그것을 적는다.
 - 확신이 없는 부분이 있으면 flags에 check를 넣는다.`;
@@ -332,9 +333,11 @@ const TOOL = {
 const SHOTS_NOTE = `
 
 캡처 사진으로 읽을 때
-- 이번에는 글자 대신 문자 대화 화면을 캡처한 사진이 주어진다. 사진마다 앞에 "캡처 1", "캡처 2" 같은 번호가 붙어 있다.
-- 화면 맨 위에 보이는 번호가 손님 번호다. 앞의 *77은 떼고 customer_phone에 적는다. 번호가 같은 캡처들은 한 손님과의 대화가 이어진 것이니 합쳐서 읽는다. 번호가 다르면 다른 손님이다.
-- 왼쪽 회색 말풍선은 손님이, 오른쪽 색 말풍선은 가게가 보낸 문자다. 말풍선 앞의 [듀]는 무시한다.
+- 이번에는 글자 대신 대화 화면을 캡처한 사진이 주어진다. 문자 화면일 수도 있고 카카오톡 화면일 수도 있다. 사진마다 앞에 "캡처 1", "캡처 2" 같은 번호가 붙어 있다.
+- 화면 맨 위에 보이는 번호나 이름이 손님이다. 그것을 보이는 대로 customer_label에 적는다.
+- 문자 화면이면 맨 위에 번호가 보인다. 앞의 *77은 떼고 customer_phone에 적는다. 카카오톡 화면이면 이름만 보이므로 customer_phone은 빈 문자열로 둔다.
+- 맨 위의 번호나 이름이 같은 캡처들은 한 손님과의 대화가 이어진 것이니 합쳐서 읽는다. 다르면 다른 손님이다. 겹쳐 찍힌 말풍선은 한 번만 센다.
+- 왼쪽 말풍선은 손님이, 오른쪽 색 말풍선(문자는 초록, 카카오톡은 노랑)은 가게가 보낸 것이다. 말풍선 앞의 [듀]는 무시한다.
 - [이전], [신규] 표시가 없다. 화면의 날짜 구분선과 내용을 보고, 손님별로 가장 최근에 들어온 주문만 기록한다. 그보다 앞서 끝난 주문은 주소를 찾는 참고용으로만 쓴다.
 - 화면이 잘려서 안 보이는 부분은 지어내지 않는다. 잘린 탓에 확실하지 않으면 flags에 check를 넣는다.
 - screens에는 그 주문을 읽는 데 쓴 캡처 번호를 적는다.`;
@@ -343,13 +346,14 @@ const SHOTS_NOTE = `
 const TOOL_SHOTS = JSON.parse(JSON.stringify(TOOL));
 TOOL_SHOTS.input_schema.properties.orders.items.properties.customer_phone = { type: 'string', description: '화면 맨 위에 보이는 손님 번호. *77은 뗀다' };
 TOOL_SHOTS.input_schema.properties.orders.items.properties.screens = { type: 'array', items: { type: 'integer' }, description: '이 주문을 읽는 데 쓴 캡처 번호들' };
-TOOL_SHOTS.input_schema.properties.orders.items.required.push('customer_phone', 'screens');
+TOOL_SHOTS.input_schema.properties.orders.items.properties.customer_label = { type: 'string', description: '화면 맨 위에 보이는 손님 번호 또는 이름. 보이는 그대로' };
+TOOL_SHOTS.input_schema.properties.orders.items.required.push('customer_phone', 'customer_label', 'screens');
 
 // 요청 끝에 붙이는 안내: 양식(도구)을 쓸 수 없는 환경에서는 같은 모양의 JSON 글로 답하게 한다
 const answerGuide = (forShots) => `
 
 답하는 방법: record_orders 도구로 기록한다. 도구를 쓸 수 없으면 설명이나 인사 없이 아래 모양의 JSON 하나만 출력한다.
-{"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","screens":[1]' : ''}}],"summary":""}
+{"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","customer_label":"","screens":[1]' : ''}}],"summary":""}
 flags에 넣을 수 있는 값: addr_from_old, addr_unclear, items_missing, merged, check. 새 주문이 없으면 orders는 빈 배열.`;
 
 // 대화를 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
@@ -592,8 +596,10 @@ function applyShotsResult(batch, orders) {
   const groups = new Map();
   for (const o of orders) {
     const phone = normalizeNumber(o.customer_phone).phone;
-    const key = phone || `모름-${groups.size}`;
-    if (!groups.has(key)) groups.set(key, { phone, orders: [], screens: new Set() });
+    const label = clean(o.customer_label);
+    // 번호가 있으면 번호로, 없으면(카카오톡) 화면 맨 위 이름으로 같은 손님을 묶는다
+    const key = phone || label || `모름-${groups.size}`;
+    if (!groups.has(key)) groups.set(key, { phone, label, orders: [], screens: new Set() });
     const g = groups.get(key);
     g.orders.push(o);
     for (const n of Array.isArray(o.screens) ? o.screens : []) if (batch.shots[n - 1]) g.screens.add(n - 1);
@@ -603,7 +609,12 @@ function applyShotsResult(batch, orders) {
     const shots = g.screens.size ? [...g.screens].sort((a, b) => a - b).map((i) => batch.shots[i]) : batch.shots;
     const child = { key: `shot-${state.nextId++}`, phone: g.phone, dual: false, paste: true, shots, msgs: [], newIn: 0 };
     state.threads.push(child);
-    for (const o of g.orders) state.rows.push(rowFromAI(child, o));
+    for (const o of g.orders) {
+      const row = rowFromAI(child, o);
+      // 카카오톡처럼 번호 없이 이름만 보이는 손님은 그 이름을 닉네임 자리에 보여줘서 누구인지 알 수 있게 한다
+      if (!g.phone && g.label && !row.nickname) row.nickname = g.label;
+      state.rows.push(row);
+    }
   }
 }
 

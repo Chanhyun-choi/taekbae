@@ -29,7 +29,7 @@
   <section id="secLoad">
     <div class="drop" id="drop">
       <p class="big">문자 백업 파일을 여기에 끌어다 놓으세요</p>
-      <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). 문자 화면 캡처 사진을 놓아도 돼요.</p>
+      <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). 문자나 카카오톡 화면 캡처 사진을 놓아도 돼요.</p>
       <button class="btn" id="btnPick" type="button">파일 고르기</button>
       <input type="file" id="fileInput" accept=".xml,.html,.htm,text/xml,text/html,image/*" multiple hidden>
       <div class="alt">
@@ -144,12 +144,12 @@
 <dialog id="dlgPaste">
   <div class="dlg">
     <h2>캡처 사진이나 문자 직접 넣기</h2>
-    <p class="muted" style="margin:0">백업 파일이 없을 때 쓰는 방법이에요. 문자 화면을 캡처한 사진을 넣거나, 문자 내용을 글자로 붙여넣으세요.</p>
+    <p class="muted" style="margin:0">백업 파일이 없을 때 쓰는 방법이에요. 문자나 카카오톡 화면을 캡처한 사진을 넣거나, 내용을 글자로 붙여넣으세요.</p>
     <div class="field">
-      <label>문자 화면 캡처</label>
+      <label>문자나 카카오톡 화면 캡처</label>
       <button class="btn ghost small" id="btnShotPick" type="button">캡처 사진 고르기</button>
       <input type="file" id="shotInput" accept="image/*" multiple hidden>
-      <div class="sub">여러 장, 여러 손님을 한꺼번에 넣어도 돼요. 화면 맨 위의 손님 번호가 보이게 캡처하세요. 사진을 복사해서 이 창에 붙여넣어도 돼요.</div>
+      <div class="sub">여러 장, 여러 손님을 한꺼번에 넣어도 돼요. 화면 맨 위의 손님 번호나 이름이 보이게 캡처하세요. 사진을 복사해서 이 창에 붙여넣어도 돼요.</div>
       <div class="shots" id="shotList"></div>
     </div>
     <div class="field">
