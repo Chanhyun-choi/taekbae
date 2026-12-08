@@ -179,6 +179,14 @@ dialog::backdrop { background: rgba(20, 40, 59, .5); }
 .shotview { display: grid; gap: 10px; margin-top: 10px; }
 .shotview img { width: 100%; border-radius: 10px; border: 1px solid var(--line); display: block; }
 
+/* ---------- 줄의 출처 표시와 지난번 주소 고르기 ---------- */
+.origin { display: inline-block; font-size: 12px; font-weight: 700; color: var(--ink); background: #fff; border: 1.5px solid var(--line); border-radius: 999px; padding: 0 9px; margin-bottom: 5px; white-space: nowrap; }
+.origin.kakao_shot { border-color: var(--tape); background: #FFF8DC; }   /* 카톡은 노란 테두리 */
+.origin.sms_shot, .origin.shot { border-color: var(--sea); }             /* 문자 캡처는 청록 테두리 */
+.origin.manual, .origin.paste { border-style: dashed; }                  /* 사람이 넣은 것은 점선 */
+.memo { display: block; margin-top: 4px; text-align: left; font-size: 12.5px; font-weight: 700; color: var(--sea); background: #fff; border: 1.5px dashed var(--sea); border-radius: 6px; padding: 3px 7px; cursor: pointer; }
+.memo:hover { background: #E4F3F4; }
+
 </style>
 </head>
 <body>
@@ -265,7 +273,7 @@ dialog::backdrop { background: rgba(20, 40, 59, .5); }
       </aside>
     </div>
   </section>
-  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.08-1</span></p>
+  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.08-2</span></p>
 </main>
 
 <!-- 4단계: 아래 고정 막대 -->
@@ -304,6 +312,7 @@ dialog::backdrop { background: rgba(20, 40, 59, .5); }
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="btn ghost small" id="btnClearCutoff" type="button">기억한 시각 지우기</button>
         <button class="btn ghost small" id="btnClearHeld" type="button">보류 주문 모두 지우기</button>
+        <button class="btn ghost small" id="btnClearBook" type="button">기억한 손님 주소 지우기</button>
       </div>
     </details>
     <div class="actions">
@@ -395,8 +404,9 @@ const STORE = {
   products: 'tb_products',  // 품목 표기 목록
   cutoff: 'tb_cutoff',      // 지난번에 어디까지 읽었는지 (시각)
   held: 'tb_held',          // 보류해 둔 주문들
+  book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-2'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-haiku-5-5';
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2026-10-21'; // Claude API 버전. 문서에 나온 최신 버전이다.
@@ -720,20 +730,22 @@ const SHOTS_NOTE = `
 - 왼쪽 말풍선은 손님이, 오른쪽 색 말풍선(문자는 초록, 카카오톡은 노랑)은 가게가 보낸 것이다. 말풍선 앞의 [듀]는 무시한다.
 - [이전], [신규] 표시가 없다. 화면의 날짜 구분선과 내용을 보고, 손님별로 가장 최근에 들어온 주문만 기록한다. 그보다 앞서 끝난 주문은 주소를 찾는 참고용으로만 쓴다.
 - 화면이 잘려서 안 보이는 부분은 지어내지 않는다. 잘린 탓에 확실하지 않으면 flags에 check를 넣는다.
-- screens에는 그 주문을 읽는 데 쓴 캡처 번호를 적는다.`;
+- screens에는 그 주문을 읽는 데 쓴 캡처 번호를 적는다.
+- screen_type에는 문자 화면이면 sms, 카카오톡 화면이면 kakao, 그 밖이면 other를 적는다.`;
 
 // 캡처용 답 양식: 기본 양식에 손님 번호와 캡처 번호 칸을 더한 것
 const TOOL_SHOTS = JSON.parse(JSON.stringify(TOOL));
 TOOL_SHOTS.input_schema.properties.orders.items.properties.customer_phone = { type: 'string', description: '화면 맨 위에 보이는 손님 번호. *77은 뗀다' };
 TOOL_SHOTS.input_schema.properties.orders.items.properties.screens = { type: 'array', items: { type: 'integer' }, description: '이 주문을 읽는 데 쓴 캡처 번호들' };
 TOOL_SHOTS.input_schema.properties.orders.items.properties.customer_label = { type: 'string', description: '화면 맨 위에 보이는 손님 번호 또는 이름. 보이는 그대로' };
-TOOL_SHOTS.input_schema.properties.orders.items.required.push('customer_phone', 'customer_label', 'screens');
+TOOL_SHOTS.input_schema.properties.orders.items.properties.screen_type = { type: 'string', enum: ['sms', 'kakao', 'other'], description: '문자 화면이면 sms, 카카오톡 화면이면 kakao' };
+TOOL_SHOTS.input_schema.properties.orders.items.required.push('customer_phone', 'customer_label', 'screens', 'screen_type');
 
 // 요청 끝에 붙이는 안내: 양식(도구)을 쓸 수 없는 환경에서는 같은 모양의 JSON 글로 답하게 한다
 const answerGuide = (forShots) => `
 
 답하는 방법: record_orders 도구로 기록한다. 도구를 쓸 수 없으면 설명이나 인사 없이 아래 모양의 JSON 하나만 출력한다.
-{"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","customer_label":"","screens":[1]' : ''}}],"summary":""}
+{"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","customer_label":"","screens":[1],"screen_type":"sms"' : ''}}],"summary":""}
 flags에 넣을 수 있는 값: addr_from_old, addr_unclear, items_missing, merged, check. 새 주문이 없으면 orders는 빈 배열.`;
 
 // 대화를 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
@@ -924,13 +936,16 @@ const FLAG = {
   ship_date: ['출고일 지정', 'blue'],
   merged: ['추가 주문 합침', 'blue'],
   held_due: ['보류했던 주문', 'blue'],
+  addr_from_memory: ['지난번 주소', 'yellow'],
 };
+// 줄이 어디서 읽은 것인지 보여주는 이름
+const ORIGIN = { backup: '백업 파일', sms_shot: '문자 캡처', kakao_shot: '카톡 캡처', shot: '캡처', paste: '붙여넣은 글', manual: '직접 입력' };
 // 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
-const DISMISSABLE = ['addr_unclear', 'check', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due'];
+const DISMISSABLE = ['addr_unclear', 'check', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory'];
 
 function newRow(extra) {
   return Object.assign({
-    id: state.nextId++, threadKey: '', source: 'manual',
+    id: state.nextId++, threadKey: '', source: 'manual', origin: 'manual', custKey: '',
     items: '', name: '', phone: '', address: '', boxes: 1,
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
@@ -939,7 +954,7 @@ function newRow(extra) {
 
 // AI가 읽은 주문 하나를 표의 한 줄로 바꾼다
 function rowFromAI(thread, o) {
-  const row = newRow({ threadKey: thread.key, source: 'ai' });
+  const row = newRow({ threadKey: thread.key, source: 'ai', origin: thread.origin || 'backup', custKey: custKeyOf(thread) });
   row.items = clean(o.items);
   row.name = clean(o.recipient_name);
   row.address = clean(o.address).replace(/\s*\n\s*/g, ' ');
@@ -961,7 +976,55 @@ function rowFromAI(thread, o) {
   } else if (row.shipNote && !row.marks.includes('check')) {
     row.marks.push('check');
   }
+  applyMemory(row);
   return row;
+}
+
+/* ---------- 7-1. 손님 주소 기억 ---------- */
+
+// 손님을 구별하는 열쇠: 문자는 보낸 번호, 카카오톡은 화면 맨 위 이름
+function custKeyOf(thread) {
+  if (!thread) return '';
+  if (isValidPhone(thread.phone)) return thread.phone;
+  return thread.label ? `k:${thread.label}` : '';
+}
+
+// 이 손님에게 지난번에 보낸 주소들 (최근 것부터, 많아야 3개)
+function remembered(row) {
+  if (!row.custKey) return [];
+  const book = store.getJSON(STORE.book, {});
+  return Array.isArray(book[row.custKey]) ? book[row.custKey] : [];
+}
+
+// 기억해 둔 주소 하나를 줄에 채운다. 이름과 전화가 비어 있으면 같이 채운다.
+function fillFromMemory(row, entry) {
+  row.address = entry.address;
+  if (!clean(row.name)) row.name = entry.name;
+  if (!isValidPhone(row.phone)) row.phone = entry.phone;
+  row.marks = row.marks.filter((m) => m !== 'addr_unclear');
+  if (!row.marks.includes('addr_from_memory')) row.marks.push('addr_from_memory');
+}
+
+// 주소가 빈 줄: 기억한 주소가 딱 하나면 자동으로 채운다. 여러 개면 사람이 고르게 둔다.
+function applyMemory(row) {
+  if (clean(row.address)) return;
+  const list = remembered(row);
+  if (list.length === 1) fillFromMemory(row, list[0]);
+}
+
+// 엑셀을 내보낸 줄의 주소를 손님별로 기억한다
+function rememberAddresses(rows) {
+  if (state.demo) return;
+  const book = store.getJSON(STORE.book, {});
+  const squash = (a) => clean(a).replace(/\s/g, '');
+  for (const r of rows) {
+    if (!r.custKey || !clean(r.address)) continue;
+    const entry = { name: clean(r.name), phone: formatPhone(r.phone), address: clean(r.address).replace(/\s+/g, ' '), date: todayStr() };
+    const list = (Array.isArray(book[r.custKey]) ? book[r.custKey] : []).filter((e) => squash(e.address) !== squash(entry.address));
+    list.unshift(entry);
+    book[r.custKey] = list.slice(0, 3);
+  }
+  store.setJSON(STORE.book, book);
 }
 
 function applyResult(thread, result) {
@@ -979,7 +1042,7 @@ function applyShotsResult(batch, orders) {
     const label = clean(o.customer_label);
     // 번호가 있으면 번호로, 없으면(카카오톡) 화면 맨 위 이름으로 같은 손님을 묶는다
     const key = phone || label || `모름-${groups.size}`;
-    if (!groups.has(key)) groups.set(key, { phone, label, orders: [], screens: new Set() });
+    if (!groups.has(key)) groups.set(key, { phone, label, type: clean(o.screen_type), orders: [], screens: new Set() });
     const g = groups.get(key);
     g.orders.push(o);
     for (const n of Array.isArray(o.screens) ? o.screens : []) if (batch.shots[n - 1]) g.screens.add(n - 1);
@@ -987,7 +1050,8 @@ function applyShotsResult(batch, orders) {
   for (const g of groups.values()) {
     // AI가 캡처 번호를 안 적었으면 묶음 전체를 보여준다
     const shots = g.screens.size ? [...g.screens].sort((a, b) => a - b).map((i) => batch.shots[i]) : batch.shots;
-    const child = { key: `shot-${state.nextId++}`, phone: g.phone, dual: false, paste: true, shots, msgs: [], newIn: 0 };
+    const origin = g.type === 'kakao' ? 'kakao_shot' : g.type === 'sms' ? 'sms_shot' : 'shot';
+    const child = { key: `shot-${state.nextId++}`, phone: g.phone, label: g.label, origin, dual: false, paste: true, shots, msgs: [], newIn: 0 };
     state.threads.push(child);
     for (const o of g.orders) {
       const row = rowFromAI(child, o);
@@ -1008,7 +1072,9 @@ function flagsOf(row) {
   if (!clean(row.items)) f.push('items_missing');
   if (row.dup) f.push('dup');
   if (row.heldOverlap) f.push('held_overlap');
-  for (const m of row.marks) if (!f.includes(m) && !(m === 'addr_unclear' && f.includes('addr_short'))) f.push(m);
+  // 주소 칸이 비었거나 짧다는 표시가 이미 있으면 AI의 '주소 확인'은 겹치니 뺀다
+  const addrFlagged = f.includes('addr_short') || f.includes('addr_missing');
+  for (const m of row.marks) if (!f.includes(m) && !(m === 'addr_unclear' && addrFlagged)) f.push(m);
   return f;
 }
 const hasRed = (row) => flagsOf(row).some((k) => FLAG[k][1] === 'red');
@@ -1046,6 +1112,7 @@ function saveHeld() {
       items: r.items, name: r.name, phone: r.phone, address: r.address, boxes: r.boxes,
       shipDate: r.shipDate, shipNote: r.shipNote, nickname: r.nickname, reason: r.reason,
       marks: r.marks.filter((m) => m !== 'held_due'), threadKey: r.threadKey, status: r.status, snap: snapOf(r),
+      origin: r.origin, custKey: r.custKey,
     }));
   store.setJSON(STORE.held, list);
 }
@@ -1131,9 +1198,19 @@ function renderChips(row, holder) {
     });
   });
   const subs = [];
+  // 주소가 비어 있고 이 손님의 지난번 주소가 여러 개면, 눌러서 고를 수 있게 보여준다
+  if (!clean(row.address)) {
+    for (const entry of remembered(row)) {
+      subs.push(el('button', {
+        class: 'memo', type: 'button', text: `지난번: ${entry.name} ${entry.address.slice(0, 22)}${entry.address.length > 22 ? '…' : ''}`,
+        onclick: () => { fillFromMemory(row, entry); recomputeCross(); renderRows(); renderBar(); if (row.source === 'held') saveHeld(); },
+      }));
+    }
+  }
   if (row.nickname) subs.push(el('div', { class: 'sub', text: `닉네임 ${row.nickname}` }));
   if (row.shipNote) subs.push(el('div', { class: 'sub', text: `손님 요청: ${row.shipNote}` }));
-  holder.replaceChildren(el('div', { class: 'chips' }, chips), ...subs);
+  const origin = el('span', { class: `origin ${row.origin || 'manual'}`, text: ORIGIN[row.origin] || ORIGIN.manual });
+  holder.replaceChildren(origin, el('div', { class: 'chips' }, chips), ...subs);
 }
 
 // 표의 한 줄을 만든다
@@ -1254,7 +1331,8 @@ async function retryFailed(f) {
 }
 
 function addManualRow(thread) {
-  const row = newRow({ threadKey: thread ? thread.key : '', phone: thread && isValidPhone(thread.phone) ? formatPhone(thread.phone) : '' });
+  const row = newRow({ threadKey: thread ? thread.key : '', custKey: custKeyOf(thread), phone: thread && isValidPhone(thread.phone) ? formatPhone(thread.phone) : '' });
+  applyMemory(row);
   state.rows.push(row);
   state.tab = 'today';
   showReview();
@@ -1343,7 +1421,8 @@ function exportExcel() {
     return;
   }
 
-  // 내보낸 뒤 정리: 보낸 줄은 흐리게, 보류 줄은 저장, 어디까지 읽었는지 기억
+  // 내보낸 뒤 정리: 보낸 줄은 흐리게, 보류 줄은 저장, 어디까지 읽었는지 기억, 손님 주소 기억
+  rememberAddresses(today);
   for (const r of today) r.exported = true;
   for (const r of state.rows) if (r.status === 'hold') r.source = 'held';
   saveHeld();
@@ -1459,7 +1538,7 @@ async function readPasted() {
   const phone = normalizeNumber($('#pastePhone').value).phone;
   if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
   const now = new Date();
-  const thread = { key: `paste-${state.nextId++}`, phone, dual: false, paste: true, newIn: 1,
+  const thread = { key: `paste-${state.nextId++}`, phone, origin: 'paste', dual: false, paste: true, newIn: 1,
     msgs: [{ dir: 'in', dt: now, phone, dual: false, body: text, mms: false, isNew: true }] };
   state.threads.push(thread);
   $('#pasteText').value = ''; $('#pastePhone').value = '';
@@ -1608,6 +1687,7 @@ function init() {
   $('#formSettings').addEventListener('submit', (e) => { e.preventDefault(); $('#btnSettingsSave').click(); });
   $('#btnTest').addEventListener('click', testConnection);
   $('#btnClearCutoff').addEventListener('click', () => { store.del(STORE.cutoff); toast('기억한 시각을 지웠어요.'); });
+  $('#btnClearBook').addEventListener('click', () => { store.del(STORE.book); toast('기억한 손님 주소를 모두 지웠어요.'); if (!$('#secReview').hidden) renderRows(); });
   $('#btnClearHeld').addEventListener('click', () => {
     store.del(STORE.held);
     state.rows = state.rows.filter((r) => r.source !== 'held');
