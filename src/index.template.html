@@ -22,11 +22,20 @@
 </header>
 
 <main>
+  <!-- 보류함으로 가는 띠: 언제든 눌러서 나중에 출고할 주문을 볼 수 있다 -->
+  <button class="heldstrip" id="btnHeld" type="button"><strong>보류함</strong><span id="heldSummary">비어 있어요</span><span class="go">열기</span></button>
+
+  <div id="mainView">
   <h1>택배 주문 변환</h1>
   <p class="lead">문자 백업 파일을 올리면 주문을 읽어서 대한통운 접수용 엑셀로 바꿔 드려요. 내보내기 전에 한 줄씩 확인하고 고칠 수 있어요.</p>
 
   <!-- 1단계: 파일 올리기 -->
   <section id="secLoad">
+    <!-- 키가 없는 기기에서 열었을 때 -->
+    <div class="notice pending nokey" id="noKey" hidden>
+      <span>이 기기에는 키가 없어서 주문을 읽을 수 없어요. 주문 정리는 키를 넣어 둔 기기에서 해 주세요.</span>
+      <button class="btn ghost small" id="btnNoKeySettings" type="button">설정 열기</button>
+    </div>
     <div class="drop" id="drop">
       <p class="big">문자 백업 파일을 올려 주세요</p>
       <p class="muted">SMS Backup &amp; Restore로 만든 파일 (.xml 또는 보기용 .html). PC에서는 이 칸에 끌어다 놓아도 돼요. 문자나 카카오톡 화면 캡처는 "캡처 사진 넣기"로 넣어요.</p>
@@ -73,8 +82,9 @@
       <button class="tab main" role="tab" data-tab="fix" aria-selected="true" type="button">고칠 주문 <span id="nFix">0</span></button>
       <button class="tab main" role="tab" data-tab="ready" aria-selected="false" type="button">다 채운 주문 <span id="nReady">0</span></button>
       <span class="spacer"></span>
-      <button class="tab" role="tab" data-tab="hold" aria-selected="false" type="button">보류 <span id="nHold">0</span></button>
       <button class="tab" role="tab" data-tab="drop" aria-selected="false" type="button">버림 <span id="nDrop">0</span></button>
+      <!-- 보류 주문은 따로 모아 둔 보류함에서 본다 -->
+      <button class="tab" id="tabHeld" type="button">보류함 <span id="nHold">0</span></button>
       <button class="btn ghost small" id="btnAddRow" type="button">줄 추가</button>
     </div>
     <div class="review">
@@ -102,6 +112,36 @@
         <p class="muted" id="panelHint">표에서 줄을 누르면 그 손님과 주고받은 문자가 여기에 보여요.</p>
         <div id="panelBody"></div>
       </aside>
+    </div>
+  </section>
+  </div>
+
+  <!-- 보류함: 나중에 출고할 주문을 따로 모아 둔 곳 -->
+  <section id="secHeld" hidden>
+    <div class="heldhead">
+      <h1>보류함</h1>
+      <button class="btn ghost small" id="btnHeldBack" type="button">주문 정리로 돌아가기</button>
+    </div>
+    <p class="lead">나중에 출고할 주문이 날짜별로 모여 있어요. 출고일이 되면 주문 정리 화면으로 올라와요. 이 기기에만 저장돼요.</p>
+    <div class="heldtools">
+      <button class="btn ghost small" id="btnHeldExport" type="button">파일로 내보내기</button>
+      <button class="btn ghost small" id="btnHeldImport" type="button">파일에서 가져오기</button>
+      <input type="file" id="heldInput" accept=".json,application/json" hidden>
+      <span class="muted">다른 기기로 옮기거나 따로 보관해 둘 때 써요.</span>
+    </div>
+    <div class="notice pending" id="heldAfter" hidden>
+      <span id="heldAfterText"></span>
+      <button class="btn small" id="btnHeldRemove" type="button">이 기기에서 지우기</button>
+      <button class="btn ghost small" id="btnHeldKeep" type="button">남겨 두기</button>
+    </div>
+    <div class="tablewrap">
+      <table class="orders">
+        <thead><tr>
+          <th>확인할 점</th><th>품목명</th><th>받는 분</th><th>전화번호</th><th>주소</th><th>박스</th><th>출고</th><th></th>
+        </tr></thead>
+        <tbody id="heldRows"></tbody>
+      </table>
+      <div class="empty" id="heldEmpty" hidden>보류함이 비어 있어요. 주문 줄의 출고 칸을 "보류"로 바꾸면 여기에 들어와요.</div>
     </div>
   </section>
   <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">__VER__</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
@@ -143,7 +183,7 @@
       <summary class="muted" style="cursor:pointer">저장된 것 지우기</summary>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="btn ghost small" id="btnClearCutoff" type="button">기억한 시각 지우기</button>
-        <button class="btn ghost small" id="btnClearHeld" type="button">보류 주문 모두 지우기</button>
+        <button class="btn ghost small" id="btnClearHeld" type="button">보류함 모두 비우기</button>
         <button class="btn ghost small" id="btnClearBook" type="button">기억한 손님 주소 지우기</button>
       </div>
     </details>

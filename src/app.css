@@ -230,3 +230,26 @@ dialog.busy .progress { width: 100%; height: 14px; }
 
 /* 첫 화면의 두 단추: 백업 파일 고르기, 캡처 사진 넣기 */
 .picks { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+
+/* ---------- 보류함 ---------- */
+/* 맨 위 띠: 보류함에 몇 건 있는지 보여주고, 누르면 보류함이 열린다 */
+.heldstrip { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 18px; padding: 10px 14px; text-align: left; cursor: pointer;
+  background: var(--paper); border: 1.5px dashed var(--line); border-radius: 12px; color: var(--muted); }
+.heldstrip strong { color: var(--ink); }
+.heldstrip .go { margin-left: auto; font-weight: 700; color: var(--sea); white-space: nowrap; }
+.heldstrip.has { border-style: solid; border-color: var(--sea); color: var(--ink); }
+.heldstrip:hover { background: #EEF7F8; }
+/* 보류함을 보는 동안에는 주문 정리 화면과 아래 막대를 감춘다 */
+body.view-held #mainView, body.view-held #bar, body.view-held #btnHeld { display: none !important; }
+.heldhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.heldhead h1 { margin: 0; }
+.heldtools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; }
+#heldAfter { margin-bottom: 14px; }
+.nokey { margin: 0 0 14px; }
+/* 출고일별 묶음의 제목 줄 */
+table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8px 10px; }
+@media (max-width: 860px) {
+  table.orders tr.grouphead { display: block; background: transparent; border: 0; padding: 0; margin: 16px 2px 8px; }
+  table.orders tr.grouphead td { background: transparent; padding: 0; font-size: 15px; }
+  table.orders tr.grouphead td::before { content: none; }
+}
