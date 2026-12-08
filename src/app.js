@@ -17,7 +17,7 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-4'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-5'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -30,6 +30,7 @@ const OLD_DAYS = 120;      // 이보다 오래된 예전 문자는 보여주지 
 const PARALLEL = 4;        // AI에게 한꺼번에 보내는 대화 수
 const SHOT_MAX_SIDE = 1568; // 캡처 사진의 긴 쪽을 이 크기로 줄여서 보낸다 (글자는 읽히고 용량은 줄어든다)
 const SHOTS_PER_CALL = 10;  // 한 번에 AI에게 보내는 캡처 사진 수
+const TIMEOUT_MS = 150000;  // AI가 이 시간(2분 30초) 안에 답이 없으면 멈춘다
 
 // 화면이 기억하는 것들
 const state = {
@@ -49,6 +50,7 @@ const state = {
   runNo: 0,         // 몇 번째 읽기인지 (나중에 읽은 줄을 위에 보여주는 데 쓴다)
   lastReadKey: '',  // 마지막으로 읽은 백업 파일과 기준 시각 (같은 것을 실수로 다시 읽지 않게)
   rereadUntil: 0,   // '한 번 더 누르면 다시 읽기'가 켜져 있는 시각
+  timeoutMs: TIMEOUT_MS,
   nextId: 1,
 };
 
@@ -440,9 +442,13 @@ async function callClaude(payload) {
   const key = clean(store.get(STORE.key));
   if (!key) throw new AppError('no_key', 'API 키가 없어요. 설정에서 넣어 주세요.');
   let res;
+  // 너무 오래 걸리면 요청을 끊기 위한 장치
+  const stopper = new AbortController();
+  const timer = setTimeout(() => stopper.abort(), state.timeoutMs);
   try {
     res = await fetch(API_URL, {
       method: 'POST',
+      signal: stopper.signal,
       headers: {
         'content-type': 'application/json',
         'x-api-key': key,
@@ -453,7 +459,10 @@ async function callClaude(payload) {
       body: JSON.stringify(payload),
     });
   } catch (e) {
+    if (e && e.name === 'AbortError') throw new AppError('timeout', 'AI가 너무 오래 답이 없어서 멈췄어요. 잠시 뒤에 "다시 읽기"를 눌러 주세요.');
     throw new AppError('network', '인터넷 연결이 안 되거나 브라우저가 요청을 막았어요. 인터넷을 확인하고 설정의 연결 시험을 눌러 보세요.');
+  } finally {
+    clearTimeout(timer);
   }
   if (!res.ok) {
     let detail = '';
@@ -520,53 +529,82 @@ async function readThread(thread) {
 async function runAI(threads) {
   if (!threads.length || state.reading) return;
   state.reading = true;
-  await configReady; // 관리 설정을 다 받은 뒤에 읽기 시작한다
-  state.runNo++;
-  const before = { rows: state.rows.length, skipped: state.skipped.length, failed: state.failed.length };
-  setStep(2);
   $('#btnRead').disabled = true;
-  const bar = $('#progress');
-  bar.hidden = false;
+
+  // 읽는 동안 화면 가운데에 '읽는 중' 창을 띄운다. 무엇을 읽는지, 몇 초 지났는지, 몇 개 끝났는지 보여준다.
+  const nShots = threads.filter((t) => t.batch).reduce((n, t) => n + t.shots.length, 0);
+  const nTalks = threads.filter((t) => !t.batch).length;
+  const what = [nTalks ? `대화 ${nTalks}개` : '', nShots ? `캡처 사진 ${nShots}장` : ''].filter(Boolean).join(', ');
+  const started = Date.now();
   let done = 0;
-  let stopError = null;
-  const queue = threads.slice();
-  const showProgress = () => {
-    bar.firstElementChild.style.width = `${Math.round((done / threads.length) * 100)}%`;
-    $('#readStatus').textContent = `대화 ${threads.length}개 중 ${done}개 읽음`;
-  };
-  showProgress();
-  const worker = async () => {
-    while (queue.length && !stopError) {
-      const t = queue.shift();
-      try {
-        applyResult(t, await readThread(t));
-      } catch (e) {
-        // 키가 틀렸거나 연결이 막힌 경우에는 나머지도 똑같이 실패하므로 여기서 멈춘다
-        if (['auth', 'no_key', 'network'].includes(e.code)) stopError = e;
-        state.failed.push({ thread: t, message: e.message || '알 수 없는 오류' });
-      }
-      done++;
-      showProgress();
+  const busy = $('#dlgBusy');
+  const busyBar = $('#busyBar');
+  const showBusy = () => {
+    const sec = Math.round((Date.now() - started) / 1000);
+    $('#busyWhat').textContent = `${what} 읽는 중`;
+    $('#busyTime').textContent = `${sec}초 지났어요`;
+    if (threads.length > 1) {
+      // 여러 개를 읽을 때는 끝난 만큼 막대가 찬다
+      busyBar.classList.remove('indet');
+      busyBar.style.width = `${Math.max(4, Math.round((done / threads.length) * 100))}%`;
+      $('#busyCount').textContent = `${threads.length}개 중 ${done}개 끝났어요`;
+    } else {
+      // 하나만 읽을 때는 중간 단계가 없어서 막대가 좌우로 움직이기만 한다
+      busyBar.classList.add('indet');
+      busyBar.style.width = '';
+      $('#busyCount').textContent = '보통 10초에서 40초쯤 걸려요';
     }
+    $('#readStatus').textContent = `${what} 읽는 중 (${sec}초)`;
   };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, threads.length) }, worker));
-  if (stopError) {
-    for (const t of queue) state.failed.push({ thread: t, message: stopError.message });
-    toast(stopError.message, true, 9000);
+  if (!busy.open) busy.showModal();
+  showBusy();
+  const ticker = setInterval(showBusy, 500);
+
+  let stopError = null;
+  let before = null;
+  try {
+    await configReady; // 관리 설정을 다 받은 뒤에 읽기 시작한다
+    state.runNo++;
+    before = { rows: state.rows.length, skipped: state.skipped.length, failed: state.failed.length };
+    setStep(2);
+    const queue = threads.slice();
+    const worker = async () => {
+      while (queue.length && !stopError) {
+        const t = queue.shift();
+        try {
+          applyResult(t, await readThread(t));
+        } catch (e) {
+          // 키가 틀렸거나 연결이 막힌 경우에는 나머지도 똑같이 실패하므로 여기서 멈춘다
+          if (['auth', 'no_key', 'network'].includes(e.code)) stopError = e;
+          state.failed.push({ thread: t, message: e.message || '알 수 없는 오류' });
+        }
+        done++;
+        showBusy();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, threads.length) }, worker));
+    if (stopError) for (const t of queue) state.failed.push({ thread: t, message: stopError.message });
+  } finally {
+    // 무슨 일이 있어도 읽는 중 창은 닫고 상태를 되돌린다 (창이 떠 있는 채로 멈추지 않게)
+    clearInterval(ticker);
+    if (busy.open) busy.close();
+    state.reading = false;
+    if (state.messages.length) renderCandInfo(); else $('#btnRead').disabled = true;
   }
-  state.reading = false;
-  bar.hidden = true;
-  if (state.messages.length) renderCandInfo(); else $('#btnRead').disabled = true;
-  $('#readStatus').textContent = stopError ? '읽다가 멈췄어요.' : `대화 ${threads.length}개를 다 읽었어요.`;
+
+  const sec = Math.round((Date.now() - started) / 1000);
+  $('#readStatus').textContent = stopError ? '읽다가 멈췄어요.' : `${what}를 다 읽었어요. (${sec}초)`;
   // 이번에 새로 생긴 것을 세어서 알려준다. 새 줄이 있는 칸으로 옮기고 표 맨 위가 보이게 한다.
   const fresh = state.rows.slice(before.rows);
   const nSkip = state.skipped.length - before.skipped;
   const nFail = state.failed.length - before.failed;
   if (fresh.length) state.tab = fresh.some((r) => r.status === 'today') ? 'today' : 'hold';
   showReview();
-  if (fresh.length) {
+  if (stopError) {
+    toast(stopError.message, true, 9000);
+  } else if (fresh.length) {
     toast(`주문 ${fresh.length}건을 읽어서 맨 위에 넣었어요.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : ''), false, 7000);
-  } else if (nFail && !stopError) {
+  } else if (nFail) {
     toast(`읽지 못했어요. ${state.failed[state.failed.length - 1].message}`, true, 9000);
   } else if (nSkip) {
     toast('주문을 찾지 못했어요. 아래 "주문이 아니라고 본 대화"에 넣어 뒀으니 눌러서 확인해 보세요.', true, 9000);
@@ -1216,11 +1254,6 @@ async function readPasted() {
     if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
     $('#pasteText').value = ''; $('#pastePhone').value = '';
     $('#dlgPaste').close();
-    $('#loaded').hidden = false;
-    if (!state.messages.length) {
-      $('#fileInfo').replaceChildren(el('strong', { text: '캡처 사진' }));
-      $('#candInfo').textContent = '캡처 사진을 읽어요. 백업 파일을 올리면 여러 대화를 한꺼번에 읽을 수 있어요.';
-    }
     await readShots(text);
     return;
   }
@@ -1232,11 +1265,6 @@ async function readPasted() {
   state.threads.push(thread);
   $('#pasteText').value = ''; $('#pastePhone').value = '';
   $('#dlgPaste').close();
-  $('#loaded').hidden = false;
-  if (!state.messages.length) {
-    $('#fileInfo').replaceChildren(el('strong', { text: '붙여넣은 문자' }));
-    $('#candInfo').textContent = '붙여넣은 문자를 읽어요. 백업 파일을 올리면 여러 대화를 한꺼번에 읽을 수 있어요.';
-  }
   await runAI([thread]);
 }
 
@@ -1419,7 +1447,6 @@ function init() {
   $('#btnPendingRead').addEventListener('click', () => {
     if (!clean(store.get(STORE.key))) { openSettings(); toast('먼저 API 키를 넣어 주세요.', true); return; }
     if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
-    $('#loaded').hidden = false;
     readShots('');
   });
   $('#btnPendingOpen').addEventListener('click', () => { $('#dlgPaste').showModal(); renderPending(); });
@@ -1430,6 +1457,7 @@ function init() {
   });
   $('#btnDemo').addEventListener('click', loadDemo);
   $('#btnThreadClose').addEventListener('click', () => $('#dlgThread').close());
+  $('#dlgBusy').addEventListener('cancel', (e) => e.preventDefault()); // 읽는 중에는 창을 닫지 못하게 한다
 
   // 내보내지 않은 주문이 있는데 창을 닫으려 하면 한 번 물어본다
   window.addEventListener('beforeunload', (e) => {
