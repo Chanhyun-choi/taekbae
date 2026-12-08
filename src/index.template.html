@@ -69,10 +69,12 @@
   <section id="secReview" hidden style="margin-top:26px">
     <h2>읽은 주문 확인</h2>
     <div class="tabs" role="tablist">
-      <button class="tab" role="tab" data-tab="today" aria-selected="true" type="button">오늘 출고 <span id="nToday">0</span></button>
+      <!-- 오늘 출고할 주문은 두 탭으로 나뉜다: 손봐야 하는 것과 다 채워진 것 -->
+      <button class="tab main" role="tab" data-tab="fix" aria-selected="true" type="button">고칠 주문 <span id="nFix">0</span></button>
+      <button class="tab main" role="tab" data-tab="ready" aria-selected="false" type="button">다 채운 주문 <span id="nReady">0</span></button>
+      <span class="spacer"></span>
       <button class="tab" role="tab" data-tab="hold" aria-selected="false" type="button">보류 <span id="nHold">0</span></button>
       <button class="tab" role="tab" data-tab="drop" aria-selected="false" type="button">버림 <span id="nDrop">0</span></button>
-      <span class="spacer"></span>
       <button class="btn ghost small" id="btnAddRow" type="button">줄 추가</button>
     </div>
     <div class="review">
@@ -84,7 +86,7 @@
             </tr></thead>
             <tbody id="rows"></tbody>
           </table>
-          <div class="empty" id="rowsEmpty" hidden>이 칸에는 주문이 없어요.</div>
+          <div class="empty" id="rowsEmpty" hidden>이 탭에는 주문이 없어요.</div>
         </div>
         <details class="more" id="detSkipped" hidden>
           <summary>주문이 아니라고 본 대화 <span id="nSkipped">0</span>개</summary>

@@ -17,7 +17,7 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-8'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.08-9'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -42,7 +42,9 @@ const state = {
   failed: [],       // 읽다가 실패한 대화
   cutoff: null,     // 이 시각 뒤에 온 문자를 새 주문으로 본다
   fileNewest: null, // 파일 안에서 가장 최근 문자의 시각
-  tab: 'today',     // 지금 보고 있는 칸: today(오늘 출고) / hold(보류) / drop(버림)
+  tab: 'fix',       // 지금 보고 있는 탭: fix(고칠 주문) / ready(다 채운 주문) / hold(보류) / drop(버림)
+  stay: new Set(),  // 지금 탭에 보이고 있는 줄들. 칸을 채워도 탭을 바꾸기 전까지는 그 자리에 둔다
+  stayTab: '',      // 위 목록이 어느 탭의 것인지
   selectedId: null, // 원문 대화를 보고 있는 줄
   shots: [],        // 직접 넣기 창에 올려 둔 캡처 사진들
   reading: false,   // AI가 읽는 중인지
@@ -629,12 +631,20 @@ async function runAI(threads) {
   const fresh = state.rows.slice(before.rows);
   const nSkip = state.skipped.length - before.skipped;
   const nFail = state.failed.length - before.failed;
-  if (fresh.length) state.tab = fresh.some((r) => r.status === 'today') ? 'today' : 'hold';
+  if (fresh.length) {
+    const freshToday = fresh.filter((r) => r.status === 'today');
+    state.tab = !freshToday.length ? 'hold' : (freshToday.some(hasRed) ? 'fix' : 'ready');
+  }
   showReview();
   if (stopError) {
     toast(stopError.message, true, 9000);
   } else if (fresh.length) {
-    toast(`주문 ${fresh.length}건을 읽어서 맨 위에 넣었어요.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : ''), false, 7000);
+    // 읽은 주문이 어느 탭으로 몇 건씩 갔는지 알려준다
+    const nFix = fresh.filter((r) => inTab(r, 'fix')).length;
+    const nReady = fresh.filter((r) => inTab(r, 'ready')).length;
+    const nHeld = fresh.filter((r) => r.status === 'hold').length;
+    const where = [nFix ? `고칠 주문 ${nFix}건` : '', nReady ? `다 채운 주문 ${nReady}건` : '', nHeld ? `보류 ${nHeld}건` : ''].filter(Boolean).join(', ');
+    toast(`주문 ${fresh.length}건을 읽었어요. ${where}.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : ''), false, 7000);
   } else if (nFail) {
     toast(`읽지 못했어요. ${state.failed[state.failed.length - 1].message}`, true, 9000);
   } else if (nSkip) {
@@ -803,6 +813,9 @@ function flagsOf(row) {
   return f;
 }
 const hasRed = (row) => flagsOf(row).some((k) => FLAG[k][1] === 'red');
+// 줄이 어느 탭에 들어가는지 가린다. '고칠 주문'과 '다 채운 주문'은 둘 다 오늘 출고할 줄이고,
+// 빨간 표시(빈칸, 전화번호·주소 확인, 확인 필요)가 하나라도 있으면 고칠 주문이다.
+const inTab = (row, tab) => ((tab === 'hold' || tab === 'drop') ? row.status === tab : row.status === 'today' && hasRed(row) === (tab === 'fix'));
 
 // 줄끼리 비교해야 알 수 있는 표시: 같은 번호·같은 주소가 두 번 있는지, 보류해 둔 주문과 같은 손님인지
 function recomputeCross() {
@@ -894,7 +907,7 @@ function showReview() {
   $('#bar').hidden = false;
   setStep(3);
   recomputeCross();
-  renderRows();
+  renderRows(true);
   renderLists();
   renderBar();
 }
@@ -939,6 +952,8 @@ function renderChips(row, holder) {
   const isFresh = state.runNo > 1 && row.batch === state.runNo && row.source === 'ai';
   const parts = [origin];
   if (isFresh) parts.push(el('span', { class: 'fresh', text: '방금 읽음' }));
+  // 고칠 주문 탭에서 빨간 표시가 다 사라진 줄: 탭을 바꾸면 '다 채운 주문'으로 넘어간다는 것을 알려준다
+  if (state.tab === 'fix' && row.status === 'today' && !hasRed(row)) parts.push(el('span', { class: 'donemark', text: '다 채움', title: '탭을 바꾸면 다 채운 주문으로 넘어가요' }));
   holder.replaceChildren(...parts, el('div', { class: 'chips' }, chips), ...subs);
 }
 
@@ -996,23 +1011,60 @@ function renderRow(row) {
     text('address', '주소', 'c-addr', { area: true }),
     el('td', { class: 'c-box', 'data-label': '박스' }, boxInput),
     el('td', { class: 'c-ship', 'data-label': '출고' }, sel, dateInput),
-    el('td', { class: 'c-act' }, el('button', { class: 'btn ghost small', type: 'button', text: '대화 보기', onclick: () => openThread(row, true) })),
+    el('td', { class: 'c-act' },
+      el('button', { class: 'btn ghost small', type: 'button', text: '대화 보기', onclick: () => openThread(row, true) }),
+      // 빼기: 주문이 아니거나 필요 없는 줄을 '버림'으로 보낸다. 버림 탭에서는 같은 자리에 '되살리기'가 나온다.
+      row.status === 'drop'
+        ? el('button', { class: 'btn ghost small', type: 'button', text: '되살리기', onclick: () => moveRow(row, row.prevStatus || 'today') })
+        : el('button', { class: 'btn ghost small pull', type: 'button', text: '빼기', onclick: () => moveRow(row, 'drop') })),
   );
   // 줄 안의 아무 칸이나 누르면 오른쪽에 원문 대화를 보여준다
   tr.addEventListener('focusin', () => openThread(row, false));
   return tr;
 }
 
-function renderRows() {
+// 지금 탭이 비어 있으면 줄이 있는 탭으로 옮긴다 (고칠 주문, 다 채운 주문, 보류 순으로 찾는다)
+function autoTab() {
+  if (state.rows.some((r) => inTab(r, state.tab))) return;
+  state.tab = ['fix', 'ready', 'hold'].find((t) => state.rows.some((r) => inTab(r, t))) || 'fix';
+}
+
+// 줄을 빼거나(버림) 되살린다
+function moveRow(row, status) {
+  if (status === 'drop') row.prevStatus = row.status; // 되살릴 때 원래 있던 곳으로 돌려보내려고 적어 둔다
+  row.status = status;
+  if (row.source === 'held') saveHeld();
+  recomputeCross(); renderRows(); renderBar();
+  toast(status === 'drop' ? '뺐어요. 잘못 뺐으면 "버림" 탭에서 되살릴 수 있어요.' : '되살렸어요.');
+}
+
+// 탭마다 몇 줄인지 숫자를 적는다
+function renderCounts() {
+  for (const [id, tab] of [['#nFix', 'fix'], ['#nReady', 'ready'], ['#nHold', 'hold'], ['#nDrop', 'drop']]) {
+    const n = state.rows.filter((r) => inTab(r, tab)).length;
+    $(id).textContent = n;
+    $(id).classList.toggle('zero', n === 0); // 0이면 빨간색을 끈다
+  }
+}
+
+// 지금 탭의 줄을 그린다.
+// fresh가 참이면(탭을 바꿨거나 새로 읽었을 때) 줄을 처음부터 다시 나눈다.
+// 아니면 보이던 줄은 그 자리에 둔다. 칸을 채우자마자 줄이 다른 탭으로 사라지면 방금 적은 것을 다시 볼 수 없기 때문이다.
+function renderRows(fresh) {
+  if (fresh || state.stayTab !== state.tab) state.stay.clear();
+  state.stayTab = state.tab;
+  const twoPiles = state.tab === 'fix' || state.tab === 'ready';
   // 나중에 읽은 묶음이 위로 오게 한다 (백업을 읽은 뒤 캡처를 추가하면 캡처 줄이 맨 위)
-  const list = state.rows.filter((r) => r.status === state.tab).sort((a, b) => (b.batch - a.batch) || (a.id - b.id));
+  const list = state.rows
+    .filter((r) => inTab(r, state.tab) || (twoPiles && r.status === 'today' && state.stay.has(r.id)))
+    .sort((a, b) => (b.batch - a.batch) || (a.id - b.id));
+  state.stay = new Set(twoPiles ? list.map((r) => r.id) : []);
   const body = $('#rows');
   body.replaceChildren(...list.map(renderRow));
   $('#rowsEmpty').hidden = list.length > 0;
+  $('#rowsEmpty').textContent = state.tab === 'fix' ? '고칠 주문이 없어요. 다 채운 주문을 한 번 훑어보고 내보내면 돼요.' : '이 탭에는 주문이 없어요.';
   body.querySelectorAll('textarea').forEach(autoGrow);
-  $('#nToday').textContent = state.rows.filter((r) => r.status === 'today').length;
-  $('#nHold').textContent = state.rows.filter((r) => r.status === 'hold').length;
-  $('#nDrop').textContent = state.rows.filter((r) => r.status === 'drop').length;
+  renderCounts();
   for (const tab of document.querySelectorAll('.tab')) tab.setAttribute('aria-selected', String(tab.dataset.tab === state.tab));
 }
 
@@ -1029,7 +1081,8 @@ function renderBar() {
   const today = state.rows.filter((r) => r.status === 'today');
   const boxes = today.reduce((sum, r) => sum + (Number(r.boxes) || 1), 0);
   const red = today.filter(hasRed).length;
-  $('#barCount').textContent = `오늘 출고 ${today.length}건, 박스 ${boxes}개` + (red ? `, 고칠 줄 ${red}개` : '');
+  $('#barCount').textContent = `오늘 출고 ${today.length}건, 박스 ${boxes}개` + (red ? `, 고칠 주문 ${red}개` : '');
+  renderCounts(); // 칸을 고치는 동안에도 탭의 숫자가 맞게
   $('#btnExport').disabled = today.length === 0;
 }
 
@@ -1064,7 +1117,7 @@ function addManualRow(thread) {
   const row = newRow({ threadKey: thread ? thread.key : '', custKey: custKeyOf(thread), phone: thread && isValidPhone(thread.phone) ? formatPhone(thread.phone) : '' });
   applyMemory(row);
   state.rows.push(row);
-  state.tab = 'today';
+  state.tab = 'fix';
   showReview();
   const tr = document.querySelector(`#rows tr[data-id="${row.id}"]`);
   if (tr) tr.querySelector('textarea, input').focus();
@@ -1129,9 +1182,9 @@ function exportExcel() {
   // 빈칸이 있으면 내보내지 않고 알려준다
   const missing = today.filter((r) => !clean(r.items) || !clean(r.name) || !clean(r.phone) || !clean(r.address));
   if (missing.length) {
-    state.tab = 'today';
-    renderRows();
-    toast(`빈칸이 있는 줄이 ${missing.length}개 있어요. 빨간 칸을 채우거나 그 줄을 보류로 바꿔 주세요.`, true, 8000);
+    state.tab = 'fix';
+    renderRows(true);
+    toast(`빈칸이 있는 줄이 ${missing.length}개 있어요. 빨간 칸을 채우거나, 그 줄을 보류로 바꾸거나 빼 주세요.`, true, 8000);
     const tr = document.querySelector(`#rows tr[data-id="${missing[0].id}"]`);
     if (tr) { tr.scrollIntoView({ block: 'center' }); const empty = tr.querySelector('.is-empty'); if (empty) empty.focus(); }
     return;
@@ -1189,7 +1242,7 @@ function useMessages(messages, fileName) {
   // 듀얼번호로 온 대화가 하나라도 있으면 그것만 읽게 기본으로 켠다 (개인 문자가 AI에 가지 않게)
   $('#dualOnly').checked = state.threads.some((t) => t.dual);
   renderLoaded();
-  if (state.rows.length) showReview(); else setStep(1);
+  if (state.rows.length) { autoTab(); showReview(); } else setStep(1);
 }
 
 async function loadFile(file) {
@@ -1334,6 +1387,7 @@ function loadDemo() {
   applyResult(T(C), { summary: '', orders: [{ recipient_name: '이미리', recipient_phone: '010-0000-3333', address: '예시시 시범구 견본로 56 본보기아파트 3동 404호', items: '', box_count: 1, nickname: '바다사랑', ship_date: '', ship_note: '', flags: ['items_missing'], reason: '닉네임과 입금액만 있고 품목은 문자에 없었다.' }] });
   applyResult(T(D), { summary: '', orders: [{ recipient_name: '박보기', recipient_phone: '010-0000-4444', address: '예시도 가상시 연습동 78-9', items: 'A급대하 1', box_count: 1, nickname: '', ship_date: fmtDate(fri), ship_note: '금요일 출고 부탁', flags: [], reason: '손님이 금요일 출고를 요청했고 가게가 그렇게 답했다.' }] });
   $('#readStatus').textContent = '예시 화면이에요. 지어낸 주문이라 내보내도 기록에 남지 않아요.';
+  state.tab = 'fix'; autoTab();
   showReview();
 }
 
@@ -1449,7 +1503,7 @@ function init() {
   });
 
   // 확인 화면의 칸 바꾸기와 줄 추가
-  for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => { state.tab = tab.dataset.tab; renderRows(); });
+  for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => { state.tab = tab.dataset.tab; renderRows(true); });
   $('#btnAddRow').addEventListener('click', () => addManualRow(null));
   $('#btnExport').addEventListener('click', exportExcel);
 
@@ -1501,7 +1555,7 @@ function init() {
   });
 
   // 지난번에 보류해 둔 주문이 있으면 바로 보여준다
-  if (state.rows.length) showReview();
+  if (state.rows.length) { autoTab(); showReview(); }
 }
 
 document.addEventListener('DOMContentLoaded', init);
