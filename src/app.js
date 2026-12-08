@@ -17,8 +17,9 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.08-2'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
-const DEFAULT_MODEL = 'claude-haiku-5-5';
+const APP_VERSION = '12.08-3'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
+const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2026-10-21'; // Claude API 버전. 문서에 나온 최신 버전이다.
 // 대한통운에 올리는 엑셀의 머리글. 사촌동생이 쓰던 엑셀과 같은 순서다.
@@ -47,6 +48,31 @@ const state = {
   demo: false,      // 예시 화면인지
   nextId: 1,
 };
+
+/* ---------- 1-1. 관리 설정 ---------- */
+
+// 관리자가 정한 값. 저장소의 config.json에서 읽어 온다. 여기 값이 있으면 기기에서 바꿀 수 없다.
+const config = { model: '', products: null };
+
+async function loadConfig() {
+  try {
+    // 주소 뒤에 시각을 붙여서 예전에 받아 둔 파일이 아니라 지금 파일을 받는다
+    const res = await fetch(`config.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const j = await res.json();
+    if (j && typeof j.model === 'string' && j.model.trim()) config.model = j.model.trim();
+    if (j && Array.isArray(j.products)) config.products = j.products.map(String).join('\n');
+    else if (j && typeof j.products === 'string') config.products = j.products;
+  } catch (e) {
+    // 파일로 직접 열었거나 인터넷이 안 되면 관리 설정 없이 기기 설정으로 돌아간다
+  }
+}
+let configReady = Promise.resolve();
+
+// 지금 쓸 모델과 품목 표기 목록: 관리 설정이 먼저고, 없으면 이 기기에 저장된 값
+const currentModel = () => config.model || store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL;
+const currentProducts = () => clean(config.products != null ? config.products : store.get(STORE.products));
+const modelName = (id) => MODEL_NAMES[id] || id;
 
 /* ---------- 2. 작은 도구 함수들 ---------- */
 
@@ -371,7 +397,7 @@ function threadToText(thread) {
 // 캡처 사진 묶음을 AI에게 보낼 요청으로 만든다. 사진마다 앞에 번호를 붙인다.
 function buildShotsPayload(batch) {
   const now = new Date();
-  const products = clean(store.get(STORE.products));
+  const products = currentProducts();
   const content = [{ type: 'text', text: `오늘 날짜: ${fmtDate(now)}(${WEEK[now.getDay()]})\n문자 화면 캡처 ${batch.shots.length}장이다.` + (batch.note ? `\n사람이 덧붙인 글: ${batch.note}` : '') }];
   batch.shots.forEach((shot, i) => {
     content.push({ type: 'text', text: `캡처 ${i + 1}` });
@@ -379,7 +405,7 @@ function buildShotsPayload(batch) {
   });
   content.push({ type: 'text', text: answerGuide(true).trim() });
   return {
-    model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
+    model: currentModel(),
     max_tokens: 8000,
     system: SYSTEM_PROMPT + SHOTS_NOTE + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
     tools: [TOOL_SHOTS],
@@ -391,14 +417,14 @@ function buildShotsPayload(batch) {
 function buildPayload(thread) {
   if (thread.shots && thread.batch) return buildShotsPayload(thread);
   const now = new Date();
-  const products = clean(store.get(STORE.products));
+  const products = currentProducts();
   const head = [
     `오늘 날짜: ${fmtDate(now)}(${WEEK[now.getDay()]})`,
     `손님 번호: ${thread.phone ? formatPhone(thread.phone) : '알 수 없음'}`,
   ];
   if (thread.paste) head.push('참고: 아래는 사람이 문자를 복사해 붙여넣은 것이라 누가 보낸 줄인지 표시가 없다. 내용을 보고 판단한다.');
   return {
-    model: store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL,
+    model: currentModel(),
     max_tokens: 8000,
     system: SYSTEM_PROMPT + (products ? `\n\n품목 표기 목록 (items는 이 표기를 따른다)\n${products}` : ''),
     tools: [TOOL],
@@ -491,6 +517,7 @@ async function readThread(thread) {
 async function runAI(threads) {
   if (!threads.length || state.reading) return;
   state.reading = true;
+  await configReady; // 관리 설정을 다 받은 뒤에 읽기 시작한다
   setStep(2);
   $('#btnRead').disabled = true;
   const bar = $('#progress');
@@ -1205,6 +1232,16 @@ function loadDemo() {
 
 function openSettings() {
   $('#setKey').value = store.get(STORE.key);
+  const lockModel = !!config.model;
+  const lockProducts = config.products != null;
+  $('#fieldModel').hidden = lockModel;
+  $('#fieldProducts').hidden = lockProducts;
+  const info = $('#managedInfo');
+  info.hidden = !(lockModel || lockProducts);
+  const lines = [];
+  if (lockModel) lines.push(`읽는 모델: ${modelName(config.model)}`);
+  if (lockProducts) { const n = clean(config.products) ? clean(config.products).split('\n').length : 0; lines.push(`품목 표기 목록: ${n ? `${n}줄` : '아직 없음'}`); }
+  info.replaceChildren(el('strong', { text: '관리자가 정한 설정' }), ...lines.map((t) => el('div', { text: t })));
   const model = store.get(STORE.model, DEFAULT_MODEL) || DEFAULT_MODEL;
   const sel = $('#setModel');
   // 목록에 없는 모델 이름이 저장돼 있으면 목록에 덧붙여서 보여준다
@@ -1217,8 +1254,9 @@ function openSettings() {
 
 function saveSettings() {
   const ok = store.set(STORE.key, clean($('#setKey').value));
-  store.set(STORE.model, $('#setModel').value);
-  store.set(STORE.products, $('#setProducts').value);
+  // 관리자가 정한 항목은 기기에 따로 저장하지 않는다
+  if (!config.model) store.set(STORE.model, $('#setModel').value);
+  if (config.products == null) store.set(STORE.products, $('#setProducts').value);
   return ok;
 }
 
@@ -1227,9 +1265,10 @@ async function testConnection() {
   saveSettings();
   const status = $('#testStatus');
   status.textContent = '확인하는 중...';
+  await configReady;
   try {
-    await callClaude({ model: $('#setModel').value, max_tokens: 16, messages: [{ role: 'user', content: '연결 확인입니다. "확인"이라고만 답하세요.' }] });
-    status.textContent = '연결됐어요. 이대로 쓰면 돼요.';
+    await callClaude({ model: currentModel(), max_tokens: 16, messages: [{ role: 'user', content: '연결 확인입니다. "확인"이라고만 답하세요.' }] });
+    status.textContent = `연결됐어요. 읽는 모델은 ${modelName(currentModel())}이에요.`;
   } catch (e) {
     status.textContent = e.message;
   }
@@ -1252,6 +1291,7 @@ async function takeFiles(fileList) {
 
 function init() {
   $('#ver').textContent = APP_VERSION;
+  configReady = loadConfig().then(() => { $('#modelNow').textContent = modelName(currentModel()) + (config.model ? ', 관리자가 정함' : ''); });
   loadHeld();
   setStep(1);
 

@@ -92,7 +92,7 @@
       </aside>
     </div>
   </section>
-  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">__VER__</span></p>
+  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">__VER__</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
 </main>
 
 <!-- 4단계: 아래 고정 막대 -->
@@ -110,14 +110,15 @@
       <input type="password" id="setKey" autocomplete="off" placeholder="sk-ant-...">
       <div class="sub">이 컴퓨터의 브라우저에만 저장돼요. 파일 안에는 들어가지 않아요.</div>
     </div>
-    <div class="field">
+    <div class="notice" id="managedInfo" hidden></div>
+    <div class="field" id="fieldModel">
       <label for="setModel">읽는 모델</label>
       <select id="setModel">
-        <option value="claude-haiku-5-5">빠르고 저렴함 (claude-haiku-5-5)</option>
         <option value="claude-sonnet-5-5">더 꼼꼼함 (claude-sonnet-5-5)</option>
+        <option value="claude-haiku-5-5">빠르고 저렴함 (claude-haiku-5-5)</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" id="fieldProducts">
       <label for="setProducts">품목 표기 목록</label>
       <textarea id="setProducts" placeholder="한 줄에 하나씩. 예)&#10;배오징어 800g 1개는 '배오징어 800-1'로 적는다&#10;갈치 1200g 한 세트를 통으로 보내면 '1200갈치 1셋트(통)'"></textarea>
       <div class="sub">여기 적은 표기대로 품목명 칸을 채워요. 비워 두면 문자에 적힌 대로 적어요.</div>
