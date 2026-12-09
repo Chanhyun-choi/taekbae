@@ -77,12 +77,19 @@
   <!-- 3단계: 확인 화면 -->
   <section id="secReview" hidden style="margin-top:26px">
     <h2>읽은 주문 확인</h2>
+    <!-- 예시 화면일 때만 보이는 안내 -->
+    <div class="notice pending" id="demoNote" hidden>
+      <span>예시 화면이에요. 지어낸 주문이고, 여기서 넣거나 고친 것은 저장되지 않아요.</span>
+      <button class="btn ghost small" id="btnDemoClose" type="button">예시 닫기</button>
+    </div>
     <div class="tabs" role="tablist">
       <!-- 오늘 출고할 주문은 두 탭으로 나뉜다: 손봐야 하는 것과 다 채워진 것 -->
       <button class="tab main" role="tab" data-tab="fix" aria-selected="true" type="button">고칠 주문 <span id="nFix">0</span></button>
       <button class="tab main" role="tab" data-tab="ready" aria-selected="false" type="button">다 채운 주문 <span id="nReady">0</span></button>
       <span class="spacer"></span>
       <button class="tab" role="tab" data-tab="drop" aria-selected="false" type="button">버림 <span id="nDrop">0</span></button>
+      <!-- 엑셀로 이미 내보낸 줄. 내보낸 것이 있을 때만 보인다 -->
+      <button class="tab" role="tab" data-tab="sent" id="tabSent" aria-selected="false" type="button" hidden>내보냄 <span id="nSent">0</span></button>
       <!-- 보류 주문은 따로 모아 둔 보류함에서 본다 -->
       <button class="tab" id="tabHeld" type="button">보류함 <span id="nHold">0</span></button>
       <button class="btn ghost small" id="btnAddRow" type="button">줄 추가</button>

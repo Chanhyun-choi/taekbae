@@ -253,3 +253,7 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
   table.orders tr.grouphead td { background: transparent; padding: 0; font-size: 15px; }
   table.orders tr.grouphead td::before { content: none; }
 }
+
+/* 감춰 둔 탭('내보냄'은 내보낸 것이 있을 때만 보인다)과 예시 안내 */
+.tab[hidden] { display: none; }
+#demoNote { margin: 0 0 12px; }
