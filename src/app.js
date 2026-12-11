@@ -17,7 +17,7 @@ const STORE = {
   held: 'tb_held',          // 보류해 둔 주문들
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.09-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.11-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -763,7 +763,12 @@ function fillFromMemory(row, entry) {
 function applyMemory(row) {
   if (clean(row.address)) return;
   const list = remembered(row);
-  if (list.length === 1) fillFromMemory(row, list[0]);
+  if (list.length === 1) { fillFromMemory(row, list[0]); return; }
+  // 주소가 여럿이라 고르게 둘 때도, 기억한 이름이 모두 같으면 이름은 채워 둔다
+  if (list.length > 1 && !clean(row.name)) {
+    const names = [...new Set(list.map((e) => clean(e.name)).filter(Boolean))];
+    if (names.length === 1) row.name = names[0];
+  }
 }
 
 // 엑셀을 내보낸 줄의 주소를 손님별로 기억한다
@@ -779,6 +784,99 @@ function rememberAddresses(rows) {
     book[r.custKey] = list.slice(0, 3);
   }
   store.setJSON(STORE.book, book);
+}
+
+/* ---------- 7-1. 지난 엑셀로 단골 주소록 채우기 ---------- */
+
+// 엑셀 한 장(줄들의 배열)에서 받는 분의 이름, 전화번호, 주소가 어느 칸인지 찾는다.
+// 제목 줄의 글자로 찾고, 제목 줄이 없으면 이 프로그램이 내보내는 순서(품목, 이름, 전화, 주소, 박스)로 본다.
+function findBookColumns(rows) {
+  const norm = (v) => clean(v).replace(/\s/g, '');
+  // 같은 종류의 칸이 여럿이면(보내는 분 전화, 받는 분 전화) '받는/수취/수령/고객'이 붙은 칸을 고른다
+  const pick = (cells, test) => {
+    const hits = cells.map((c, i) => [norm(c), i]).filter(([c]) => test(c));
+    const pref = hits.find(([c]) => /받는|수취|수령|수하|고객/.test(c) && !/보내는|송하|발송/.test(c));
+    const plain = hits.find(([c]) => !/보내는|송하|발송/.test(c));
+    return (pref || plain || [null, -1])[1];
+  };
+  for (let h = 0; h < Math.min(rows.length, 15); h++) {
+    const cells = rows[h] || [];
+    const phone = pick(cells, (c) => /전화|연락처|휴대|핸드폰|HP|TEL/i.test(c));
+    const addr = pick(cells, (c) => /주소/.test(c) && !/우편/.test(c));
+    if (phone < 0 || addr < 0) continue;
+    const name = pick(cells, (c) => /성명|이름|받는분$|받는사람|수취인|수령인|수하인|고객명/.test(c));
+    return { head: h, phone, addr, name };
+  }
+  // 제목 줄을 못 찾았을 때: 셋째 칸이 전화번호처럼 생겼으면 이 프로그램의 순서로 본다
+  const looksPhone = (v) => /^0?1\d{8,9}$|^0\d{8,10}$/.test(clean(v).replace(/\D/g, ''));
+  if (rows.some((r) => r && looksPhone(r[2]) && clean(r[3]).length >= 6)) return { head: -1, phone: 2, addr: 3, name: 1 };
+  return null;
+}
+
+// 엑셀에서 숫자로 저장돼 앞의 0이 떨어진 전화번호를 되살린다 (1012345678 → 01012345678)
+function phoneDigitsFromCell(v) {
+  let d = clean(v).replace(/\D/g, '');
+  if (d.startsWith('82') && d.length >= 11) d = '0' + d.slice(2); // +82 10 ... 로 적힌 번호
+  if (d && !d.startsWith('0') && d.length >= 8 && d.length <= 10) d = '0' + d;
+  return d;
+}
+
+// 지난 엑셀 파일들을 읽어서 번호별로 이름과 주소를 기억에 합친다
+async function importPastExcel(files) {
+  const squash = (a) => clean(a).replace(/\s/g, '');
+  const found = {};          // 번호 → 주소 목록
+  let nFiles = 0, nRows = 0, nSkipped = 0;
+  const unreadable = [];
+  for (const file of files) {
+    try {
+      const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      // 파일 이름에 날짜(20261201)가 있으면 그 날짜로, 없으면 파일이 마지막으로 바뀐 날로 친다. 최근 주소를 앞에 두는 데 쓴다.
+      const m = /(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})/.exec(file.name);
+      const date = m ? `${m[1]}-${m[2]}-${m[3]}` : fmtDate(new Date(file.lastModified || Date.now()));
+      let usedSheet = false;
+      for (const sheetName of book.SheetNames) {
+        const rows = XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: false, defval: '' });
+        const col = findBookColumns(rows);
+        if (!col) continue;
+        usedSheet = true;
+        for (const r of rows.slice(col.head + 1)) {
+          if (!r || !r.some((c) => clean(c))) continue; // 빈 줄
+          const digits = phoneDigitsFromCell(r[col.phone]);
+          const address = clean(r[col.addr]).replace(/\s+/g, ' ');
+          if (!isValidPhone(digits) || address.length < 6) { nSkipped += 1; continue; }
+          nRows += 1;
+          const entry = { name: col.name >= 0 ? clean(r[col.name]).slice(0, 60) : '', phone: formatPhone(digits), address: address.slice(0, 300), date };
+          const list = found[digits] || (found[digits] = []);
+          const same = list.find((e) => squash(e.address) === squash(address));
+          if (same) { if (date > same.date) { same.date = date; if (entry.name) same.name = entry.name; } } else list.push(entry);
+        }
+      }
+      if (usedSheet) nFiles += 1; else unreadable.push(file.name);
+    } catch (e) {
+      unreadable.push(file.name);
+    }
+  }
+  // 손님마다 최근 주소부터 3개만 남겨서 기억에 합친다
+  for (const key of Object.keys(found)) found[key] = found[key].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+  const people = Object.keys(found).length;
+  const changed = mergeBook(found, 50000);
+  if (changed < 0) return { full: true, nFiles, nRows, nSkipped, people, unreadable };
+  // 지금 화면에 주소가 빈 줄이 있으면 바로 채워 본다
+  let filled = 0;
+  for (const row of state.rows) {
+    if (row.exported || row.status === 'drop' || clean(row.address)) continue;
+    applyMemory(row);
+    if (clean(row.address)) filled += 1;
+  }
+  if (filled) { saveHeld(); recomputeCross(); renderRows(); renderBar(); }
+  renderBookInfo();
+  return { nFiles, nRows, nSkipped, people, changed, filled, unreadable };
+}
+
+// 설정 창에 기억한 손님이 몇 명인지 적는다
+function renderBookInfo() {
+  const n = Object.keys(store.getJSON(STORE.book, {})).length;
+  $('#bookInfo').textContent = n ? `지금 기억한 손님 ${n}명` : '아직 기억한 손님이 없어요';
 }
 
 function applyResult(thread, result) {
@@ -1012,12 +1110,12 @@ async function importHeldFile(file) {
 }
 
 // 파일에 든 손님 주소 기억을 이 기기 것과 합친다. 손님마다 최근 3개까지. 새로 더해진 손님 수를 돌려준다.
-function mergeBook(incoming) {
+function mergeBook(incoming, limit = 5000) {
   if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return 0;
   const book = store.getJSON(STORE.book, {});
   const squash = (a) => clean(a).replace(/\s/g, '');
   let touched = 0;
-  for (const key of Object.keys(incoming).slice(0, 5000)) {
+  for (const key of Object.keys(incoming).slice(0, limit)) {
     if (!Array.isArray(incoming[key])) continue;
     const mine = Array.isArray(book[key]) ? book[key] : [];
     const merged = mine.slice();
@@ -1030,7 +1128,7 @@ function mergeBook(incoming) {
     merged.sort((x, y) => String(y.date || '').localeCompare(String(x.date || ''))); // 최근 것부터
     book[String(key).slice(0, 80)] = merged.slice(0, 3);
   }
-  if (touched) store.setJSON(STORE.book, book);
+  if (touched && store.setJSON(STORE.book, book) === false) return -1; // 저장 공간이 모자라 적지 못했다
   return touched;
 }
 
@@ -1701,6 +1799,7 @@ function loadDemo() {
 
 function openSettings() {
   $('#setKey').value = store.get(STORE.key);
+  renderBookInfo();
   const lockModel = !!config.model;
   const lockProducts = config.products != null;
   $('#fieldModel').hidden = lockModel;
@@ -1849,7 +1948,26 @@ function init() {
   $('#formSettings').addEventListener('submit', (e) => { e.preventDefault(); $('#btnSettingsSave').click(); });
   $('#btnTest').addEventListener('click', testConnection);
   $('#btnClearCutoff').addEventListener('click', () => { store.del(STORE.cutoff); toast('기억한 시각을 지웠어요.'); });
-  $('#btnClearBook').addEventListener('click', () => { store.del(STORE.book); toast('기억한 손님 주소를 모두 지웠어요.'); if (!$('#secReview').hidden) renderRows(); });
+  $('#btnClearBook').addEventListener('click', () => { store.del(STORE.book); renderBookInfo(); toast('기억한 손님 주소를 모두 지웠어요.'); if (!$('#secReview').hidden) renderRows(); });
+  // 지난 엑셀 가져오기: 그동안 택배사에 올렸던 엑셀을 여러 개 골라 단골 주소록을 채운다
+  $('#btnBookImport').addEventListener('click', () => $('#bookInput').click());
+  $('#bookInput').addEventListener('change', async (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    $('#bookInfo').textContent = `엑셀 ${files.length}개를 읽는 중이에요...`;
+    const r = await importPastExcel(files);
+    renderBookInfo();
+    if (r.full) { toast('브라우저 저장 공간이 모자라서 기억하지 못했어요. 엑셀 파일 수를 줄여서 최근 것만 넣어 보세요.', true, 10000); return; }
+    if (!r.nRows) {
+      toast('엑셀에서 받는 분 전화번호와 주소 칸을 찾지 못했어요. 택배사에 올렸던 엑셀이 맞는지 봐 주세요.', true, 9000);
+      return;
+    }
+    toast(`엑셀 ${r.nFiles}개에서 ${r.nRows}줄을 읽어 손님 ${r.people}명의 주소를 기억했어요.`
+      + (r.nSkipped ? ` 번호나 주소가 없는 ${r.nSkipped}줄은 건너뛰었어요.` : '')
+      + (r.unreadable.length ? ` 읽지 못한 파일 ${r.unreadable.length}개: ${r.unreadable.slice(0, 3).join(', ')}` : '')
+      + (r.filled ? ` 지금 화면의 ${r.filled}줄에 주소를 채웠어요.` : ''), false, 12000);
+  });
   $('#btnClearHeld').addEventListener('click', () => {
     state.rows = state.rows.filter((r) => r.source !== 'held' && r.status !== 'hold');
     store.del(STORE.held);

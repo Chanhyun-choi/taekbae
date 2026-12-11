@@ -186,6 +186,16 @@
       <button class="btn ghost small" id="btnTest" type="button">연결 시험</button>
       <span class="muted" id="testStatus"></span>
     </div>
+    <!-- 단골 주소록: 지난 엑셀을 넣어 두면 품목만 보낸 단골의 이름과 주소가 채워진다 -->
+    <div class="row">
+      <label>단골 주소록</label>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn ghost small" id="btnBookImport" type="button">지난 엑셀 가져오기</button>
+        <input type="file" id="bookInput" accept=".xlsx,.xls" multiple hidden>
+        <span class="muted" id="bookInfo"></span>
+      </div>
+      <p class="muted" style="margin:6px 0 0">그동안 택배사에 올렸던 엑셀을 여러 개 한꺼번에 고르세요. 번호별로 이름과 주소를 기억해 두고, 그 번호에서 주소 없이 주문이 오면 채워 줘요.</p>
+    </div>
     <details>
       <summary class="muted" style="cursor:pointer">저장된 것 지우기</summary>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
