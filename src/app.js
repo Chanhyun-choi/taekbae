@@ -18,7 +18,7 @@ const STORE = {
   sent: 'tb_sent',          // 엑셀로 내보낸 주문의 이름표 (보관해 둔 기록 파일을 다시 가져와도 또 넣지 않게)
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.11-5'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.11-6'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -376,7 +376,7 @@ const SYSTEM_PROMPT = `너는 수산물 판매자의 택배 주문 정리를 돕
 - 받는 주소 한 곳이 주문 하나다. 손님 한 명이 여러 주소로 보내 달라고 하면 주소마다 주문을 따로 만든다.
 - 같은 주소로 가는 추가 주문("~도 주세요", "추가요")은 새 주문을 만들지 말고 품목을 합치고 flags에 merged를 넣는다.
 - [신규] 문자가 문의, 인사, 감사, 입금 알림, 이미 끝난 주문에 대한 대답뿐이고 새 주문이 없으면 orders를 빈 배열로 둔다.
-- 주문하고 입금한 것은 분명한데 받는 주소가 대화 어디에도 없으면 주문을 빼지 않는다. address를 빈 문자열로 둔 채 기록하고 flags에 check를 넣는다.
+- 주문하고 입금한 것은 분명한데 받는 주소가 대화 어디에도 없으면 주문을 빼지 않는다. address를 빈 문자열로 둔 채 기록한다.
 
 칸 채우기
 - recipient_name: 받는 사람 이름. 입금자 이름과 받는 사람이 다르면 받는 사람을 쓴다. 닉네임은 이름이 아니다.
@@ -389,7 +389,11 @@ const SYSTEM_PROMPT = `너는 수산물 판매자의 택배 주문 정리를 돕
 - ship_date: 손님이 출고일이나 받을 날을 지정했으면 출고해야 하는 날짜를 YYYY-MM-DD로 적는다. 택배는 출고 다음 날 도착한다고 본다. "금요일에 받아야 한다"면 목요일이 출고일이다. "수요일에 먹게 해 달라"도 수요일 도착이라는 뜻이다. 가게와 손님이 날짜를 다시 맞췄으면 마지막에 합의한 내용을 따르고, 가게가 "금요일에 출고하겠습니다"처럼 출고일을 직접 말했으면 그 날짜가 출고일이다. 지정이 없으면 빈 문자열.
 - ship_note: 날짜 지정과 관련해 손님이 한 말을 짧게 옮긴다. 없으면 빈 문자열.
 - reason: 사람이 확인할 때 도움이 되게, 어떻게 읽었는지 한 문장으로 적는다. 헷갈린 점이 있으면 그것을 적는다.
-- 확신이 없는 부분이 있으면 flags에 check를 넣는다.`;
+- 확신이 없는 칸이 있으면 어느 칸인지 flags에 적는다. 여러 칸이면 여러 개를 넣는다.
+  품목이나 수량이 확실하지 않으면(무엇을 몇 개 주문했는지 대화만으로 정할 수 없으면) check_items,
+  받는 사람 이름이 확실하지 않으면 check_name, 전화번호가 확실하지 않으면 check_phone,
+  주소가 확실하지 않으면 addr_unclear, 출고일이 확실하지 않으면 check_date.
+  어느 칸의 문제인지 가릴 수 없는 다른 문제일 때만 check를 넣는다. 칸이 비어 있는 것은 따로 표시하지 않아도 된다.`;
 
 // AI가 답을 적어 내는 양식. 이 양식대로만 답하게 해서 프로그램이 읽기 쉽게 한다.
 const TOOL = {
@@ -411,7 +415,7 @@ const TOOL = {
             nickname: { type: 'string', description: '방송 닉네임' },
             ship_date: { type: 'string', description: '지정된 출고일 YYYY-MM-DD. 없으면 빈 문자열' },
             ship_note: { type: 'string', description: '날짜 지정에 관해 손님이 한 말' },
-            flags: { type: 'array', items: { type: 'string', enum: ['addr_from_old', 'addr_unclear', 'items_missing', 'merged', 'check'] } },
+            flags: { type: 'array', items: { type: 'string', enum: ['addr_from_old', 'addr_unclear', 'items_missing', 'merged', 'check_items', 'check_name', 'check_phone', 'check_date', 'check'] } },
             reason: { type: 'string', description: '어떻게 읽었는지 한 문장' },
           },
           required: ['recipient_name', 'recipient_phone', 'address', 'items', 'box_count', 'nickname', 'ship_date', 'ship_note', 'flags', 'reason'],
@@ -433,7 +437,7 @@ const SHOTS_NOTE = `
 - 맨 위의 번호나 이름이 같은 캡처들은 한 손님과의 대화가 이어진 것이니 합쳐서 읽는다. 다르면 다른 손님이다. 겹쳐 찍힌 말풍선은 한 번만 센다.
 - 왼쪽 말풍선은 손님이, 오른쪽 색 말풍선(문자는 초록, 카카오톡은 노랑)은 가게가 보낸 것이다. 말풍선 앞의 [듀]는 무시한다.
 - [이전], [신규] 표시가 없다. 화면의 날짜 구분선과 내용을 보고, 손님별로 가장 최근에 들어온 주문만 기록한다. 그보다 앞서 끝난 주문은 주소를 찾는 참고용으로만 쓴다.
-- 화면이 잘려서 안 보이는 부분은 지어내지 않는다. 잘린 탓에 확실하지 않으면 flags에 check를 넣는다.
+- 화면이 잘려서 안 보이는 부분은 지어내지 않는다. 잘린 탓에 확실하지 않은 칸은 위에 적은 대로 그 칸의 표시(check_items, check_name, check_phone, addr_unclear, check_date)를 flags에 넣는다.
 - screens에는 그 주문을 읽는 데 쓴 캡처 번호를 적는다.
 - screen_type에는 문자 화면이면 sms, 카카오톡 화면이면 kakao, 그 밖이면 other를 적는다.`;
 
@@ -450,7 +454,7 @@ const answerGuide = (forShots) => `
 
 답하는 방법: record_orders 도구로 기록한다. 도구를 쓸 수 없으면 설명이나 인사 없이 아래 모양의 JSON 하나만 출력한다.
 {"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""${forShots ? ',"customer_phone":"","customer_label":"","screens":[1],"screen_type":"sms"' : ''}}],"summary":""}
-flags에 넣을 수 있는 값: addr_from_old, addr_unclear, items_missing, merged, check. 새 주문이 없으면 orders는 빈 배열.`;
+flags에 넣을 수 있는 값: addr_from_old, addr_unclear, items_missing, merged, check_items, check_name, check_phone, check_date, check. 새 주문이 없으면 orders는 빈 배열.`;
 
 // 대화를 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
 function threadToText(thread) {
@@ -739,11 +743,16 @@ async function runAI(threads) {
 // 확인 표시의 이름과 색. red는 꼭 볼 것, yellow는 주의, blue는 알림.
 const FLAG = {
   name_missing: ['이름 없음', 'red'],
-  phone_invalid: ['전화번호 확인', 'red'],
+  phone_invalid: ['전화번호 확인 필요', 'red'],
   addr_missing: ['주소 없음', 'red'],
-  addr_short: ['주소 확인', 'red'],
+  addr_short: ['주소 확인 필요', 'red'],
   items_missing: ['품목 없음', 'red'],
-  addr_unclear: ['주소 확인', 'red'],
+  addr_unclear: ['주소 확인 필요', 'red'],
+  // AI가 확신이 없다고 한 칸. 어느 칸인지 이름에 적는다. 가릴 수 없을 때만 그냥 '확인 필요'.
+  check_items: ['품목 확인 필요', 'red'],
+  check_name: ['이름 확인 필요', 'red'],
+  check_phone: ['전화번호 확인 필요', 'red'],
+  check_date: ['출고일 확인 필요', 'red'],
   check: ['확인 필요', 'red'],
   phone_from_sender: ['보낸 번호로 채움', 'yellow'],
   addr_from_old: ['예전 주소 사용', 'yellow'],
@@ -759,7 +768,7 @@ const FLAG = {
 // 줄이 어디서 읽은 것인지 보여주는 이름
 const ORIGIN = { backup: '백업 파일', sms_shot: '문자 캡처', kakao_shot: '카톡 캡처', shot: '캡처', paste: '붙여넣은 글', manual: '직접 입력' };
 // 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
-const DISMISSABLE = ['addr_unclear', 'check', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent'];
+const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent'];
 
 function newRow(extra) {
   return Object.assign({
@@ -794,8 +803,8 @@ function rowFromAI(thread, o) {
     row.shipDate = sd;
     row.marks.push('ship_date');
     if (sd > todayStr()) row.status = 'hold';
-  } else if (row.shipNote && !row.marks.includes('check')) {
-    row.marks.push('check');
+  } else if (row.shipNote && !row.marks.includes('check_date')) {
+    row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다
   }
   // 처음 읽힌 그대로의 값을 적어 둔다. 사람이 주소나 출고일을 고친 뒤에도, 같은 문자를 다시 읽으면 같은 주문인지 알아볼 수 있다.
   row.orig = origOf(row);
@@ -996,7 +1005,14 @@ function flagsOf(row) {
   if (row.heldOverlap && !row.marks.includes('maybe_same')) f.push('held_overlap'); // 빨간 표시가 이미 같은 뜻이면 겹쳐 붙이지 않는다
   // 주소 칸이 비었거나 짧다는 표시가 이미 있으면 AI의 '주소 확인'은 겹치니 뺀다
   const addrFlagged = f.includes('addr_short') || f.includes('addr_missing');
-  for (const m of row.marks) if (!f.includes(m) && !(m === 'addr_unclear' && addrFlagged)) f.push(m);
+  // 칸이 비었거나 모양이 틀렸다는 표시가 이미 있으면, 같은 칸의 'AI가 확신 없음' 표시는 겹치니 뺀다
+  const covered = {
+    addr_unclear: addrFlagged,
+    check_items: f.includes('items_missing'),
+    check_name: f.includes('name_missing'),
+    check_phone: f.includes('phone_invalid'),
+  };
+  for (const m of row.marks) if (FLAG[m] && !f.includes(m) && !covered[m]) f.push(m);
   return f;
 }
 const hasRed = (row) => flagsOf(row).some((k) => FLAG[k][1] === 'red');
@@ -1561,6 +1577,9 @@ function renderRow(row) {
   // 칸 하나를 고칠 때마다 줄의 값을 바꾸고 표시를 다시 계산한다
   const onEdit = (field, input, required) => () => {
     row[field] = field === 'boxes' ? Math.max(1, parseInt(input.value, 10) || 1) : input.value;
+    // 그 칸을 직접 고쳤으면 그 칸의 '확인 필요' 표시는 본 것으로 치고 지운다
+    const seen = { items: 'check_items', name: 'check_name', phone: 'check_phone', address: 'addr_unclear' }[field];
+    if (seen && row.marks.includes(seen)) row.marks = row.marks.filter((m) => m !== seen);
     if (required) input.classList.toggle('is-empty', !clean(input.value));
     if (input.tagName === 'TEXTAREA') autoGrow(input);
     recomputeCross();
@@ -1683,6 +1702,7 @@ function setShip(row, key) {
   if (key !== 'today' && key !== 'none' && !isDay(key)) return; // 날짜 모양이 아니면 아무것도 바꾸지 않는다
   if (key === todayStr()) key = 'today'; // 달력에서 오늘 날짜를 고른 것은 '오늘'을 고른 것과 같다
   const was = dayOf(row);
+  row.marks = row.marks.filter((m) => m !== 'check_date'); // 출고일을 직접 골랐으니 '출고일 확인 필요'는 지운다
   const active = document.activeElement;
   const hadFocus = !!(active && active.matches && active.matches('.c-ship select')); // 자판으로 고르던 중이면 다시 그린 뒤에도 초점을 돌려준다
   if (key === 'today') { row.status = 'today'; row.shipDate = ''; }
