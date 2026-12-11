@@ -109,7 +109,7 @@ table.orders .is-empty { border-color: var(--red) !important; background: var(--
 .c-flags { min-width: 132px; } .c-items { min-width: 170px; } .c-name { min-width: 92px; } .c-phone { min-width: 142px; }
 .c-addr { min-width: 204px; width: 32%; } .c-box { min-width: 66px; } .c-ship { min-width: 146px; } .c-act { width: 1%; white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.chip { border: 0; border-radius: 6px; padding: 2px 7px; font-size: 12.5px; font-weight: 700; cursor: pointer; line-height: 1.5; white-space: nowrap; }
+.chip { border: 0; border-radius: 6px; padding: 2px 7px; font-size: 12.5px; font-weight: 700; cursor: pointer; line-height: 1.5; white-space: normal; text-align: left; word-break: keep-all; }
 .chip.red { background: var(--red-bg); color: var(--red); }
 .chip.yellow { background: var(--yellow-bg); color: var(--yellow); }
 .chip.blue { background: var(--blue-bg); color: var(--blue); }
@@ -151,6 +151,7 @@ dialog::backdrop { background: rgba(20, 40, 59, .5); }
 .toasts { position: fixed; right: 16px; bottom: 84px; z-index: 40; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
 .toast { background: var(--ink); color: #fff; padding: 10px 14px; border-radius: 10px; box-shadow: 0 6px 20px rgba(20, 40, 59, .25); }
 .toast.bad { background: var(--red); }
+.toast { cursor: pointer; } /* 누르면 닫힌다 */
 
 /* ---------- 휴대폰 화면: 표를 카드로 바꾼다 ---------- */
 @media (max-width: 860px) {
@@ -259,3 +260,18 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 /* 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭 줄을 감춘다 */
 #secReview.otherday .tabs { display: none; }
 .c-ship .late { margin-top: 4px; font-size: 12.5px; font-weight: 700; color: var(--red); }
+
+/* 휴대폰: 날짜가 많아도 날짜 줄이 한 줄만 차지하게 하고, 넘치는 칸은 옆으로 밀어서 본다 */
+@media (max-width: 860px) {
+  .days { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; -webkit-overflow-scrolling: touch; }
+  .day { flex: 0 0 auto; }
+}
+/* 폭이 좁은 PC 화면(1366, 1280): 대화 보기 칸과 표의 칸을 줄여서 출고일 칸과 단추가 가려지지 않게 한다 */
+@media (min-width: 861px) and (max-width: 1400px) {
+  .review { grid-template-columns: minmax(0, 1fr) 290px; }
+  .c-flags { min-width: 116px; } .c-items { min-width: 150px; } .c-addr { min-width: 186px; }
+}
+@media (min-width: 861px) and (max-width: 1300px) {
+  .review { grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; }
+  .c-items { min-width: 136px; } .c-name { min-width: 80px; } .c-phone { min-width: 132px; } .c-addr { min-width: 170px; } .c-box { min-width: 58px; }
+}
