@@ -18,7 +18,7 @@ const STORE = {
   sent: 'tb_sent',          // 엑셀로 내보낸 주문의 이름표 (보관해 둔 기록 파일을 다시 가져와도 또 넣지 않게)
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.11-4'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.11-5'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -54,6 +54,12 @@ const state = {
   foreignWrite: false, // 예전 판 창이 저장소를 덮어쓴 것을 방금 봤는지
   oldTabWarnedAt: 0, // 예전 판 창을 닫아 달라고 마지막으로 알린 시각
   lastRaised: [],    // 방금 출고일이 돼서 올라온 줄들
+  sawForeign: false, // 예전 판 창이 저장소에 쓴 신호를 받은 적이 있는지 (읽는 중이나 예시 화면이라 바로 못 맞춘 경우에도 적어 둔다)
+  foreignCleared: false, // 방금 본 것이 '덮어쓴 것'이 아니라 '저장소가 비워진 것'인지
+  foreignFlagged: 0, // 예전 판 창에서 내보냈을 수 있다고 빨간 표시를 붙인 건수
+  oldFlagged: new Set(), // 그 빨간 표시를 이미 붙여 본 주문의 이름표 (한 번 지운 표시를 또 붙이지 않게)
+  stash: null,       // 예시 화면에 들어갈 때 따로 챙겨 둔 진짜 주문들
+  snapWarned: false, // 대화 내용을 빼고 저장했다는 알림을 이미 띄웠는지
   readKeys: new Set(), // 지금 올린 백업에서 끝까지 읽었거나 직접 처리했다고 넘긴 대화. 안 읽은 대화가 남았는지 가리는 데 쓴다
   stay: new Set(),  // 지금 탭에 보이고 있는 줄들. 칸을 채워도 탭을 바꾸기 전까지는 그 자리에 둔다
   stayTab: '',      // 위 목록이 어느 탭의 것인지
@@ -662,7 +668,7 @@ async function runAI(threads) {
   // 어제와 오늘 엑셀로 내보낸 주문들 (붙여넣기로 받아 내보낸 주문이 백업에서 또 읽히는 경우를 가린다)
   const since = new Date(); since.setDate(since.getDate() - 1);
   const sentList = store.getJSON(STORE.sent, []);
-  const recent = (Array.isArray(sentList) ? sentList : []).filter((x) => x && x.k && x.d >= fmtDate(since));
+  const recent = (Array.isArray(sentList) ? sentList : []).filter((x) => x && (x.p || x.a) && x.d >= fmtDate(since));
   let nSent = 0;
   const kept = state.rows.filter((x) => !fresh.includes(x) && !x.exported && x.status !== 'drop' && (x.source === 'held' || x.status === 'hold' || x.wasHeld));
   const used = new Set();
@@ -671,9 +677,9 @@ async function runAI(threads) {
   for (const r of fresh.slice()) {
     const twin = kept.find((x) => !used.has(x) && (
       // 처음 읽힌 값이 같고, 그때의 문자가 이번에 읽은 범위에도 들어 있었으면 같은 문자를 다시 읽은 것이다
-      (x.orig && x.orig === r.orig && x.threadKey !== '' && x.threadKey === r.threadKey && (x.seenUpTo === r.seenUpTo || cutAt < x.seenUpTo))
-      // 예전 버전에서 저장된 줄은 처음 값이 없어서 지금 값으로 견준다
-      || (!x.orig && r.status === 'hold' && x.status === 'hold' && sameOrder(x, r))));
+      // (처음 읽힌 값이 없는 줄, 곧 손으로 넣은 줄이나 아주 예전 판에서 저장된 줄은 말없이 가져가지 않는다.
+      //  손으로 넣어 둔 주문과 번호·주소·날짜가 같은 새 문자 주문은 추가 주문일 수 있어서, 아래에서 표시만 붙인다.)
+      x.orig && x.orig === r.orig && x.threadKey !== '' && x.threadKey === r.threadKey && (x.seenUpTo === r.seenUpTo || cutAt < x.seenUpTo)));
     if (twin) {
       used.add(twin);
       state.rows.splice(state.rows.indexOf(r), 1);
@@ -686,10 +692,11 @@ async function runAI(threads) {
     const like = kept.find((x) => sameCustomer(x, r) && sameShip(x, r) && likeItems(x.items, r.items));
     if (like) {
       r.marks.push('maybe_same');
-      r.maybeNote = `${dayLabel(dayOf(like))} ${clean(like.items).slice(0, 18)}`.trim(); // 어느 주문과 겹치는지 같이 보여준다
+      r.maybeOf = ensureUid(like); // 어느 주문과 겹치는지 적어 둔다. 그 주문이 빠지거나 나가면 표시도 따라 풀린다.
+      r.maybeNote = `${dayLabel(dayOf(like))} ${clean(like.name)} ${clean(like.items).slice(0, 18)}`.replace(/\s+/g, ' ').trim();
       nMaybe += 1;
-    } else if (digitsOf(r.phone).length >= 9 && squash(r.address).length >= 6 && recent.some((x) => x.k === sentKey(r) && likeItems(x.i, r.items))) {
-      // 어제나 오늘 이미 엑셀로 내보낸 주문과 번호·주소·품목이 같다
+    } else if (recent.some((x) => likeItems(x.i, r.items) && ((digitsOf(r.phone).length >= 9 && x.p === hashOf(digitsOf(r.phone))) || (addrKey(r.address).length >= 8 && x.a === hashOf(addrKey(r.address)))))) {
+      // 어제나 오늘 이미 엑셀로 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
       r.marks.push('maybe_sent');
       nSent += 1;
     }
@@ -705,7 +712,7 @@ async function runAI(threads) {
   const tail = (nAlready ? ` 이미 받아 둔 ${nAlready}건은 다시 넣지 않았어요.` : '')
     + (nMaybe ? ` 이미 받아 둔 주문과 같은 주문일 수 있는 ${nMaybe}건에 빨간 표시를 붙였어요.` : '')
     + (nSent ? ` 이미 내보낸 주문과 같은 주문일 수 있는 ${nSent}건에 빨간 표시를 붙였어요.` : '')
-    + (remembered ? ' 오늘 보낼 주문이 없어서 여기까지 읽은 것으로 기억했어요.' : '');
+    + (remembered ? ` ${rememberedNote()}` : '');
   showReview();
   if (stopError) {
     toast(stopError.message, true, 9000);
@@ -760,7 +767,7 @@ function newRow(extra) {
     items: '', name: '', phone: '', address: '', boxes: 1,
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
-    maybeNote: '', // 같은 주문일 수 있다고 본 받아 둔 주문이 어느 것인지 (빨간 표시 아래에 보여준다)
+    maybeNote: '', maybeOf: '', // 같은 주문일 수 있다고 본 받아 둔 주문이 어느 것인지: 보여줄 글과 그 주문의 이름표
     orig: '', seenUpTo: 0, // 처음 읽힌 그대로의 값과, 읽을 때 그 대화의 마지막 문자 시각 (같은 문자를 다시 읽었는지 가리는 데 쓴다)
     uid: '', // 저장될 때 붙는 이름표. 파일로 옮겼다가 다시 가져와도 같은 주문인지 알아본다
   }, extra || {});
@@ -1019,6 +1026,17 @@ const inTab = (row, tab) => {
 
 // 줄끼리 비교해야 알 수 있는 표시: 같은 번호·같은 주소가 두 번 있는지, 미리 받아 둔 주문과 같은 손님인지
 function recomputeCross() {
+  // '이미 받아 둔 주문일 수 있음' 표시는 겹친다던 상대 주문이 아직 남아 있을 때만 뜻이 있다.
+  // 상대가 빠졌으면 표시를 거두고, 상대가 엑셀로 나갔으면 '이미 내보낸 주문일 수 있음'으로 바꾼다.
+  for (const r of state.rows) {
+    if (!r.maybeOf || !r.marks.includes('maybe_same')) continue;
+    const twin = state.rows.find((x) => x !== r && x.uid === r.maybeOf);
+    if (twin && twin.status !== 'drop' && !twin.exported) continue;
+    const wentOut = twin ? twin.exported : sentUids().has(r.maybeOf);
+    r.marks = r.marks.filter((m) => m !== 'maybe_same');
+    if (wentOut && !r.marks.includes('maybe_sent')) r.marks.push('maybe_sent');
+    r.maybeOf = ''; r.maybeNote = '';
+  }
   const seen = new Map();
   const heldish = (y) => y.source === 'held' || y.status === 'hold'; // 다른 날짜로 맡아 둔 줄이거나 거기서 올라온 줄
   for (const r of state.rows) {
@@ -1043,15 +1061,18 @@ function snapOf(row) {
   return t.msgs.slice(-30).map((m) => ({ dir: m.dir, t: m.dt.getTime(), body: m.body, isNew: m.isNew }));
 }
 
+// 줄에 이름표가 없으면 붙인다
+const ensureUid = (r) => r.uid || (r.uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+
 // 줄 하나를 저장해 둘 모양으로 바꾼다
 function heldEntry(r) {
-  if (!r.uid) r.uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  ensureUid(r);
   return {
     uid: r.uid,
     items: r.items, name: r.name, phone: r.phone, address: r.address, boxes: r.boxes,
     shipDate: r.shipDate, shipNote: r.shipNote, nickname: r.nickname, reason: r.reason,
     marks: r.marks.filter((m) => m !== 'held_due'), threadKey: r.threadKey, status: r.status, snap: snapOf(r),
-    origin: r.origin, custKey: r.custKey, orig: r.orig || '', seenUpTo: r.seenUpTo || 0, maybeNote: r.maybeNote || '',
+    origin: r.origin, custKey: r.custKey, orig: r.orig || '', seenUpTo: r.seenUpTo || 0, maybeNote: r.maybeNote || '', maybeOf: r.maybeOf || '',
   };
 }
 
@@ -1066,24 +1087,41 @@ function saveHeld() {
     .map(heldEntry);
   let ok = store.set(STORE.held, JSON.stringify(list) + HELD_MARK);
   // 저장 공간이 모자라면 같이 적던 대화 조각을 빼고 주문만이라도 적어 본다
-  if (!ok) ok = store.set(STORE.held, JSON.stringify(list.map((h) => Object.assign({}, h, { snap: null }))) + HELD_MARK);
+  let slim = false;
+  if (!ok) { ok = store.set(STORE.held, JSON.stringify(list.map((h) => Object.assign({}, h, { snap: null }))) + HELD_MARK); slim = ok; }
   state.saveFailed = !ok;
   if (ok) {
     // 실제로 적힌 것만 '저장소에서 본 것'으로 친다. 못 적은 주문을 본 것으로 치면 다음에 '다른 창이 지운 것'으로 잘못 보고 지우게 된다.
     state.heldSeen = new Set(list.map((h) => h.uid));
     state.saveWarned = false;
+    state.sawForeign = false;
   } else if (!state.saveWarned) {
     state.saveWarned = true;
     toast('브라우저 저장 공간이 가득 차서 받아 둔 주문을 저장하지 못했어요. 창을 닫으면 사라질 수 있으니, 설정의 "기록 옮기기"에서 파일로 내보내 두세요.', true, 15000);
   }
-  if (state.foreignWrite) { state.foreignWrite = false; if (ok) warnOldTab(); }
+  if (slim && !state.snapWarned) {
+    state.snapWarned = true;
+    toast('저장 공간이 모자라서 대화 내용은 빼고 주문만 저장했어요. 다시 열면 "대화 보기"가 비어 보일 수 있어요. 설정의 "저장된 것 지우기"로 자리를 비워 주세요.', true, 12000);
+  }
+  if (state.foreignWrite) {
+    state.foreignWrite = false;
+    if (ok) warnOldTab(state.foreignCleared, state.foreignFlagged);
+    state.foreignCleared = false; state.foreignFlagged = 0;
+  }
 }
 
-// 예전 판 창이 열려 있다고 알린다 (1분에 한 번만)
-function warnOldTab() {
-  if (Date.now() - state.oldTabWarnedAt < 60000) return;
-  state.oldTabWarnedAt = Date.now();
-  toast('다른 탭에 예전 버전의 프로그램이 열려 있어요. 그 탭이 이 창의 주문을 지우려던 것은 되살려 놨어요. 예전 탭은 닫아 주세요.', true, 15000, 'oldtab');
+// 예전 판 창이 열려 있다고 화면 위에 알린다. 누를 때까지 남아 있다 (뒤에 있던 창으로 돌아왔을 때도 보이게).
+function warnOldTab(cleared, nFlag) {
+  $('#oldTabText').textContent = cleared
+    ? '브라우저 저장소가 다른 곳에서 비워져서, 이 창이 가진 받아 둔 주문을 다시 저장했어요.'
+    : '다른 탭에 예전 버전의 프로그램이 열려 있어요. 그 탭이 이 창의 주문을 지우려던 것은 되살려 놨어요. 예전 탭에서 고친 것은 반영되지 않으니, 예전 탭은 닫아 주세요.'
+      + (nFlag ? ` 예전 탭에서 이미 내보냈을 수 있는 주문 ${nFlag}건에는 빨간 표시를 붙였어요.` : '');
+  $('#oldTabNote').hidden = false;
+  // 표를 보느라 아래로 내려가 있으면 위의 안내가 안 보이니, 잠깐 뜨는 알림으로도 알려준다 (1분에 한 번)
+  if (Date.now() - state.oldTabWarnedAt > 60000) {
+    state.oldTabWarnedAt = Date.now();
+    toast(cleared ? '브라우저 저장소가 비워져서 받아 둔 주문을 다시 저장했어요. 화면 맨 위의 안내를 봐 주세요.' : '다른 탭에 예전 버전의 프로그램이 열려 있어요. 화면 맨 위의 안내를 봐 주세요.', true, 10000, 'oldtab');
+  }
 }
 
 // 이 기기에서 이미 엑셀로 내보낸 주문의 이름표들
@@ -1098,35 +1136,62 @@ function syncHeldFromStorage(takeEdits) {
   try { list = raw ? JSON.parse(raw) : []; } catch (e) { return false; }
   if (!Array.isArray(list)) return false;
   // 글 끝에 이 판의 표시가 없으면 예전 판 창이 자기 목록으로 통째로 덮어쓴 것이다 (예전 판은 다른 창의 주문을 모른다).
+  // 읽는 중이나 예시 화면이라 그 신호를 바로 못 맞췄던 경우(sawForeign)도 같게 다룬다.
   // 그때는 이 창의 주문을 지우거나 되돌리지 않는다. 저쪽에만 있는 주문만 받아 오고, 곧 다시 저장해서 되살린다.
-  const foreign = raw ? !raw.endsWith(HELD_MARK) : state.heldSeen.size > 0;
+  const cleared = !raw && state.heldSeen.size > 0; // 저장소가 통째로 비워졌다
+  const foreign = state.sawForeign || cleared || (!!raw && !raw.endsWith(HELD_MARK));
   const inStore = new Map(list.filter((h) => h && h.uid).map((h) => [h.uid, h]));
+  const sent = sentUids();
+  const noDue = (m) => (Array.isArray(m) ? m : []).filter((k) => k !== 'held_due');
   let changed = false;
-  if (!foreign) {
-    for (const r of state.rows.slice()) {
-      if (!r.uid || r.exported || r.status === 'drop') continue;
-      // 이 창이 마지막으로 봤을 때는 있었는데 지금 없으면, 다른 창에서 내보냈거나 지운 주문이다
-      if (state.heldSeen.has(r.uid) && !inStore.has(r.uid)) { state.rows.splice(state.rows.indexOf(r), 1); changed = true; continue; }
-      if (takeEdits && inStore.has(r.uid)) {
-        const next = rowFromHeld(inStore.get(r.uid));
-        const pick = (x) => JSON.stringify([x.items, x.name, x.phone, x.address, x.boxes, x.shipDate, x.status, x.marks]);
-        if (pick(next) !== pick(r)) { Object.assign(r, { items: next.items, name: next.name, phone: next.phone, address: next.address, boxes: next.boxes, shipDate: next.shipDate, status: next.status, marks: next.marks, wasHeld: true }); changed = true; }
+  for (const r of state.rows.slice()) {
+    if (!r.uid || r.exported || r.status === 'drop') continue;
+    const gone = state.heldSeen.has(r.uid) && !inStore.has(r.uid); // 이 창이 마지막으로 봤을 때는 있었는데 지금은 없다
+    if (foreign) {
+      if (!gone) continue;
+      // 예전 판 창의 목록에서 빠진 주문: 거기서 엑셀로 내보낸 것일 수 있다.
+      // 내보낸 기록이 있으면 뺀다. 기록이 없으면(아주 예전 판은 기록을 안 남긴다) 빨간 표시를 붙여 사람이 가리게 한다.
+      // 이 창에서 새로 받은 주문은 예전 판 창이 애초에 모르는 것이라 표시하지 않는다.
+      if (sent.has(r.uid)) { state.rows.splice(state.rows.indexOf(r), 1); changed = true; }
+      else if (r.fromStore && !cleared && !state.oldFlagged.has(r.uid)) {
+        state.oldFlagged.add(r.uid);
+        if (!r.marks.includes('maybe_sent')) { r.marks.push('maybe_sent'); state.foreignFlagged += 1; changed = true; }
+      }
+      continue;
+    }
+    // 이 창의 마지막 저장이 실패했으면 저장소 값이 이 창보다 옛것이다. 이 창의 줄을 지우거나 옛 값으로 되돌리지 않는다.
+    if (state.saveFailed) continue;
+    if (gone) { state.rows.splice(state.rows.indexOf(r), 1); changed = true; continue; } // 다른 창에서 내보냈거나 지운 주문이다
+    if (takeEdits && inStore.has(r.uid)) {
+      // 다른 창이 고친 내용을 받아 온다. 전화번호는 숫자만 견주고(모양만 다른 것은 같은 것), '미리 받아 둔 주문' 표시는 이 창의 것을 그대로 둔다.
+      const h = inStore.get(r.uid);
+      const st = h.status === 'today' ? 'today' : 'hold';
+      const ship = isDay(h.shipDate) && h.shipDate >= '2020-01-01' ? h.shipDate : '';
+      const key = (x, status, shipDate) => JSON.stringify([clean(x.items), clean(x.name), digitsOf(x.phone), clean(x.address), Number(x.boxes) || 1, shipDate, status, noDue(x.marks)]);
+      if (key(h, st, ship) !== key(r, r.status, r.shipDate)) {
+        const hadDue = r.marks.includes('held_due');
+        Object.assign(r, {
+          items: clean(h.items), name: clean(h.name), phone: digitsOf(h.phone) === digitsOf(r.phone) ? r.phone : clean(h.phone), address: clean(h.address),
+          boxes: Number(h.boxes) || 1, shipDate: ship, status: st, marks: hadDue ? noDue(h.marks).concat('held_due') : noDue(h.marks),
+          wasHeld: true, maybeOf: h.maybeOf || '', maybeNote: h.maybeNote || '',
+        });
+        changed = true;
       }
     }
   }
   // 저장소에는 있는데 이 창이 본 적 없는 것은 다른 창에서 새로 받아 둔 주문이다 (이미 엑셀로 내보낸 주문은 받지 않는다)
   const mine = new Set(state.rows.map((r) => r.uid).filter(Boolean));
-  const sent = sentUids();
   for (const [uid, h] of inStore) {
     if (!mine.has(uid) && !state.heldSeen.has(uid) && !sent.has(uid)) { state.rows.push(rowFromHeld(h)); changed = true; }
   }
-  if (foreign) state.foreignWrite = true; else state.heldSeen = new Set(inStore.keys());
+  if (foreign) { state.foreignWrite = true; state.foreignCleared = cleared && !state.sawForeign; } else state.heldSeen = new Set(inStore.keys());
   return changed || foreign;
 }
 
 // 저장해 둔 모양에서 줄을 다시 만든다. 출고일이 됐으면 오늘 출고 쪽으로 올린다.
 function rowFromHeld(h) {
   const row = newRow(Object.assign({}, h, { source: 'held', marks: Array.isArray(h.marks) ? h.marks.slice() : [] }));
+  row.fromStore = true; // 저장소에서 불러온 줄 (이 창에서 방금 받은 줄과 가리는 데 쓴다)
   if (row.shipDate && (!isDay(row.shipDate) || row.shipDate < '2020-01-01')) row.shipDate = ''; // 말이 안 되는 날짜가 저장돼 있으면 날짜를 지운다
   const due = (row.shipDate && row.shipDate <= todayStr()) || h.status === 'today';
   row.status = due ? 'today' : 'hold';
@@ -1183,19 +1248,29 @@ const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(new 
 const digitsOf = (v) => clean(v).replace(/\D/g, '');
 const squash = (v) => clean(v).replace(/\s/g, '');
 const hashOf = (text) => { let h = 5381; for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0; return h.toString(36); };
-// 내보낸 주문을 알아보는 표: 전화번호 숫자와 주소를 섞어 만든 짧은 글자 (번호와 주소를 그대로 적어 두지 않으려고)
-const sentKey = (r) => hashOf(`${digitsOf(r.phone)}|${squash(r.address)}`);
+// 주소를 견주기 좋게 다듬는다: 띄어쓰기와 쉼표·붙임표 같은 부호를 빼고, 숫자 뒤의 동·호·번지·층도 뺀다
+// ("5, 5동 5호"와 "5 5동 5호", "101동 202호"와 "101-202"가 같아진다)
+const addrKey = (v) => clean(v).replace(/[\s,.·()\[\]\-_\/~]/g, '').replace(/(\d)(동|호|번지|층)/g, '$1');
 // 품목에서 수량과 단위를 뺀 이름만 남긴다: "절단꽃게 2kg" -> "절단꽃게"
 const itemWords = (v) => clean(v).replace(/\d+(\.\d+)?\s*(kg|키로|킬로|그램|g|개|박스|마리|미|통|팩|봉|세트|인분|판|호)?/gi, '').replace(/[\s.,()\/+\-xX*·]/g, '');
-// 두 품목이 같은 물건일 수 있는지: 한쪽이 비었거나, 이름이 서로를 품으면 그렇다고 본다
-const likeItems = (a, b) => { const x = itemWords(a), y = itemWords(b); return !x || !y || x.includes(y) || y.includes(x); };
+// 두 품목이 같은 물건일 수 있는지: 한쪽이 비었거나, 이름이 서로를 품거나, 글자가 대부분 겹치면 그렇다고 본다
+const likeItems = (a, b) => {
+  const x = itemWords(a), y = itemWords(b);
+  if (!x || !y || x.includes(y) || y.includes(x)) return true;
+  // 글자 순서가 달라도("절단꽃게"와 "꽃게절단") 짧은 쪽 글자의 대부분이 긴 쪽에 들어 있으면 같은 물건으로 본다
+  const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
+  const pool = [...longer];
+  let hit = 0;
+  for (const ch of shorter) { const i = pool.indexOf(ch); if (i >= 0) { hit += 1; pool.splice(i, 1); } }
+  return hit / [...shorter].length >= 0.75;
+};
 // 받아 둔 줄 x와 새 줄 r이 같은 손님인지: 같은 대화, 같은 전화번호, 같은 카톡 이름, 같은 주소 가운데 하나라도 맞으면 그렇다
 const sameCustomer = (x, r) => {
-  const pd = digitsOf(r.phone), ad = squash(r.address);
+  const pd = digitsOf(r.phone), ad = addrKey(r.address);
   return (x.threadKey !== '' && x.threadKey === r.threadKey)
     || (pd.length >= 9 && digitsOf(x.phone) === pd)
     || (!!r.custKey && x.custKey === r.custKey)
-    || (ad.length >= 8 && (squash(x.address) === ad || String(x.orig || '').split('|')[1] === ad));
+    || (ad.length >= 8 && (addrKey(x.address) === ad || addrKey(String(x.orig || '').split('|')[1] || '') === ad));
 };
 // 출고일이 같은지: 날짜가 없거나 지났으면 '오늘'로 친다. 받아 둔 줄은 지금 날짜와 처음 읽힌 날짜 둘 다와 견준다.
 const shipKey = (v) => (!clean(v) || clean(v) <= todayStr() ? 'today' : clean(v));
@@ -1213,7 +1288,8 @@ function rememberSent(rows) {
     if (x.d >= fmtDate(near)) list.push(x);
     else if (x.u && x.d >= fmtDate(limit)) list.push({ u: x.u, d: x.d });
   }
-  for (const r of rows) list.push({ u: r.uid || '', d: todayStr(), k: sentKey(r), i: itemWords(r.items).slice(0, 40) });
+  // 번호와 주소는 그대로 적지 않고 섞은 글자로 적는다. 번호만 같거나 주소만 같아도 알아볼 수 있게 따로 적는다.
+  for (const r of rows) list.push({ u: r.uid || '', d: todayStr(), p: hashOf(digitsOf(r.phone)), a: hashOf(addrKey(r.address)), i: itemWords(r.items).slice(0, 40) });
   if (!store.setJSON(STORE.sent, list.slice(-3000))) warnMeta();
 }
 
@@ -1223,6 +1299,10 @@ function warnMeta() {
   state.metaWarned = true;
   toast('브라우저 저장 공간이 가득 차서 읽은 시각이나 내보낸 기록을 저장하지 못했어요. 다음에 같은 문자가 다시 읽힐 수 있으니, 설정의 "저장된 것 지우기"로 자리를 비워 주세요.', true, 15000);
 }
+
+// 읽은 시각을 스스로 넘겼을 때 알림에 붙이는 말. 오늘 보낼 주문이 남아 있으면(모두 저장된 것들) 없다고 말하지 않는다.
+const rememberedNote = () => (state.rows.some((r) => r.status === 'today' && !r.exported)
+  ? '남은 주문이 모두 저장돼 있어서 여기까지 읽은 것으로 기억했어요.' : '오늘 보낼 주문이 없어서 여기까지 읽은 것으로 기억했어요.');
 
 // 오늘 보낼 주문이 하나도 없으면 엑셀을 내보내지 않아도 여기까지 읽은 것으로 기억한다.
 // 그래야 다른 날짜 주문만 들어온 날의 다음 날에 같은 문자를 또 읽지 않는다.
@@ -1312,7 +1392,7 @@ function tidyHeld(h) {
     boxes: Math.max(1, parseInt(h.boxes, 10) || 1), shipDate: date, shipNote: str(h.shipNote, 200), nickname: str(h.nickname, 60), reason: str(h.reason, 300),
     marks: (Array.isArray(h.marks) ? h.marks : []).filter((m) => DISMISSABLE.includes(m) && m !== 'held_due'),
     threadKey: str(h.threadKey, 80), status: h.status === 'today' ? 'today' : 'hold', snap, origin: ORIGIN[h.origin] ? h.origin : 'manual', custKey: str(h.custKey, 80),
-    orig: str(h.orig, 800), seenUpTo: Number(h.seenUpTo) || 0, maybeNote: str(h.maybeNote, 60),
+    orig: str(h.orig, 800), seenUpTo: Number(h.seenUpTo) || 0, maybeNote: str(h.maybeNote, 60), maybeOf: str(h.maybeOf, 40),
   };
 }
 
@@ -1452,7 +1532,12 @@ function renderChips(row, holder) {
       }));
     }
   }
-  if (row.marks.includes('maybe_same') && row.maybeNote) subs.push(el('div', { class: 'sub', text: `겹칠 수 있는 주문: ${row.maybeNote}` }));
+  if (row.marks.includes('maybe_same')) {
+    // 겹칠 수 있는 상대 주문을 지금 모습 그대로 보여준다 (날짜가 바뀌거나 고쳐도 맞게). 받는 분 이름도 같이 적는다.
+    const twin = row.maybeOf ? state.rows.find((x) => x !== row && x.uid === row.maybeOf) : null;
+    const note = twin ? `${dayLabel(dayOf(twin))} ${clean(twin.name)} ${clean(twin.items).slice(0, 18)}`.replace(/\s+/g, ' ').trim() : row.maybeNote;
+    if (note) subs.push(el('div', { class: 'sub', text: `겹칠 수 있는 주문: ${note}` }));
+  }
   if (row.nickname) subs.push(el('div', { class: 'sub', text: `닉네임 ${row.nickname}` }));
   if (row.shipNote) subs.push(el('div', { class: 'sub', text: `손님 요청: ${row.shipNote}` }));
   const origin = el('span', { class: `origin ${row.origin || 'manual'}`, text: ORIGIN[row.origin] || ORIGIN.manual });
@@ -1492,7 +1577,7 @@ function renderRow(row) {
     input.value = row[field];
     input.classList.toggle('is-empty', !clean(row[field]));
     input.addEventListener('input', onEdit(field, input, true));
-    if (field === 'phone') input.addEventListener('blur', () => { input.value = row.phone = formatPhone(input.value); refreshChips(); });
+    if (field === 'phone') input.addEventListener('blur', () => { const before = row.phone; input.value = row.phone = formatPhone(input.value); refreshChips(); if (row.phone !== before) saveHeld(); });
     return el('td', { class: cls, 'data-label': label }, input);
   };
 
@@ -1519,23 +1604,33 @@ function renderRow(row) {
     if (sel.value !== 'pick') { setShip(row, sel.value); return; }
     // '다른 날짜 고르기': 달력 칸을 보여준다. 고르기 전까지 출고일은 그대로다.
     sel.value = cur;
+    dateInput.value = '2000-01-01'; dateInput.value = ''; // 앞서 치다 만 글자가 남아 있지 않게 비우고 연다
+    applied = false;
     dateInput.hidden = false;
     dateInput.focus();
     try { dateInput.showPicker(); } catch (e) { /* 달력을 못 띄우는 브라우저에서는 칸에 직접 적는다 */ }
   });
-  let typedAt = 0;     // 이 칸에서 마지막으로 자판을 누른 때
+  let typedAt = 0;     // 이 칸에서 마지막으로 숫자를 친 때
   let applied = false; // 이미 반영했는지 (두 번 반영하지 않게)
+  // 칸을 감출 때는 치다 만 글자까지 지운다. 남겨 두면 다음에 열었을 때 새로 친 숫자와 합쳐져 엉뚱한 날짜가 된다.
+  const closeDate = () => { dateInput.value = '2000-01-01'; dateInput.value = ''; dateInput.hidden = true; typedAt = 0; };
   const applyDate = () => {
-    if (applied) return;
+    if (applied || dateInput.hidden) return;
     const v = dateInput.value;
     if (!v) {
       // 치다 만 날짜는 값이 비어 있다. 아무 말 없이 닫으면 옮겨진 줄 알 수 있으니 알려준다.
       if (typedAt) toast('날짜를 끝까지 넣지 않아서 출고일은 그대로 뒀어요.', true, 6000, 'move');
-      dateInput.hidden = true;
+      closeDate();
+      return;
+    }
+    if (v === todayStr()) {
+      // 달력 팝업이 뜬 채 Enter를 누르면 오늘 날짜가 골라진다. 다른 날로 미루려다 오늘로 옮겨지는 일이 없게, 오늘 날짜는 받지 않는다.
+      closeDate();
+      toast('달력에서 오늘 날짜가 골라져서 출고일은 그대로 뒀어요. 오늘로 옮기려면 목록에서 "오늘"을 고르세요. 숫자로 치려면 달력을 닫고(Esc) 치면 돼요.', true, 9000, 'move');
       return;
     }
     if (!isDay(v) || v < todayStr() || v > fmtDate(lastDay)) {
-      dateInput.value = ''; dateInput.hidden = true;
+      closeDate();
       toast('오늘부터 1년 안의 날짜만 고를 수 있어요. 출고일은 그대로 뒀어요.', true, 7000, 'move');
       return;
     }
@@ -1543,11 +1638,11 @@ function renderRow(row) {
     setShip(row, v);
   };
   dateInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); applyDate(); } else if (e.key !== 'Tab') typedAt = Date.now();
+    if (e.key === 'Enter') { e.preventDefault(); applyDate(); } else if (/^\d$/.test(e.key) || e.key === 'Backspace' || e.key === 'Delete') typedAt = Date.now();
   });
-  // 달력에서 고르면 바로 반영한다. 자판으로 치는 중이면(방금 자판을 눌렀으면) 칸을 떠나거나 Enter를 누를 때 반영한다.
+  // 달력에서 고르면 바로 반영한다. 숫자를 치는 중이면(방금 쳤으면) 칸을 떠나거나 Enter를 누를 때 반영한다.
   // 숫자를 치는 도중에 줄이 움직이면 입력이 끊기기 때문이다. 친 지 조금 지난 뒤에 값이 바뀌었으면 달력에서 고른 것으로 본다.
-  dateInput.addEventListener('change', () => { if (Date.now() - typedAt > 500 || document.activeElement !== dateInput) applyDate(); });
+  dateInput.addEventListener('change', () => { if (Date.now() - typedAt > 500) applyDate(); });
   dateInput.addEventListener('blur', applyDate);
   // 출고일이 지났는데 안 나간 주문에는 빨간 글씨로 알려준다
   let lateNote = null;
@@ -1609,6 +1704,8 @@ function moveRow(row, status) {
   if (status === 'drop') row.prevStatus = row.status; // 되살릴 때 원래 있던 곳으로 돌려보내려고 적어 둔다
   const wasSaved = row.source === 'held' || row.status === 'hold' || !!row.wasHeld; // 저장해 둔 주문이었는지
   row.status = status;
+  // 되살린 줄은 저장해 둔다. 뺀 사이에 읽은 시각이 넘어갔으면 다시 읽어서 되찾을 수 없기 때문이다.
+  if (status !== 'drop' && row.source === 'ai') row.wasHeld = true;
   // 되살렸는데 그사이 출고일이 됐으면 오늘 보낼 주문으로 올린다
   if (row.status === 'hold' && row.shipDate && row.shipDate <= todayStr()) { row.status = 'today'; row.wasHeld = true; }
   saveHeld();
@@ -1661,7 +1758,7 @@ function renderDays() {
   else if (state.day !== 'today') {
     const d = new Date(`${state.day}T00:00:00`);
     const diff = Math.round((d - new Date(`${todayStr()}T00:00:00`)) / 86400000);
-    head.textContent = `${fmtDayKo(d)}에 보낼 주문 ${live.filter((r) => dayOf(r) === state.day).length}건. ${diff === 1 ? '내일이에요' : `${diff}일 뒤예요`}. 그날이 되면 "오늘"에 나와요.`;
+    head.textContent = `${diff >= 180 ? `${d.getFullYear()}년 ` : ''}${fmtDayKo(d)}에 보낼 주문 ${live.filter((r) => dayOf(r) === state.day).length}건. ${diff === 1 ? '내일이에요' : `${diff}일 뒤예요`}. 그날이 되면 "오늘"에 나와요.`;
   }
 }
 
@@ -1768,8 +1865,10 @@ function renderLists() {
       renderLists();
       // 넘겨서 읽지 못한 대화가 다 없어졌고 오늘 보낼 주문도 없으면, 여기서 읽은 시각을 넘긴다
       const moved = maybeRememberCutoff();
-      toast(moved ? '넘겼어요. 오늘 보낼 주문이 없어서 여기까지 읽은 것으로 기억했어요. 이 대화에 주문이 들어 있었다면 직접 넣어 주세요.'
-        : '넘겼어요. 엑셀을 내보내면 이 대화는 다음부터 다시 읽지 않아요. 주문이 들어 있었다면 직접 넣어 주세요.', false, 9000);
+      const canExport = state.rows.some((r) => r.status === 'today' && !r.exported);
+      toast(moved ? `넘겼어요. ${rememberedNote()} 이 대화에 주문이 들어 있었다면 직접 넣어 주세요.`
+        : canExport ? '넘겼어요. 엑셀을 내보내면 이 대화는 다음부터 다시 읽지 않아요. 주문이 들어 있었다면 직접 넣어 주세요.'
+        : '넘겼어요. 이 대화에 주문이 들어 있었다면 직접 넣어 주세요.', false, 9000);
     } }),
   )));
 }
@@ -1847,15 +1946,18 @@ function openThread(row, forceDialog) {
 function exportExcel() {
   // 날짜가 바뀐 채 열어 둔 화면이면 출고일이 된 주문부터 올린다.
   // 방금 올라온 주문은 사람이 한 번도 못 본 것이라, 그대로 내보내지 않고 확인한 뒤 다시 누르게 한다.
-  const justUp = raiseDueAndShow();
+  const justUp = raiseDueHeld();
   if (justUp) {
-    // 올라온 주문이 들어간 탭을 보여준다 (보던 탭에 안 보이는 채로 한 번 더 눌러 내보내지 않게)
+    // 올라온 주문이 들어간 탭을 보여준다 (보던 탭에 안 보이는 채로 한 번 더 눌러 내보내지 않게).
+    // 두 탭에 나뉘어 올라왔으면 알림에 몇 건씩인지 적는다.
+    recomputeCross();
     const up = state.lastRaised || [];
-    state.day = 'today'; state.tab = up.some(hasRed) ? 'fix' : 'ready';
+    const nFix = up.filter(hasRed).length;
+    state.day = 'today'; state.tab = nFix ? 'fix' : 'ready';
     renderRows(true); renderBar();
-    const tr = up.length ? document.querySelector(`#rows tr[data-id="${up[0].id}"]`) : null;
+    const tr = up.length ? document.querySelector(`#rows tr[data-id="${(up.find(hasRed) || up[0]).id}"]`) : null;
     if (tr) tr.scrollIntoView({ block: 'center' });
-    toast(`출고일이 된 주문 ${justUp}건이 방금 오늘 목록에 올라왔어요. 확인한 뒤 "엑셀 내보내기"를 한 번 더 눌러 주세요.`, true, 10000);
+    toast(`출고일이 된 주문 ${justUp}건이 방금 오늘 목록에 올라왔어요${nFix && nFix < justUp ? `(고칠 주문 ${nFix}건, 다 채운 주문 ${justUp - nFix}건)` : ''}. 확인한 뒤 "엑셀 내보내기"를 한 번 더 눌러 주세요.`, true, 10000, 'raise');
     return;
   }
   const today = state.rows.filter((r) => r.status === 'today' && !r.exported); // 이미 내보낸 줄은 다시 넣지 않는다
@@ -1917,7 +2019,8 @@ function exportExcel() {
   for (const r of state.rows) if (r.status === 'hold') r.source = 'held';
   saveHeld();
   rememberCutoff(); // 어디까지 읽었는지 기억한다
-  state.unsavedDropped = false;
+  if (!state.demo) state.unsavedDropped = false; // 예시 화면의 내보내기는 진짜 내보내기가 아니다
+  recomputeCross(); // 방금 나간 주문과 겹친다던 표시를 바꾼다
   setStep(4);
   state.tab = 'sent'; // 방금 내보낸 줄을 보여준다
   renderRows(true);
@@ -1931,29 +2034,47 @@ function exportExcel() {
 
 // 새 파일을 올리면 이전에 읽은 내용은 비우고 다른 날짜에 보낼 주문만 남긴다
 function resetSession() {
+  const wasDemo = state.demo;
   const pastedRows = state.rows.filter((r) => /^(paste|shot)-/.test(String(r.threadKey)) && !r.exported);
-  // 내보내지 않은 오늘 주문(백업에서 읽은 것)은 여기서 화면에서 비워진다. 새 파일에 그 문자가 있으면 다시 읽히지만,
-  // 없을 수도 있으니 이 화면에서는 엑셀을 내보내기 전까지 '읽은 시각'을 스스로 넘기지 않는다.
-  const lost = state.demo ? [] : state.rows.filter((r) => r.source === 'ai' && r.status === 'today' && !r.exported && !r.wasHeld && !/^(paste|shot)-/.test(String(r.threadKey)));
-  if (lost.length) {
-    state.unsavedDropped = true;
-    toast(`내보내지 않은 오늘 주문 ${lost.length}건을 화면에서 비웠어요. 새로 올린 파일에 그 문자가 들어 있으면 "AI로 읽기"에서 다시 읽혀요.`, false, 9000);
+  // 여기서 화면에서 비워지는 '끝내지 못한 일': 내보내지 않은 오늘 주문(백업에서 읽은 것), 읽지 못한 대화, 아직 안 읽은 대화.
+  // 그 문자들이 새로 올리는 파일에 다 들어 있으면 다시 읽히니 괜찮다. 하나라도 없으면 '읽은 시각'을 스스로 넘기면 안 된다.
+  // 어느 문자들인지를 돌려줘서, 새 파일을 읽은 쪽(useMessages)이 가리게 한다.
+  const pending = [];
+  const lost = wasDemo ? [] : state.rows.filter((r) => r.source === 'ai' && r.status === 'today' && !r.exported && !r.wasHeld && !/^(paste|shot)-/.test(String(r.threadKey)));
+  if (!wasDemo) {
+    const keys = new Set(lost.map((r) => r.threadKey));
+    for (const f of state.failed) keys.add(f.thread.key);
+    if (state.messages.length) for (const t of candidates()) if (!state.readKeys.has(t.key)) keys.add(t.key);
+    for (const t of state.threads) {
+      if (!keys.has(t.key) || t.paste) continue;
+      for (const m of t.msgs) if (m.isNew && m.dt) pending.push(`${m.phone}|${m.dt.getTime()}`);
+    }
   }
-  state.rows = [];
+  if (lost.length) toast(`내보내지 않은 오늘 주문 ${lost.length}건을 화면에서 비웠어요. 새로 올린 파일에 그 문자가 들어 있으면 "AI로 읽기"에서 다시 읽혀요.`, false, 9000);
+  if (!wasDemo && state.saveFailed) {
+    // 마지막 저장이 실패한 상태면 저장소 값이 이 창보다 옛것이다. 저장소에서 다시 불러오지 않고, 이 창이 가진 받아 둔 주문을 그대로 둔다.
+    state.rows = state.rows.filter((r) => !r.exported && r.status !== 'drop' && (r.source === 'held' || r.status === 'hold' || r.wasHeld));
+  } else {
+    state.rows = [];
+    state.demo = false;
+    loadHeld();
+  }
   state.demo = false;
-  loadHeld();
   // 붙여넣기·캡처로 읽은 줄 가운데 저장돼 있는 것은 방금 저장소에서 불러왔으니 또 넣지 않는다 (같은 주문이 두 벌 되지 않게)
   const loaded = new Set(state.rows.map((r) => r.uid).filter(Boolean));
-  state.rows.push(...pastedRows.filter((r) => !(r.uid && loaded.has(r.uid))));
+  state.rows.push(...pastedRows.filter((r) => !state.rows.includes(r) && !(r.uid && loaded.has(r.uid))));
   state.skipped = []; state.failed = []; state.selectedId = null;
   state.readKeys = new Set();
   $('#panelBody').replaceChildren(); $('#panelHint').hidden = false;
+  return pending;
 }
 
 function useMessages(messages, fileName) {
-  resetSession();
+  const pending = resetSession();
   state.fileName = fileName;
   state.messages = messages;
+  // 앞 파일에서 끝내지 못한 문자가 새 파일에 하나라도 없으면, 이 화면에서는 엑셀을 내보내기 전까지 읽은 시각을 스스로 넘기지 않는다
+  if (pending.length) { const have = new Set(messages.map((m) => `${m.phone}|${m.dt.getTime()}`)); if (pending.some((k) => !have.has(k))) state.unsavedDropped = true; }
   state.fileNewest = messages.reduce((mx, m) => (!mx || m.dt > mx ? m.dt : mx), null);
   // 기준 시각: 지난번에 기억해 둔 시각. 없으면 가장 최근 문자 전날 낮 12시.
   const saved = Number(store.get(STORE.cutoff, ''));
@@ -1963,7 +2084,8 @@ function useMessages(messages, fileName) {
   // 듀얼번호로 온 대화가 하나라도 있으면 그것만 읽게 기본으로 켠다 (개인 문자가 AI에 가지 않게)
   $('#dualOnly').checked = state.threads.some((t) => t.dual);
   renderLoaded();
-  if (state.rows.length) { autoTab(); showReview(); } else setStep(1);
+  // 줄이 하나도 안 남았으면 확인 화면을 닫는다 (앞 파일의 줄이 그대로 보이지 않게)
+  if (state.rows.length) { autoTab(); showReview(); } else { $('#secReview').hidden = true; $('#bar').hidden = true; setStep(1); }
 }
 
 async function loadFile(file) {
@@ -2081,6 +2203,15 @@ function leaveDemo() {
   if (!state.demo) return;
   resetSession();
   state.rows = state.rows.filter((r) => r.source === 'held'); // 예시에서 넣은 줄은 버리고 저장돼 있던 줄만 둔다
+  if (state.sawForeign && state.stash) {
+    // 예시를 보는 동안 예전 판 창이 저장소를 덮어썼다. 들어올 때 챙겨 둔 주문 가운데 사라진 것을 되살린다.
+    const have = new Set(state.rows.map((r) => r.uid));
+    const sent = sentUids();
+    for (const r of state.stash) if (r.uid && !have.has(r.uid) && !sent.has(r.uid)) state.rows.push(r);
+    state.foreignWrite = true;
+    saveHeld();
+  }
+  state.stash = null;
   state.threads = []; state.messages = []; state.fileName = ''; state.fileNewest = null; state.cutoff = null;
   $('#loaded').hidden = true;
   $('#readStatus').textContent = '';
@@ -2091,7 +2222,8 @@ function leaveDemo() {
 
 // 예시 화면: 실제 손님이 아닌 지어낸 주문으로 화면이 어떻게 생겼는지 보여준다 (AI를 부르지 않는다)
 function loadDemo() {
-  resetSession();
+  if (resetSession().length) state.unsavedDropped = true; // 끝내지 못한 일이 있는 채 예시로 들어갔다
+  state.stash = state.rows.slice(); // 진짜 주문을 따로 챙겨 둔다 (예시를 보는 동안 예전 판 창이 저장소를 덮어써도 되살릴 수 있게)
   state.rows = [];
   state.threads = [];
   state.demo = true;
@@ -2219,7 +2351,11 @@ function init() {
   setInterval(checkDay, 20000);
   // 같은 브라우저의 다른 창이 받아 둔 주문을 저장했으면 이 창에도 바로 맞춘다
   window.addEventListener('storage', (e) => {
-    if (e.key !== STORE.held || state.demo || state.reading) return; // 읽는 중이면 읽기를 마칠 때 한꺼번에 맞춘다
+    if (e.key !== STORE.held) return;
+    // 예전 판 창이 쓴 것인지는 읽는 중이거나 예시 화면이어도 적어 둔다. 나중에 맞출 때 이 창의 주문을 지우지 않으려는 것이다.
+    // (저장소가 통째로 비워진 경우는 여기서 적지 않는다. 그것은 맞출 때 따로 알아본다.)
+    if (e.newValue && !String(e.newValue).endsWith(HELD_MARK)) state.sawForeign = true;
+    if (state.demo || state.reading) return; // 읽는 중이면 읽기를 마칠 때 한꺼번에 맞춘다
     if (!syncHeldFromStorage(true)) return;
     if (state.foreignWrite) saveHeld(); // 예전 판 창이 덮어쓴 것이면 이 창의 주문을 다시 적어 되살린다
     raiseDueHeld();
@@ -2234,6 +2370,7 @@ function init() {
     redraw();
   });
   $('#btnDemoClose').addEventListener('click', leaveDemo);
+  $('#btnOldTabOk').addEventListener('click', () => { $('#oldTabNote').hidden = true; });
 
   // 파일 고르기와 끌어다 놓기
   const drop = $('#drop');

@@ -29,6 +29,11 @@
   <!-- 1단계: 파일 올리기 -->
   <section id="secLoad">
     <!-- 키가 없는 기기에서 열었을 때 -->
+    <!-- 다른 탭에 예전 판이 열려 있을 때 뜨는 안내. 누를 때까지 남아 있다 -->
+    <div class="notice bad pending" id="oldTabNote" hidden>
+      <span id="oldTabText"></span>
+      <button class="btn ghost small" id="btnOldTabOk" type="button">확인</button>
+    </div>
     <div class="notice pending nokey" id="noKey" hidden>
       <span>이 기기에는 키가 없어서 주문을 읽을 수 없어요. 주문 정리는 키를 넣어 둔 기기에서 해 주세요.</span>
       <button class="btn ghost small" id="btnNoKeySettings" type="button">설정 열기</button>
