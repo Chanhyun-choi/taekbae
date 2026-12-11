@@ -22,9 +22,6 @@
 </header>
 
 <main>
-  <!-- 보류함으로 가는 띠: 언제든 눌러서 나중에 출고할 주문을 볼 수 있다 -->
-  <button class="heldstrip" id="btnHeld" type="button"><strong>보류함</strong><span id="heldSummary">비어 있어요</span><span class="go">열기</span></button>
-
   <div id="mainView">
   <h1>택배 주문 변환</h1>
   <p class="lead">문자 백업 파일을 올리면 주문을 읽어서 대한통운 접수용 엑셀로 바꿔 드려요. 내보내기 전에 한 줄씩 확인하고 고칠 수 있어요.</p>
@@ -82,6 +79,10 @@
       <span>예시 화면이에요. 지어낸 주문이고, 여기서 넣거나 고친 것은 저장되지 않아요.</span>
       <button class="btn ghost small" id="btnDemoClose" type="button">예시 닫기</button>
     </div>
+    <!-- 날짜 줄: 오늘, 주문이 있는 다른 출고일들, 날짜 미정. 누르면 그날 보낼 주문이 보인다 -->
+    <div class="days" id="days" role="group" aria-label="출고일"></div>
+    <p class="muted dayhint">날짜를 누르면 그날 보낼 주문이 보여요. 주문의 출고일을 바꾸면 그 날짜로 옮겨가요.</p>
+    <h3 id="dayHead" hidden></h3>
     <div class="tabs" role="tablist">
       <!-- 오늘 출고할 주문은 두 탭으로 나뉜다: 손봐야 하는 것과 다 채워진 것 -->
       <button class="tab main" role="tab" data-tab="fix" aria-selected="true" type="button">고칠 주문 <span id="nFix">0</span></button>
@@ -90,8 +91,6 @@
       <button class="tab" role="tab" data-tab="drop" aria-selected="false" type="button">버림 <span id="nDrop">0</span></button>
       <!-- 엑셀로 이미 내보낸 줄. 내보낸 것이 있을 때만 보인다 -->
       <button class="tab" role="tab" data-tab="sent" id="tabSent" aria-selected="false" type="button" hidden>내보냄 <span id="nSent">0</span></button>
-      <!-- 보류 주문은 따로 모아 둔 보류함에서 본다 -->
-      <button class="tab" id="tabHeld" type="button">보류함 <span id="nHold">0</span></button>
       <button class="btn ghost small" id="btnAddRow" type="button">줄 추가</button>
     </div>
     <div class="review">
@@ -99,7 +98,7 @@
         <div class="tablewrap">
           <table class="orders">
             <thead><tr>
-              <th>확인할 점</th><th>품목명</th><th>받는 분</th><th>전화번호</th><th>주소</th><th>박스</th><th>출고</th><th></th>
+              <th>확인할 점</th><th>품목명</th><th>받는 분</th><th>전화번호</th><th>주소</th><th>박스</th><th>출고일</th><th></th>
             </tr></thead>
             <tbody id="rows"></tbody>
           </table>
@@ -123,34 +122,6 @@
   </section>
   </div>
 
-  <!-- 보류함: 나중에 출고할 주문을 따로 모아 둔 곳 -->
-  <section id="secHeld" hidden>
-    <div class="heldhead">
-      <h1>보류함</h1>
-      <button class="btn ghost small" id="btnHeldBack" type="button">주문 정리로 돌아가기</button>
-    </div>
-    <p class="lead">나중에 출고할 주문이 날짜별로 모여 있어요. 출고일이 되면 주문 정리 화면으로 올라와요. 이 기기에만 저장돼요.</p>
-    <div class="heldtools">
-      <button class="btn ghost small" id="btnHeldExport" type="button">파일로 내보내기</button>
-      <button class="btn ghost small" id="btnHeldImport" type="button">파일에서 가져오기</button>
-      <input type="file" id="heldInput" accept=".json,application/json" hidden>
-      <span class="muted">다른 기기로 옮기거나 따로 보관해 둘 때 써요.</span>
-    </div>
-    <div class="notice pending" id="heldAfter" hidden>
-      <span id="heldAfterText"></span>
-      <button class="btn small" id="btnHeldRemove" type="button">이 기기에서 지우기</button>
-      <button class="btn ghost small" id="btnHeldKeep" type="button">남겨 두기</button>
-    </div>
-    <div class="tablewrap">
-      <table class="orders">
-        <thead><tr>
-          <th>확인할 점</th><th>품목명</th><th>받는 분</th><th>전화번호</th><th>주소</th><th>박스</th><th>출고</th><th></th>
-        </tr></thead>
-        <tbody id="heldRows"></tbody>
-      </table>
-      <div class="empty" id="heldEmpty" hidden>보류함이 비어 있어요. 주문 줄의 출고 칸을 "보류"로 바꾸면 여기에 들어와요.</div>
-    </div>
-  </section>
   <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">__VER__</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
 </main>
 
@@ -196,11 +167,26 @@
       </div>
       <p class="muted" style="margin:6px 0 0">그동안 택배사에 올렸던 엑셀을 여러 개 한꺼번에 고르세요. 번호별로 이름과 주소를 기억해 두고, 그 번호에서 주소 없이 주문이 오면 채워 줘요.</p>
     </div>
+    <!-- 기록 옮기기: 기기를 바꾸거나 따로 보관해 둘 때 -->
+    <div class="row">
+      <label>기록 옮기기</label>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn ghost small" id="btnHeldExport" type="button">파일로 내보내기</button>
+        <button class="btn ghost small" id="btnHeldImport" type="button">파일에서 가져오기</button>
+        <input type="file" id="heldInput" accept=".json,application/json" hidden>
+      </div>
+      <p class="muted" style="margin:6px 0 0">다른 날짜에 보내려고 받아 둔 주문과 단골 주소록이 파일 하나에 들어가요. 기기를 바꿀 때나 따로 보관해 둘 때 써요.</p>
+      <div class="notice pending" id="heldAfter" hidden style="margin-top:8px">
+        <span id="heldAfterText"></span>
+        <button class="btn small" id="btnHeldRemove" type="button">이 기기에서 지우기</button>
+        <button class="btn ghost small" id="btnHeldKeep" type="button">남겨 두기</button>
+      </div>
+    </div>
     <details>
       <summary class="muted" style="cursor:pointer">저장된 것 지우기</summary>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="btn ghost small" id="btnClearCutoff" type="button">기억한 시각 지우기</button>
-        <button class="btn ghost small" id="btnClearHeld" type="button">보류함 모두 비우기</button>
+        <button class="btn ghost small" id="btnClearHeld" type="button">다른 날짜 주문 모두 지우기</button>
         <button class="btn ghost small" id="btnClearBook" type="button">기억한 손님 주소 지우기</button>
       </div>
     </details>
