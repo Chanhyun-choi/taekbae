@@ -273,5 +273,5 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 }
 @media (min-width: 861px) and (max-width: 1300px) {
   .review { grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; }
-  .c-items { min-width: 136px; } .c-name { min-width: 80px; } .c-phone { min-width: 132px; } .c-addr { min-width: 170px; } .c-box { min-width: 58px; }
+  .c-items { min-width: 136px; } .c-name { min-width: 94px; } .c-phone { min-width: 132px; } .c-addr { min-width: 160px; } .c-box { min-width: 58px; }
 }
