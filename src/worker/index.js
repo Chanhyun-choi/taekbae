@@ -16,6 +16,7 @@ import { seal, randomToken } from './crypto.js';
 import { createSession, sessionOf, endSession, endAllSessions, createLoginCode, peekLoginCode, useLoginCode, adminTokenOk, sameOrigin, INVITE_MS, DEVICE_MS } from './auth.js';
 import { inboxPage, startPage, enterPage, settingsPage, adminLoginPage, adminPage, messagePage } from './pages.js';
 import { html, redirect, notFound, formOf, TooLong } from './http.js';
+import { importBook, clearBook, bookCountOf } from './bookimport.js';
 import { inboxOf } from './inbox.js';
 import { handleOrders } from './orders.js';
 import { MODELS, DEFAULT_MODEL, hasAI } from './reader.js';
@@ -180,7 +181,9 @@ async function handleShop(request, env, url, session, now) {
   if (path === '/settings' || path.startsWith('/settings/')) {
     const shop = await shopById(env, session.shop_id);
     if (!shop) return html(startPage(), 401);
-    const view = (extra = {}) => html(settingsPage({ shop, hookUrl: `${url.origin}/hook/${shop.id}`, ...extra }));
+    const view = async (extra = {}) => html(settingsPage({
+      shop: extra.shop || shop, hookUrl: `${url.origin}/hook/${shop.id}`, bookCount: await bookCountOf(env, shop.id), ...extra,
+    }));
     if (!post) return path === '/settings' ? view() : notFound();
     if (path === '/settings/device') return view({ deviceLink: `${url.origin}/in/${await createLoginCode(env, shop.id, DEVICE_MS, now)}` });
     if (path === '/settings/logout') return redirect('/', { 'Set-Cookie': await endSession(request, env, 'shop') });
@@ -190,7 +193,13 @@ async function handleShop(request, env, url, session, now) {
     }
     if (path === '/settings/provider') {
       const notice = await saveProvider(env, shop, await formOf(request), url.origin);
-      return html(settingsPage({ shop: await shopById(env, shop.id), hookUrl: `${url.origin}/hook/${shop.id}`, notice }));
+      return view({ shop: await shopById(env, shop.id), notice });
+    }
+    // 단골 주소록: 지난 엑셀로 채우기, 모두 지우기
+    if (path === '/settings/book') return view({ bookNotice: await importBook(env, shop, request, now) });
+    if (path === '/settings/book-clear') {
+      if ((await formOf(request)).sure !== '1') return view({ bookNotice: '"모두 지울게요"에 표시한 뒤 눌러 주세요. 주소록은 바뀌지 않았어요.' });
+      return view({ bookNotice: await clearBook(env, shop, now) });
     }
   }
   return notFound();

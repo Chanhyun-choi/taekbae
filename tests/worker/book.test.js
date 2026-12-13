@@ -1,0 +1,198 @@
+// 지난 엑셀로 단골 주소록 채우기 시험 (서버).
+// 지킬 것: 올린 엑셀의 받는 분 주소가 번호별로 주소록에 들어가고, 그 단골이 품목만 보내도 주소가 채워진다(확인 표시와 함께),
+// 이미 기억한 주소는 지워지지 않는다, 이미 읽어 둔 주문 줄은 바뀌지 않는다, 읽지 못한 파일 때문에 주소록이 망가지지 않는다,
+// 다른 가게의 주소록에 섞이지 않는다, 오래된 파일은 넣지 않는다, 모두 지우기는 표시를 해야만 된다.
+
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, ORIGIN } from '../lib/server.js';
+import { zipDeflate } from '../lib/zip.js';
+import { MAX_BOOK_FILES, MAX_BOOK_BYTES } from '../../src/worker/bookimport.js';
+import { exportXlsx, xlsxParts } from '../../src/core/xlsx.js';
+import { EXPORT_HEADERS } from '../../src/core/rows.js';
+import { dayOf, addDays } from '../../src/core/util.js';
+
+const server = await startServer();
+const opts = { skip: server ? false : 'wrangler가 없어 건너뜀 (npm install 뒤에 돈다)' };
+after(() => server && server.stop());
+
+const TODAY = dayOf(Date.now());
+const compact = (day) => day.replace(/-/g, '');
+// 지어낸 지난 주문 줄: [품목, 이름, 전화번호, 주소, 박스수량]
+const YOUNG = ['갈치 2', '김영희', '010-0000-0201', '서울시 가나구 다라로 12 301호', 1];
+const SOON = ['대하 1', '이순자', '010-0000-0302', '경기도 가나시 다라구 마바로 45 사아아파트 101동 1203호', 2];
+const xlsx = (lines) => exportXlsx(EXPORT_HEADERS, lines, 0);
+const file = (name, bytes) => new File([bytes], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+// 엑셀들을 폼에 실어 올린다 (브라우저가 파일 고르기 폼을 보내는 모양). 답으로 온 설정 화면의 알림 글을 돌려준다.
+const send = (browser, files, { origin = ORIGIN } = {}) => {
+  const form = new FormData();
+  for (const f of files) form.append('files', f);
+  return browser.request('/settings/book', { method: 'POST', headers: origin ? { Origin: origin } : {}, body: form });
+};
+const noticeOf = (html) => { const m = /<p class="notice">([^<]*)<\/p>/.exec(html); return m ? m[1] : ''; };
+const upload = async (shop, files) => noticeOf(await (await send(shop.browser, files)).text());
+const book = async (shop) => Object.fromEntries((await server.rawDb.prepare('SELECT cust_key, entries, last_date FROM book WHERE shop_id = ? ORDER BY cust_key').bind(shop.id).all())
+  .results.map((b) => [b.cust_key, { entries: JSON.parse(b.entries), last: b.last_date }]));
+const orderRows = async (shop) => (await server.rawDb.prepare('SELECT data FROM orders WHERE shop_id = ? ORDER BY id').bind(shop.id).all()).results.map((r) => JSON.parse(r.data));
+// 가짜 AI: 주소 없이 품목만 읽은 주문 하나를 답한다
+const order = (o = {}) => ({ recipient_name: '', recipient_phone: '', address: '', items: '갈치 2', box_count: 1, nickname: '', ship_date: '', ship_note: '', flags: [], reason: '주소 없이 품목만 있음', ...o });
+const answer = (orders) => ({ content: [{ type: 'tool_use', input: { orders, summary: '요약', attention: '' } }] });
+const ai = () => { server.aiCalls.length = 0; server.ai = async () => answer([order()]); };
+
+test('지난 엑셀을 올리면 주소록에 들어가고, 그 단골이 품목만 보내도 주소가 채워진다', opts, async () => {
+  const shop = await server.makeShop();
+  // 설정 화면에 올리는 칸이 있다
+  const before = await (await shop.browser.get('/settings')).text();
+  assert.ok(before.includes('action="/settings/book"') && before.includes('enctype="multipart/form-data"') && before.includes('type="file" name="files"'));
+  assert.ok(before.includes('아직 기억한 손님이 없어요'));
+
+  const day = addDays(TODAY, -3);
+  const notice = await upload(shop, [file(`대한통운_${compact(day)}.xlsx`, xlsx([YOUNG, SOON, ['전복 1', '박민수', '', '주소만 있고 번호가 없는 줄', 1]]))]);
+  assert.ok(notice.includes('엑셀 1개에서 손님 2명의 주소를 읽었어요') && notice.includes('새로 기억한 손님은 2명'), notice);
+  assert.ok(notice.includes('전화번호나 주소가 없는 줄 1개는 건너뛰었어요'), notice);
+  // 번호별로, 파일 이름의 날짜로 들어갔다
+  assert.deepEqual(await book(shop), {
+    '01000000201': { entries: [{ name: '김영희', phone: '010-0000-0201', address: YOUNG[3], date: day }], last: day },
+    '01000000302': { entries: [{ name: '이순자', phone: '010-0000-0302', address: SOON[3], date: day }], last: day },
+  });
+  assert.ok((await (await shop.browser.get('/settings')).text()).includes('지금 기억한 손님은 2명이에요'));
+
+  // 그 단골이 품목만 보낸다: 기억한 주소와 이름이 채워지고, 사람이 확인하게 표시가 붙는다
+  ai();
+  await shop.hook({ MessageId: 'b1', From: '+821000000201', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const [row] = await orderRows(shop);
+  assert.deepEqual([row.name, row.phone, row.address], ['김영희', '010-0000-0201', YOUNG[3]]);
+  assert.ok(row.marks.includes('addr_from_memory'));
+  // 처음 보는 손님은 채워지지 않는다
+  await shop.hook({ MessageId: 'b2', From: '+821000000999', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  assert.equal((await orderRows(shop)).find((r) => r.custKey === '01000000999').address, '');
+});
+
+test('이미 기억한 주소는 지우지 않고 없는 주소만 더한다. 같은 파일을 또 올려도 달라지지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  const old = addDays(TODAY, -20), recent = addDays(TODAY, -2);
+  await upload(shop, [file(`대한통운_${compact(recent)}.xlsx`, xlsx([YOUNG]))]);
+  const first = await book(shop);
+  // 같은 파일을 또 올린다
+  const again = await upload(shop, [file(`대한통운_${compact(recent)}.xlsx`, xlsx([YOUNG]))]);
+  assert.ok(again.includes('새로 기억한 손님은 0명') && again.includes('모두 이미 기억하고 있는 주소였어요'), again);
+  assert.deepEqual(await book(shop), first);
+  // 더 옛 파일에 같은 손님의 다른 주소와 새 손님이 있다. 파일 두 개를 한 번에 올린다(하나는 날짜 없는 이름).
+  const moved = ['갈치 1', '김영희', '010-0000-0201', '부산시 마바구 사아로 7', 1];
+  const notice = await upload(shop, [file(`대한통운_${compact(old)}.xlsx`, xlsx([moved])), file('택배접수.xlsx', xlsx([SOON]))]);
+  assert.ok(notice.includes('엑셀 2개에서 손님 2명') && notice.includes('새로 기억한 손님은 1명') && notice.includes('주소를 더한 손님은 1명'), notice);
+  const now = await book(shop);
+  // 기억하던 주소가 그대로 앞에 있고(더 최근), 옛 주소가 뒤에 더해졌다
+  assert.deepEqual(now['01000000201'].entries.map((e) => [e.address, e.date]), [[YOUNG[3], recent], [moved[3], old]]);
+  assert.equal(now['01000000201'].last, recent);
+  // 이름에 날짜가 없는 파일은 오늘 날짜로 기억한다
+  assert.deepEqual(now['01000000302'].entries.map((e) => e.date), [TODAY]);
+  // 주소가 둘이 된 단골은 저절로 채우지 않는다 (사람이 고른다). 이름은 같으니 채운다.
+  ai();
+  await shop.hook({ MessageId: 'c1', From: '+821000000201', Body: '갈치 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const [row] = await orderRows(shop);
+  assert.deepEqual([row.name, row.address], ['김영희', '']);
+});
+
+test('이미 읽어 둔 주문 줄은 주소록을 채워도 바뀌지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  await shop.hook({ MessageId: 'd1', From: '+821000000201', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const before = await orderRows(shop);
+  assert.equal(before[0].address, '');
+  await upload(shop, [file('택배접수.xlsx', xlsx([YOUNG]))]);
+  assert.deepEqual(await orderRows(shop), before);
+  // 주소록에는 들어갔다
+  assert.deepEqual(Object.keys(await book(shop)), ['01000000201']);
+});
+
+test('엑셀 프로그램이 저장한 모양(눌러 둔 조각, 숫자로 저장된 전화번호, 다른 제목)도 읽는다', opts, async () => {
+  const shop = await server.makeShop();
+  const rows = [
+    ['보내는분', '보내는분 전화', '수취인명', '수취인 연락처', '수취인 주소', '품목'],
+    ['우리가게', '070-0000-0001', '김영희', 1000000201, '서울시 가나구 다라로 12 301호', '갈치'],
+  ];
+  const notice = await upload(shop, [file('다른양식.xlsx', zipDeflate(xlsxParts({ sheetName: 'Sheet1', rows })))]);
+  assert.ok(notice.includes('손님 1명'), notice);
+  // 받는 분의 번호와 주소가 들어갔다. 앞의 0이 지워진 번호를 되살렸다. 보내는 분(가게)의 번호는 들어가지 않았다.
+  assert.deepEqual(Object.entries(await book(shop)).map(([k, v]) => [k, v.entries[0].name, v.entries[0].phone, v.entries[0].address]),
+    [['01000000201', '김영희', '010-0000-0201', '서울시 가나구 다라로 12 301호']]);
+});
+
+test('읽지 못한 파일, 오래된 파일, 너무 많거나 큰 올리기는 알려 주고 주소록을 망가뜨리지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  await upload(shop, [file('택배접수.xlsx', xlsx([YOUNG]))]);
+  const kept = await book(shop);
+  // 엑셀이 아닌 파일, 주소 칸이 없는 엑셀: 읽은 파일의 것만 들어간다. 파일 이름은 화면에 그대로 끼워 넣지 않는다.
+  const res = await send(shop.browser, [
+    file('<b>메모</b>.xlsx', new TextEncoder().encode('엑셀이 아닌 글')),
+    file('매출.xlsx', exportXlsx(['품목', '수량', '값'], [['갈치', 2, 30000]], 0)),
+    file('택배접수2.xlsx', xlsx([SOON])),
+  ]);
+  const html = await res.text();
+  const notice = noticeOf(html);
+  assert.ok(notice.includes('엑셀 1개에서 손님 1명') && notice.includes('읽지 못한 파일 2개'), notice);
+  assert.ok(html.includes('&lt;b&gt;메모&lt;/b&gt;.xlsx') && !html.includes('<b>메모</b>'));
+  assert.deepEqual(Object.keys(await book(shop)), ['01000000201', '01000000302']);
+  // 읽을 것이 하나도 없으면 바뀌지 않는다
+  const none = await upload(shop, [file('메모.xlsx', new TextEncoder().encode('엑셀이 아닌 글'))]);
+  assert.ok(none.includes('주소를 하나도 찾지 못했어요') && none.includes('읽지 못한 파일 1개'), none);
+  // 주소록을 두는 기간(기본 365일)보다 오래된 파일은 넣지 않는다. 앞날로 적힌 파일은 오늘로 본다.
+  const third = ['전복 1', '박민수', '010-0000-0306', '부산시 마바구 사아로 7', 1];
+  const fourth = ['전복 1', '최가을', '010-0000-0208', '대전시 가나구 다라로 9', 1];
+  const old = await upload(shop, [file(`대한통운_${compact(addDays(TODAY, -400))}.xlsx`, xlsx([third])), file(`대한통운_${compact(addDays(TODAY, 30))}.xlsx`, xlsx([fourth]))]);
+  assert.ok(old.includes('365일이 넘은 파일 1개는 넣지 않았어요') && old.includes('손님 1명'), old);
+  const now = await book(shop);
+  assert.equal(now['01000000306'], undefined);
+  assert.equal(now['01000000208'].last, TODAY);
+  // 파일을 고르지 않음, 너무 많음, 너무 큼
+  assert.ok((await upload(shop, [])).includes('엑셀 파일을 골라 주세요'));
+  const many = await upload(shop, Array.from({ length: MAX_BOOK_FILES + 1 }, (_, i) => file(`대한통운_${i}.xlsx`, xlsx([third]))));
+  assert.ok(many.includes(`한 번에 ${MAX_BOOK_FILES}개까지`), many);
+  const big = await upload(shop, [file('큰파일.xlsx', new Uint8Array(MAX_BOOK_BYTES + 400 * 1024))]);
+  assert.ok(big.includes('파일이 너무 커요'), big);
+  assert.deepEqual(await book(shop), now);
+  assert.deepEqual(Object.keys(now), ['01000000201', '01000000208', '01000000302']);
+  assert.deepEqual(now['01000000201'], kept['01000000201']);
+});
+
+test('주소록은 가게마다 따로다. 로그인 없이, 또는 다른 사이트에서는 올리거나 지울 수 없다', opts, async () => {
+  const a = await server.makeShop();
+  const b = await server.makeShop();
+  await upload(a, [file('택배접수.xlsx', xlsx([YOUNG]))]);
+  assert.equal(Object.keys(await book(b)).length, 0);
+  assert.ok((await (await b.browser.get('/settings')).text()).includes('아직 기억한 손님이 없어요'));
+  // B 가게에 같은 번호의 손님이 와도 A의 주소가 채워지지 않는다
+  ai();
+  await b.hook({ MessageId: 'e1', From: '+821000000201', Body: '갈치 보내주세요' });
+  await b.browser.post('/orders/read');
+  assert.equal((await orderRows(b))[0].address, '');
+  // 로그인 없이, 다른 사이트에서
+  assert.equal((await send(server.browser(), [file('택배접수.xlsx', xlsx([SOON]))])).status, 401);
+  assert.equal((await send(a.browser, [file('택배접수.xlsx', xlsx([SOON]))], { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await server.browser().post('/settings/book-clear', { sure: '1' })).status, 401);
+  assert.equal((await a.browser.post('/settings/book-clear', { sure: '1' }, 'https://evil.example')).status, 403);
+  assert.deepEqual(Object.keys(await book(a)), ['01000000201']);
+  // B가 자기 주소록을 지워도 A의 것은 남는다
+  await upload(b, [file('택배접수.xlsx', xlsx([SOON]))]);
+  assert.ok(noticeOf(await (await b.browser.post('/settings/book-clear', { sure: '1' })).text()).includes('모두 지웠어요'));
+  assert.equal(Object.keys(await book(b)).length, 0);
+  assert.deepEqual(Object.keys(await book(a)), ['01000000201']);
+});
+
+test('주소록 모두 지우기는 "모두 지울게요"에 표시해야만 된다', opts, async () => {
+  const shop = await server.makeShop();
+  await upload(shop, [file('택배접수.xlsx', xlsx([YOUNG, SOON]))]);
+  const html = await (await shop.browser.get('/settings')).text();
+  assert.ok(html.includes('action="/settings/book-clear"') && html.includes('name="sure" value="1" required'));
+  // 표시 없이 누르면 지우지 않는다
+  assert.ok(noticeOf(await (await shop.browser.post('/settings/book-clear', {})).text()).includes('주소록은 바뀌지 않았어요'));
+  assert.equal(Object.keys(await book(shop)).length, 2);
+  const done = await (await shop.browser.post('/settings/book-clear', { sure: '1' })).text();
+  assert.ok(noticeOf(done).includes('모두 지웠어요') && done.includes('아직 기억한 손님이 없어요'));
+  assert.equal(Object.keys(await book(shop)).length, 0);
+});

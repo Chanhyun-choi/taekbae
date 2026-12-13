@@ -5,6 +5,8 @@
 import { formatPhone, digitsOf, weekdayOf, addDays, isPasted } from '../core/util.js';
 
 const KST = 9 * 3600 * 1000;
+// 주소록 채우기에 한 번에 올리는 엑셀 수 (src/worker/bookimport.js의 MAX_BOOK_FILES와 같은 값)
+const BOOK_FILES_MAX = 20;
 
 // 글자를 화면에 그대로 보이게 바꾼다 (꺾쇠와 따옴표가 HTML로 읽히지 않게)
 export const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -182,9 +184,11 @@ function providerForm(action, shop, hookUrl) {
 <p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code></p>`;
 }
 
-export function settingsPage({ shop, hookUrl, deviceLink, notice }) {
+//   bookCount   지금 주소록에 기억한 손님 수
+//   bookNotice  주소록을 채우거나 지운 뒤의 알림
+export function settingsPage({ shop, hookUrl, deviceLink, notice, bookCount = 0, bookNotice = '' }) {
   return layout('설정', `<div class="top"><h1>설정</h1><a class="btn small" href="/">문자함으로</a></div>
-${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
+${notice || bookNotice ? `<p class="notice">${esc(notice || bookNotice)}</p>` : ''}
 <section class="box">
 <h2>다른 기기에서도 보기</h2>
 <p>폰과 PC에서 같은 문자함을 볼 수 있어요. 링크를 만들어 그 기기에서 열어 주세요. 링크는 10분 동안, 한 번만 쓸 수 있어요.</p>
@@ -196,6 +200,24 @@ ${deviceLink ? `<p class="link"><code>${esc(deviceLink)}</code></p><button class
 <details${notice ? ' open' : ''}><summary>연결 정보 넣기·바꾸기</summary>
 <p class="hint">키는 서버에만 두고 화면에 다시 보여 주지 않아요.</p>
 ${providerForm('/settings/provider', shop, hookUrl)}
+</details>
+</section>
+<section class="box">
+<h2>단골 주소록</h2>
+<p>단골이 품목만 보내도 지난번에 보낸 주소를 찾아 채워 줘요. 주문을 내보낼 때마다 저절로 쌓여요. ${bookCount ? `지금 기억한 손님은 ${esc(bookCount)}명이에요.` : '아직 기억한 손님이 없어요.'}</p>
+<details><summary>지난 대한통운 엑셀로 채우기</summary>
+<p class="hint">전에 대한통운에 올린 엑셀 파일(.xlsx)을 올리면 받는 분의 이름, 전화번호, 주소를 주소록에 넣어요. 한 번에 ${BOOK_FILES_MAX}개까지 올릴 수 있어요. 파일 이름에 날짜(20261201)가 있으면 그 날짜로, 없으면 오늘 날짜로 기억해요. 이미 읽어 둔 주문에는 채워지지 않고, 다음에 읽는 주문부터 쓰여요.</p>
+<form method="post" action="/settings/book" enctype="multipart/form-data" class="form" data-wait="읽는 중이에요…">
+<label>엑셀 파일<input type="file" name="files" accept=".xlsx" multiple required></label>
+<div class="row"><button class="btn" type="submit">주소록에 넣기</button></div>
+</form>
+</details>
+<details><summary>주소록 모두 지우기</summary>
+<p class="hint">기억한 손님의 이름, 전화번호, 주소를 모두 지워요. 되돌릴 수 없어요. 이미 주문에 채워 둔 주소는 그대로 남아요.</p>
+<form method="post" action="/settings/book-clear" class="form">
+<label class="check"><input type="checkbox" name="sure" value="1" required> 모두 지울게요</label>
+<div class="row"><button class="btn plain" type="submit">주소록 모두 지우기</button></div>
+</form>
 </details>
 </section>
 <section class="box">
