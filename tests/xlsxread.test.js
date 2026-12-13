@@ -85,3 +85,35 @@ test('작게 눌러 둔 아주 큰 파일은 풀다가 멈춘다', async () => {
   // 크기를 작게 속여 적은 파일: 풀면서 세어 거른다
   await fails(zipDeflate({ 'xl/worksheets/sheet1.xml': huge }, { lieSize: 100 }));
 });
+
+test('닫는 꼬리표가 없는 꼬리표가 되풀이된 깨진 파일도 읽는 시간이 크기에 비례한다 (12-14 검증)', async () => {
+  // 정규식으로 찾던 때는 여는 꼬리표마다 끝까지 훑어서 크기가 4배면 시간이 16배쯤 걸렸다 (200KB에 3초, 조각 한도 8MB면 몇 시간)
+  const cases = {
+    si: (n) => sheetFile('<row r="1"><c r="A1"><v>1</v></c></row>', '<si>'.repeat(n)),
+    row: (n) => sheetFile('<row>'.repeat(n)),
+    c: (n) => sheetFile(`<row r="1">${'<c>'.repeat(n)}</row>`),
+    v: (n) => sheetFile(`<row r="1"><c r="A1">${'<v>'.repeat(n)}</c></row>`),
+    t: (n) => sheetFile('<row r="1"><c r="A1" t="s"><v>0</v></c></row>', `<si>${'<t>'.repeat(n)}</si>`),
+    rPh: (n) => sheetFile('<row r="1"><c r="A1" t="s"><v>0</v></c></row>', `<si>${'<rPh>'.repeat(n)}</si>`),
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    const file = make(100000); // 풀면 300~500KB
+    const t = performance.now();
+    await readXlsx(file).catch(() => {});
+    const ms = performance.now() - t;
+    assert.ok(ms < 1500, `<${name}>를 10만 번 되풀이한 파일(올리는 크기 ${file.length}B)을 읽는 데 ${Math.round(ms)}ms 걸렸다`);
+  }
+  // 멀쩡한 칸 뒤에 깨진 꼬리표가 와도 앞의 칸은 읽는다
+  const rows = (await readXlsx(sheetFile('<row r="1"><c r="A1" t="inlineStr"><is><t>갈치</t></is></c></row><row r="2"><c r="A2"><v>3')))[0];
+  assert.deepEqual(rows, [['갈치']]);
+});
+
+test('이름이 비슷한 다른 꼬리표를 칸이나 글로 잘못 읽지 않는다', async () => {
+  // <cols>와 <col>은 칸(<c>)이 아니고, <tableParts>는 글(<t>)이 아니다. 안쪽이 없는 줄과 칸(<row/>, <c/>)은 빈 것으로 읽는다.
+  const data = '<row r="1"><c r="A1" t="inlineStr"><is><t xml:space="preserve"> 갈치 </t><rPh><t>갈치</t></rPh></is></c><c r="B1"/><c r="C1"><v>7</v></c></row><row r="2"/><row r="3"><c r="A3" t="s"><v>0</v></c></row>';
+  const file = zipDeflate({
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0"?><worksheet ${NS}><cols><col min="1" max="1" width="9"/></cols><sheetData>${data}</sheetData><tableParts count="0"/></worksheet>`,
+    'xl/sharedStrings.xml': `<?xml version="1.0"?><sst ${NS}><si><t>대하</t></si></sst>`,
+  });
+  assert.deepEqual((await readXlsx(file))[0], [[' 갈치 ', '', '7'], [], ['대하']]);
+});

@@ -50,17 +50,28 @@ async function showInbox(request, env, session, now) {
 }
 
 // 문자에 딸린 사진 한 장. 로그인한 가게의 것만 내준다.
-async function showMedia(env, session, messageId, idx) {
+// 브라우저가 사진을 간직해도 되지만, 보여 주기 전에 매번 서버에 다시 물어보게 한다(no-cache). 바뀌지 않았으면 304로 짧게 답한다.
+// (하루 동안 묻지 않고 쓰게 했더니, 나간 뒤에도 그 기기에서 사진 주소를 열면 손님 이름과 주소가 든 캡처가 보였다. 12-14 검증에서 찾음)
+async function showMedia(request, env, session, messageId, idx) {
   const row = await env.DB.prepare("SELECT content_type FROM media WHERE shop_id = ? AND message_id = ? AND idx = ? AND status = 'stored'")
     .bind(session.shop_id, messageId, Number(idx)).first();
   if (!row) return notFound();
-  const obj = await env.MEDIA.get(mediaKey(session.shop_id, messageId, Number(idx)));
+  const key = mediaKey(session.shop_id, messageId, Number(idx));
+  const cache = { 'Cache-Control': 'private, no-cache' };
+  // 브라우저가 가진 것과 같은 사진이면 사진을 다시 보내지 않는다
+  const have = request.headers.get('If-None-Match');
+  if (have) {
+    const head = await env.MEDIA.head(key);
+    if (!head) return notFound();
+    if (head.httpEtag === have) return new Response(null, { status: 304, headers: { ...cache, ETag: head.httpEtag } });
+  }
+  const obj = await env.MEDIA.get(key);
   if (!obj) return notFound();
   const shown = IMAGE_TYPES.includes(row.content_type);
   return new Response(obj.body, { headers: {
     'Content-Type': shown ? row.content_type : 'application/octet-stream',
     ...(shown ? {} : { 'Content-Disposition': 'attachment' }),
-    'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400', 'Content-Security-Policy': "default-src 'none'",
+    'X-Content-Type-Options': 'nosniff', ...cache, ETag: obj.httpEtag, 'Content-Security-Policy': "default-src 'none'",
   } });
 }
 
@@ -175,7 +186,7 @@ async function handleShop(request, env, url, session, now) {
   if (media && !post) {
     let id = '';
     try { id = decodeURIComponent(media[1]); } catch (e) { return notFound(); }
-    return showMedia(env, session, id, media[2]);
+    return showMedia(request, env, session, id, media[2]);
   }
 
   if (path === '/settings' || path.startsWith('/settings/')) {

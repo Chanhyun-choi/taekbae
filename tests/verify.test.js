@@ -5,8 +5,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, receivePaste, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, skipThread, seenThread, rereadThread, shownTag, threadsOf, pendingSplit, purge, addRow, crossMarks } from '../src/core/shop.js';
-import { rowFromAI, flagsOf, exportLine, hasRed, BLOCKING, DISMISSABLE } from '../src/core/rows.js';
+import { newShop, receive, receivePaste, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, skipThread, seenThread, rereadThread, shownTag, threadsOf, pendingSplit, purge, addRow, crossMarks, noticeOf, enteredKeys, unreadRowsOf } from '../src/core/shop.js';
+import { rowFromAI, flagsOf, exportLine, hasRed, BLOCKING, DISMISSABLE, FAR_SHIP_DAYS } from '../src/core/rows.js';
+import { extractResult } from '../src/core/read.js';
 import { isRealDay, tagOf } from '../src/core/util.js';
 
 const at = (s) => Date.parse(`${s}+09:00`);
@@ -158,17 +159,47 @@ test('사장이 뺀 주문이 글자만 조금 달리 다시 읽히면 "뺀 주�
   assert.deepEqual(closeOut(shop, EVENING).lines.map((l) => l[0]), ['갈치 2마리']);
 });
 
-test('똑같이 다시 읽힌 뺀 주문은 넣지 않는다. 한 손님이 두 곳으로 보낸 주문 가운데 한 곳을 빼도 남은 곳은 걸리지 않는다', async () => {
+test('같은 문자를 다시 읽어 똑같이 나온 뺀 주문은 넣지 않는다. 한 손님이 두 곳으로 보낸 주문 가운데 한 곳을 빼도 남은 곳은 걸리지 않는다', async () => {
   const shop = newShop();
   receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2는 서울 집으로, 갈치 3은 부산 어머니께'));
   const two = [order(), order({ recipient_name: '박순자', recipient_phone: '010-0000-0002', address: '부산시 마바구 사아로 7', items: '갈치 3' })];
   await readAll(shop, NOON, fakeAI({ [KEY]: two }).ai);
   dropRow(shop, shop.rows[0].id);
-  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '입금했어요'));
+  // 새 문자 없이 같은 문자를 다시 읽었다 (사장이 '다시 읽기'를 눌렀다)
+  rereadThread(shop, KEY, EVENING);
   await readAll(shop, EVENING, fakeAI({ [KEY]: two }).ai);
   const rows = live(shop);
   assert.deepEqual(rows.map((r) => [r.items, r.status]), [['갈치 2', 'drop'], ['갈치 3', 'today']], '뺀 줄은 그대로 빠져 있고 두 벌이 되지 않는다');
   assert.equal(rows[1].marks.includes('maybe_dropped'), false, '주소가 다른 주문까지 걸면 표시가 남발된다');
+  assert.equal(closeOut(shop, EVENING).lines.length, 1);
+});
+
+test('뺀 뒤에 손님의 새 문자가 와서 똑같이 다시 읽힌 주문은 "뺀 주문과 비슷함"을 달고 다시 나온다. 말없이 사라지지 않는다', async () => {
+  // 사장이 주문을 뺐는데 손님이 "그냥 보내주세요"라고 다시 보냈다. AI는 문자를 통째로 다시 읽어 똑같은 주문을 적는다.
+  // 넣지 않으면 새 줄도 표시도 없이 새 문자가 정리 끝이 되어 주문이 빠진다.
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2는 서울 집으로, 갈치 3은 부산 어머니께'));
+  const two = [order(), order({ recipient_name: '박순자', recipient_phone: '010-0000-0002', address: '부산시 마바구 사아로 7', items: '갈치 3' })];
+  await readAll(shop, NOON, fakeAI({ [KEY]: two }).ai);
+  const first = shop.rows[0];
+  dropRow(shop, first.id);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '서울 것도 그냥 보내주세요'));
+  await readAll(shop, EVENING, fakeAI({ [KEY]: two }).ai);
+  const rows = live(shop);
+  assert.deepEqual(rows.map((r) => [r.items, r.status]), [['갈치 2', 'drop'], ['갈치 2', 'today'], ['갈치 3', 'today']]);
+  const back = rows[1];
+  assert.deepEqual([back.marks.includes('maybe_dropped'), back.droppedOf], [true, first.id], '뺀 주문과 비슷하다는 표시가 붙어 사람이 고른다');
+  assert.equal(rows[2].marks.includes('maybe_dropped'), false, '주소가 다른 주문까지 걸면 표시가 남발된다');
+  assert.equal(closeOut(shop, EVENING).reason, 'maybe', '사람이 고르기 전에는 나가지 않는다');
+  // 갈래 1: 다시 보내 달라는 문자였다. '새 주문이에요'를 누르면 나간다.
+  const a = JSON.parse(JSON.stringify(shop));
+  dismissMark(a, back.id, 'maybe_dropped');
+  assert.equal(closeOut(a, EVENING).lines.length, 2);
+  // 갈래 2: 인사였다. 다시 빼면 나가지 않는다. 그 뒤 같은 문자를 또 읽어도 다시 나오지 않는다.
+  dropRow(shop, back.id);
+  rereadThread(shop, KEY, EVENING);
+  await readAll(shop, EVENING, fakeAI({ [KEY]: two }).ai);
+  assert.deepEqual(live(shop).filter((r) => r.status !== 'drop').map((r) => r.items), ['갈치 3']);
   assert.equal(closeOut(shop, EVENING).lines.length, 1);
 });
 
@@ -381,6 +412,33 @@ test('붙여 넣은 글에서 나온 줄은 며칠 전에 내보낸 주문과도
   assert.equal(shop.rows.filter((r) => r.exported).length, 0);
 });
 
+test('붙여 넣은 글이나 캡처를 보면서 손으로 넣은 줄도 며칠 전에 내보낸 주문과 견준다. 문자를 보면서 넣은 줄은 어제와 오늘 것만', async () => {
+  const shop = newShop();
+  const past = order({ recipient_name: '이순자', recipient_phone: '010-0000-0302', address: '대전시 가나구 다라로 9' });
+  const first = receivePaste(shop, '이순자: 갈치 2박스 대전시 가나구 다라로 9 010-0000-0302', NOON);
+  await readAll(shop, NOON, fakeAI({ [first.key]: [past] }).ai);
+  assert.equal(closeOut(shop, NOON).lines.length, 1);
+  // 나흘 뒤 같은 주문이 든 글을 AI가 읽지 못해서, 사장이 글을 보면서 그대로 적는다
+  const later = NOON + 4 * DAY;
+  const fields = { items: '갈치 2', name: '이순자', phone: '010-0000-0302', address: '대전시 가나구 다라로 9', boxes: 1 };
+  const second = receivePaste(shop, '이순자: 갈치 2박스 대전시 가나구 다라로 9 010-0000-0302 (대화방 통째로)', later);
+  await readAll(shop, later, fakeAI({ [second.key]: new Error('시험용 오류') }).ai);
+  const typed = addRow(shop, { ...fields, threadKey: second.key }, later);
+  assert.ok(typed.marks.includes('maybe_sent'), '붙여 넣은 글을 보면서 넣은 줄');
+  assert.equal(closeOut(shop, later).ok, false);
+  // 서버가 간추려 넘긴 옛 줄(sentOld)과도 견준다
+  const server = newShop();
+  server.sentOld = [{ items: '갈치 2', phone: '010-0000-0302', address: '대전시 가나구 다라로 9' }];
+  const p = receivePaste(server, '이순자: 갈치 2박스', later);
+  assert.ok(addRow(server, { ...fields, threadKey: p.key }, later).marks.includes('maybe_sent'), '서버가 넘긴 옛 줄');
+  // 손님 문자를 보면서 넣은 줄과, 아무것도 보지 않고 넣은 줄은 넓게 견주지 않는다 (단골이 며칠 뒤 같은 것을 또 시키는 것은 흔하다)
+  receive(server, sms('A1', '010-0000-0302', '2026-12-18T10:00:00', '갈치 2 또 보내 주세요'));
+  assert.equal(addRow(server, { ...fields, items: '갈치 2 ', threadKey: '01000000302' }, later).marks.includes('maybe_sent'), false, '문자를 보면서 넣은 줄');
+  const plain = newShop();
+  plain.sentOld = server.sentOld;
+  assert.equal(addRow(plain, fields, later).marks.includes('maybe_sent'), false, '보지 않고 넣은 줄');
+});
+
 /* ---------- AI가 적어 낸 값 다듬기 ---------- */
 
 test('달력에 없는 날짜는 출고일로 쓰지 않고 표시를 붙인다', () => {
@@ -418,4 +476,254 @@ test('이름표는 글이 한 글자만 달라도 달라진다', () => {
   assert.equal(tagOf('a1,a2'), tagOf('a1,a2'));
   assert.notEqual(tagOf('a1,a2'), tagOf('a1,a3'));
   assert.notEqual(tagOf('a1|취소'), tagOf('a1|'));
+});
+
+/* ---------- 두 번째 검증(12-14)에서 나온 지적: 넘긴 문자, 손으로 넣은 줄, 이어 가는 알림 ---------- */
+
+const threadOf = (shop, key = KEY) => threadsOf(shop).find((t) => t.key === key);
+
+test('읽어 둔 주문이 있는 손님의 새 문자를 AI가 읽지 않고 넘기면, 그 줄에 "새 문자 확인 필요"가 붙어 마감을 막는다', async () => {
+  // 새 문자가 "취소할게요"인데 AI가 읽지 못했거나 아직 읽지 않았다. 사장이 '주문이 없는 문자예요'로 넘긴다.
+  // AI가 읽었다면 예전 줄은 새로 읽혀 바뀌었을 것이다. 넘기면 그대로 남으므로 사람이 확인하기 전에는 내보내지 않는다.
+  for (const failFirst of [true, false]) {
+    for (const strictMarks of [true, false]) {
+      const shop = newShop({ strictMarks });
+      receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+      await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }).ai);
+      receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '죄송한데 주문 취소할게요'));
+      if (failFirst) await readAll(shop, EVENING, fakeAI({ [KEY]: new Error('거절') }).ai);
+      assert.equal(skipThread(shop, KEY, EVENING, shownTag(shop, threadOf(shop))), true);
+      const row = shop.rows[0];
+      assert.deepEqual(row.marks, ['new_unread']);
+      assert.equal(hasRed(row), true);
+      assert.deepEqual(unreadRowsOf(shop, KEY).map((r) => r.id), [row.id]);
+      assert.equal(closeOut(shop, EVENING).reason, 'maybe', '가게 설정과 상관없이 막는다');
+      // 갈래 1: 취소였다. 빼면 나가지 않는다.
+      const a = JSON.parse(JSON.stringify(shop));
+      dropRow(a, row.id);
+      assert.deepEqual(closeOut(a, EVENING).lines, []);
+      // 갈래 2: 그대로 보낼 주문이다. 표시를 눌러 확인하면 나간다.
+      assert.equal(dismissMark(shop, row.id, 'new_unread'), true);
+      assert.deepEqual(closeOut(shop, EVENING).lines.map((l) => l[0]), ['갈치 2']);
+    }
+  }
+});
+
+test('넘길 때 사람이 손댄 줄, 맡아 둔 줄, 손으로 넣은 줄에는 AI가 읽었을 때처럼 노란 "새 문자 있음"이 붙는다', async () => {
+  // 맡아 둔 주문: 14일에 읽혀 16일에 나갈 줄. 15일에 온 새 문자를 넘긴다.
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 16일에 보내주세요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ ship_date: '2026-12-16' })] }).ai);
+  closeOut(shop, EVENING);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-15T10:00:00', '죄송한데 주문 취소할게요'));
+  skipThread(shop, KEY, NOON + DAY, shownTag(shop, threadOf(shop)));
+  assert.deepEqual(shop.rows[0].marks.filter((m) => m === 'new_msg' || m === 'new_unread'), ['new_msg']);
+  // 사람이 고친 줄: 같은 날 새 문자를 넘긴다
+  const shop2 = newShop();
+  receive(shop2, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  await readAll(shop2, NOON, fakeAI({ [KEY]: [order()] }).ai);
+  editRow(shop2, shop2.rows[0].id, { name: '김영자' }, NOON);
+  receive(shop2, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '감사합니다'));
+  skipThread(shop2, KEY, EVENING, shownTag(shop2, threadOf(shop2)));
+  assert.deepEqual(shop2.rows[0].marks, ['new_msg']);
+  assert.equal(closeOut(shop2, EVENING).ok, true, '노란 표시는 마감을 막지 않는다');
+  // 지금 문자를 다 보고 손으로 넣은 줄에는 붙지 않는다 ('다 넣었어요'를 누른 평소의 길)
+  const shop3 = newShop();
+  receive(shop3, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  addRow(shop3, { threadKey: KEY, items: '갈치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, NOON);
+  skipThread(shop3, KEY, NOON, shownTag(shop3, threadOf(shop3)));
+  assert.deepEqual(shop3.rows[0].marks, []);
+  // 넘긴 뒤에 같은 것을 또 넘겨도(이미 읽힌 손님) 아무 일도 없다
+  assert.equal(skipThread(shop3, KEY, NOON), false);
+});
+
+test('뺀 줄이 보관 기간이 지나 지워져도 "뺀 주문과 비슷함"은 사람이 누를 때까지 남는다', async () => {
+  const shop = newShop({ strictMarks: false, keepDays: 7 });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 28일에 보내주세요 김영희 서울시 가나구 다라로 12 301호'));
+  receive(shop, sms('B1', '010-0000-0002', '2026-12-14T10:00:00', '전복 1'));
+  const other = order({ recipient_name: '박철수', recipient_phone: '010-0000-0002', address: '부산시 마바구 사아로 7', items: '전복 1' });
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ ship_date: '2026-12-28' })], '01000000002': [other] }).ai);
+  dropRow(shop, shop.rows.find((r) => r.custKey === KEY).id); // 전화로 취소를 받았다
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '입금했어요'));
+  await readAll(shop, EVENING, fakeAI({ [KEY]: [order({ ship_date: '2026-12-28', items: '갈치 2마리' })] }).ai);
+  const again = shop.rows.find((r) => r.items === '갈치 2마리');
+  assert.ok(again.marks.includes('maybe_dropped'));
+  assert.equal(closeOut(shop, EVENING).ok, true); // 14일 마감: 28일 줄은 맡아 둔 주문으로 남는다
+  purge(shop, NOON + 8 * DAY); // 뺀 줄이 지워진다
+  assert.equal(shop.rows.some((r) => r.status === 'drop'), false);
+  const d28 = at('2026-12-28T12:00:00');
+  assert.equal(closeOut(shop, d28).reason, 'raised');
+  assert.ok(again.marks.includes('maybe_dropped'), '표시가 사람 손 없이 사라지면 안 된다');
+  assert.equal(closeOut(shop, d28).reason, 'maybe');
+  dismissMark(shop, again.id, 'maybe_dropped');
+  assert.deepEqual(closeOut(shop, d28).lines.map((l) => l[0]), ['갈치 2마리']);
+});
+
+test('뺀 주문이 출고일만 다르게 다시 읽혀도 "뺀 주문과 비슷함"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }).ai);
+  dropRow(shop, shop.rows[0].id);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '입금했어요 내일 보내주세요'));
+  await readAll(shop, EVENING, fakeAI({ [KEY]: [order({ ship_date: '2026-12-15' })] }).ai);
+  const again = shop.rows.find((r) => r.status !== 'drop');
+  assert.ok(again.marks.includes('maybe_dropped'));
+  closeOut(shop, EVENING);
+  assert.equal(closeOut(shop, NOON + DAY).reason, 'raised');
+  assert.equal(closeOut(shop, NOON + DAY).reason, 'maybe', '다음 날에도 사람이 고르기 전에는 나가지 않는다');
+});
+
+test('손으로 넣어 둔 손님의 새 문자를 AI가 통째로 다시 읽으면, 품목 글자가 달라도 "이미 받아 둔 주문일 수 있음"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '칼치 2 김영희 서울시 가나구 다라로 12 301호'));
+  const hand = addRow(shop, { threadKey: KEY, items: '칼치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, NOON);
+  skipThread(shop, KEY, NOON, shownTag(shop, threadOf(shop)));
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '입금했어요. 전복도 1키로 같이요'));
+  // AI는 품목을 다르게 적는다 (칼치와 대하처럼, 글자로 견줘서는 같은 주문인지 알 수 없다)
+  await readAll(shop, EVENING, fakeAI({ [KEY]: [order({ items: '은갈치(대) 2' }), order({ items: '전복 1' })] }).ai);
+  const fresh = shop.rows.filter((r) => r.source === 'ai');
+  assert.deepEqual(fresh.map((r) => [r.marks.includes('maybe_same'), r.maybeOf]), [[true, hand.id], [true, hand.id]], '새로 읽힌 줄은 모두 사람이 고른다');
+  assert.ok(hand.marks.includes('new_msg'), '손으로 넣은 줄에는 새 문자가 왔다고 알린다');
+  assert.equal(closeOut(shop, EVENING).reason, 'maybe');
+  // 사장이 고른다: 같은 주문은 빼고, 새 주문은 '다른 주문이에요'
+  dropRow(shop, fresh[0].id);
+  dismissMark(shop, fresh[1].id, 'maybe_same');
+  assert.deepEqual(closeOut(shop, EVENING).lines.map((l) => l[0]).sort(), ['전복 1', '칼치 2']);
+});
+
+test('손으로 넣은 줄이 지난 문자(이미 정리된 문자)를 보고 넣은 것이면, 새 문자에서 읽힌 줄을 겹친다고 보지 않는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '칼치 2 20일에 보내주세요'));
+  addRow(shop, { threadKey: KEY, items: '칼치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호', shipDate: '2026-12-20' }, NOON);
+  skipThread(shop, KEY, NOON, shownTag(shop, threadOf(shop)));
+  closeOut(shop, EVENING); // 문자가 정리 끝이 된다. 손으로 넣은 줄은 맡아 둔 주문으로 남는다.
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-15T10:00:00', '전복 1키로 오늘 보내주세요'));
+  await readAll(shop, NOON + DAY, fakeAI({ [KEY]: [order({ items: '전복 1' })] }).ai);
+  const fresh = shop.rows.find((r) => r.source === 'ai');
+  assert.equal(fresh.marks.includes('maybe_same'), false);
+  assert.ok(shop.rows.find((r) => r.source === 'manual').marks.includes('new_msg'));
+});
+
+test('넣는 화면을 연 뒤에 온 문자는 "보고 넣은 문자"로 적지 않는다. 그 손님은 AI가 다시 읽는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  const shownSig = 'A1'; // 넣는 화면이 보여 준 문자
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T10:05:00', '아 죄송해요 취소할게요'));
+  const r = addRow(shop, { threadKey: KEY, seen: shownSig, items: '갈치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, NOON);
+  assert.equal(r.seenSig, 'A1');
+  assert.equal(enteredKeys(shop).has(KEY), false, '넣어 둔 손님으로 치지 않는다. 여러 손님을 읽을 때 건너뛰지 않는다');
+  // AI가 읽는다 (취소라 주문이 없다고 읽었다). 손으로 넣은 줄에 새 문자가 왔다고 알린다.
+  await readAll(shop, EVENING, fakeAI({ [KEY]: { orders: [], attention: '취소 요청' } }).ai);
+  assert.ok(r.marks.includes('new_msg'));
+  // 화면이 보여 준 문자가 지금 문자 그대로면 전처럼 다 본 것으로 적는다. 화면에 없던 이름표는 받지 않는다.
+  const shop2 = newShop();
+  receive(shop2, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  assert.equal(addRow(shop2, { threadKey: KEY, seen: 'A1', items: '갈치 2' }, NOON).seenSig, 'A1');
+  assert.ok(enteredKeys(shop2).has(KEY));
+  assert.equal(addRow(shop2, { threadKey: KEY, seen: 'A1,Z9,A1', items: '대하 1' }, NOON).seenSig, 'A1');
+  assert.equal(addRow(shop2, { threadKey: KEY, seen: 'Z9', items: '전복 1' }, NOON).seenSig, '');
+});
+
+test('읽지 못하던 문자를 보면서 적는 사이에 AI가 읽어 냈으면, 손으로 넣는 줄에 "이미 받아 둔 주문일 수 있음"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '칼치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: new Error('잠깐 멈춤') }).ai);
+  // 사장이 넣는 화면을 열었다(읽지 못한 문자로 보인다). 그사이 예약 실행이 다시 읽어 냈다. 품목은 다르게 적혔다.
+  await readAll(shop, NOON + 60000, fakeAI({ [KEY]: [order({ items: '은갈치(대) 2' })] }).ai);
+  const hand = addRow(shop, { threadKey: KEY, seen: 'A1', wasOpen: true, items: '칼치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, NOON + 120000);
+  assert.deepEqual([hand.marks.includes('maybe_same'), hand.maybeOf], [true, shop.rows[0].id]);
+  assert.equal(closeOut(shop, EVENING).reason, 'maybe');
+  // 넣는 화면이 '이미 읽힌 문자'로 보여 준 것이면(사장이 줄을 보고 일부러 하나 더 넣는 것이면) 붙이지 않는다
+  const again = addRow(shop, { threadKey: KEY, seen: 'A1', items: '전복 1', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, NOON + 180000);
+  assert.deepEqual(again.marks, []);
+});
+
+test('손으로 넣은 줄도 어제나 오늘 내보낸 주문과 겹치면 "이미 내보낸 주문일 수 있음"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }).ai);
+  assert.equal(closeOut(shop, NOON).ok, true);
+  // 같은 날 오후에 같은 주문을 전화로 또 받아 손으로 넣는다
+  const again = addRow(shop, { items: '갈치 2', name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호' }, EVENING);
+  assert.deepEqual(again.marks, ['maybe_sent']);
+  assert.equal(closeOut(shop, EVENING).reason, 'maybe');
+});
+
+test('"봤어요"를 누르지 않은 알림은 파일을 만들고 그 손님의 새 문자가 와서 읽힌 뒤에도 남는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '지난번 갈치가 상했어요. 환불해 주세요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: { orders: [], attention: '환불 요청' } }).ai);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '환불 요청', past: '' });
+  assert.equal(closeOut(shop, EVENING).ok, true);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '환불 요청' }, '파일을 만든 뒤에는 지난 문자의 알림으로 남는다');
+  // 다음 날 그 손님의 새 문자가 왔다. 아직 읽지 않았을 때도 알림이 보인다.
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-15T10:00:00', '전복 1키로 주문할게요'));
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '환불 요청' });
+  const before = shownTag(shop, threadOf(shop));
+  // 읽다가 실패해도, 읽혀도 남는다
+  await readAll(shop, NOON + DAY, fakeAI({ [KEY]: new Error('잠깐 멈춤') }).ai);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '환불 요청' });
+  await readAll(shop, NOON + DAY + 60000, fakeAI({ [KEY]: { orders: [order({ items: '전복 1' })], attention: '입금 계좌를 물어봄' } }).ai);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '입금 계좌를 물어봄', past: '환불 요청' });
+  assert.equal(shop.reads[KEY].carry, '환불 요청');
+  // 이름표에도 들어간다: 알림이 바뀌기 전의 화면에서 누른 '봤어요'는 받지 않는다
+  assert.equal(seenThread(shop, KEY, before), 'changed');
+  // 같은 문자를 다시 읽으면 새 알림이 옛 알림을 대신하고(같은 문자에 대한 것이다), 이어 온 알림은 그대로다
+  rereadThread(shop, KEY, NOON + DAY + 120000);
+  await readAll(shop, NOON + DAY + 180000, fakeAI({ [KEY]: { orders: [order({ items: '전복 1' })], attention: '' } }).ai);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '환불 요청' });
+  // '봤어요'를 누르면 둘 다 거둔다
+  assert.equal(seenThread(shop, KEY, shownTag(shop, threadOf(shop))), true);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '' });
+  assert.equal('carry' in shop.reads[KEY], false);
+  assert.equal(seenThread(shop, KEY), false, '거둘 알림이 없으면 아무 일도 없다');
+});
+
+test('새 문자를 넘겨도 지난 문자의 알림은 남는다. 읽지 못하고 있을 때도 "봤어요"로 거둘 수 있다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '환불해 주세요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: { orders: [], attention: '환불 요청' } }).ai);
+  closeOut(shop, EVENING);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-15T10:00:00', '네 알겠습니다'));
+  await readAll(shop, NOON + DAY, fakeAI({ [KEY]: new Error('거절') }).ai);
+  skipThread(shop, KEY, NOON + DAY, shownTag(shop, threadOf(shop)));
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '환불 요청' });
+  receive(shop, sms('A3', '010-0000-0001', '2026-12-15T11:00:00', '계좌 보내요'));
+  await readAll(shop, NOON + DAY + 60000, fakeAI({ [KEY]: new Error('거절') }).ai);
+  assert.equal(seenThread(shop, KEY, shownTag(shop, threadOf(shop))), true);
+  assert.deepEqual(noticeOf(shop, threadOf(shop)), { now: '', past: '' });
+  assert.ok(shop.reads[KEY].failed, '읽지 못했다는 기록은 그대로다');
+});
+
+test('AI가 적은 출고일이 두 달도 넘게 먼 날이면 "출고일 확인 필요"가 붙는다', () => {
+  const thread = { key: KEY, phone: '010-0000-0001', msgs: [] };
+  const far = rowFromAI(thread, order({ ship_date: '2027-12-16' }), '2026-12-14');
+  assert.ok(far.marks.includes('check_date'));
+  assert.equal(far.status, 'hold');
+  // 두 달 안의 평일은 그대로 둔다 (2027-02-12는 금요일)
+  assert.equal(FAR_SHIP_DAYS, 60);
+  assert.equal(rowFromAI(thread, order({ ship_date: '2027-02-12' }), '2026-12-14').marks.includes('check_date'), false);
+  assert.equal(rowFromAI(thread, order({ ship_date: '2027-02-15' }), '2026-12-14').marks.includes('check_date'), true);
+});
+
+test('AI의 답이 길이 한도에서 잘렸으면 받은 데까지만 쓰지 않고 읽지 못한 것으로 친다', async () => {
+  const cut = { stop_reason: 'max_tokens', content: [{ type: 'tool_use', name: 'record_orders', input: { orders: [order()], summary: '', attention: '' } }] };
+  assert.throws(() => extractResult(cut), (e) => e.code === 'long');
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  const res = await readAll(shop, NOON, async () => cut);
+  assert.deepEqual([res.read, res.failed, shop.rows.length], [0, 1, 0]);
+  assert.equal(closeOut(shop, EVENING).reason, 'failed');
+});
+
+test('출고일을 지워 오늘 보내면 "출고일 지정" 표시도 거둔다. 날짜를 다른 날로 바꾸면 남는다', async () => {
+  const shop = newShop({ strictMarks: false });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 16일에 보내주세요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ ship_date: '2026-12-16' })] }).ai);
+  const row = shop.rows[0];
+  assert.ok(row.marks.includes('ship_date'));
+  editRow(shop, row.id, { shipDate: '2026-12-17' }, NOON);
+  assert.ok(row.marks.includes('ship_date'));
+  editRow(shop, row.id, { shipDate: '' }, NOON);
+  assert.deepEqual([row.marks.includes('ship_date'), row.status], [false, 'today']);
 });

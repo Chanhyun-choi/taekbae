@@ -24,20 +24,39 @@ if (document.querySelector('[data-live]')) {
 
 // 캡처 사진 올리기: 올리기 전에 사진을 줄인다 (긴 쪽 1568점, JPEG). 글자는 읽히고 올리는 양은 크게 준다.
 // 줄이지 못하는 브라우저나 사진이면 고른 그대로 올린다 (크기와 종류는 서버가 다시 본다).
+// 길게 이어 찍은 캡처(스크롤 캡처)는 통째로 줄이면 글자가 뭉개져서 AI도 사람도 읽을 수 없다 (12-14 검증에서 찾음).
+// 세로가 가로의 2.7배를 넘으면 위에서부터 가로의 2배 높이로 잘라 여러 장으로 만든다.
+// 잘린 자리에 걸친 글이 한쪽에서는 온전히 보이게, 이웃한 장을 조금씩 겹쳐 자른다.
 const SHOT_MAX_SIDE = 1568;
+const SHOT_TALL = 2.7;      // 세로가 가로의 이 배수를 넘으면 나눈다 (서버는 3.2배를 넘는 사진을 받지 않는다)
+const SHOT_PIECE = 2;       // 나눈 한 장의 높이 (가로의 몇 배)
+const SHOT_OVERLAP = 0.15;  // 이웃한 장이 겹치는 높이 (가로의 몇 배)
+// 사진 하나를 줄인다. 길게 이어 찍은 캡처면 여러 장으로 나눈다. 돌려주는 값은 파일들의 배열이다.
 async function shrinkShot(file) {
   const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(bmp.width, bmp.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(bmp.width * scale));
-  canvas.height = Math.max(1, Math.round(bmp.height * scale));
-  const pen = canvas.getContext('2d');
-  pen.fillStyle = '#fff'; // 비치는 바탕은 흰색으로 채운다
-  pen.fillRect(0, 0, canvas.width, canvas.height);
-  pen.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
-  if (!blob) throw new Error('줄이지 못함');
-  return new File([blob], 'capture.jpg', { type: 'image/jpeg' });
+  const w = bmp.width, h = bmp.height;
+  // 자를 자리들: [위에서 몇 점, 높이]
+  const cuts = [];
+  if (h > w * SHOT_TALL) {
+    const piece = Math.round(w * SHOT_PIECE), over = Math.round(w * SHOT_OVERLAP);
+    const n = Math.ceil((h - over) / (piece - over));
+    for (let i = 0; i < n; i++) cuts.push([Math.round((i * (h - piece)) / (n - 1)), piece]);
+  } else cuts.push([0, h]);
+  const out = [];
+  for (const [top, high] of cuts) {
+    const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(w, high));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(high * scale));
+    const pen = canvas.getContext('2d');
+    pen.fillStyle = '#fff'; // 비치는 바탕은 흰색으로 채운다
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(bmp, 0, top, w, high, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('줄이지 못함');
+    out.push(new File([blob], `capture${out.length + 1}.jpg`, { type: 'image/jpeg' }));
+  }
+  return out;
 }
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('form[data-shrink]');
@@ -47,12 +66,26 @@ document.addEventListener('submit', (e) => {
   // 줄인 사진으로 바꿔 끼운 다음에 폼을 보낸다
   e.preventDefault();
   form.dataset.shrunk = '1';
+  // 단추의 글은 바로 아래의 '시간이 걸리는 단추' 코드가 곧 바꾼다. 올리지 않고 멈출 때 되돌리려고 적어 둔다.
+  const button = form.querySelector('button[type=submit]');
+  const label = button ? button.textContent : '';
   (async () => {
+    let bag = null;
     try {
-      const bag = new DataTransfer();
-      for (const f of input.files) bag.items.add(await shrinkShot(f));
-      input.files = bag.files;
-    } catch (err) { /* 고른 그대로 올린다 */ }
+      bag = new DataTransfer();
+      for (const f of input.files) for (const piece of await shrinkShot(f)) bag.items.add(piece);
+    } catch (err) { bag = null; /* 고른 그대로 올린다 */ }
+    // 긴 캡처를 나눴더니 한 번에 올릴 수 있는 장수를 넘으면, 올리지 않고 까닭을 알린다
+    const max = Number(form.dataset.max) || 10;
+    if (bag && bag.files.length > max && bag.files.length > input.files.length) {
+      const picked = form.querySelector('[data-picked]');
+      if (picked) picked.textContent = `길게 이어 찍은 캡처는 여러 장으로 나눠서 올라가요. 나누면 ${bag.files.length}장이라 한 번에 올릴 수 있는 ${max}장을 넘어요. 사진을 몇 장씩 나눠서 올리거나, 더 짧게 캡처해 주세요.`;
+      delete form.dataset.shrunk;
+      delete form.dataset.sent;
+      if (button) button.textContent = label;
+      return;
+    }
+    if (bag) input.files = bag.files;
     form.submit();
   })();
 });
@@ -84,7 +117,12 @@ if (shotForm && window.DataTransfer) {
   };
   input.addEventListener('change', () => tell(count('골랐어요')));
   document.addEventListener('paste', (e) => {
-    if (e.clipboardData && addShots(e.clipboardData.files)) e.preventDefault();
+    const clip = e.clipboardData;
+    if (!clip) return;
+    // 글이 같이 실려 있으면 글 붙여 넣기로 보고 건드리지 않는다.
+    // (엑셀 칸처럼 글과 그림이 같이 실리는 복사가 있다. 그림만 담고 글을 버리면 글 칸에 아무것도 안 들어간다. 12-14 검증에서 찾음)
+    if ((clip.getData('text/plain') || '').trim()) return;
+    if (addShots(clip.files)) e.preventDefault();
   });
   // 끌어다 놓은 파일을 브라우저가 새 화면으로 열어 버리지 않게 막고 사진만 담는다
   const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');

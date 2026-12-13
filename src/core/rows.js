@@ -1,7 +1,7 @@
 // AI가 읽은 주문을 표의 한 줄로 바꾸고, 줄마다 붙일 확인 표시를 계산한다.
 // 규칙은 지금 판(rowFromAI, flagsOf)에서 가져왔다.
 
-import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress, weekdayOf, isRealDay } from './util.js';
+import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress, weekdayOf, isRealDay, addDays } from './util.js';
 import { seamKeys } from './stitch.js';
 
 // 확인 표시의 이름과 색, 그리고 어느 칸의 표시인지.
@@ -29,19 +29,25 @@ export const FLAG = {
   maybe_dropped: ['뺀 주문과 비슷함', 'red', '*'],
   stitch_unsure: ['문자 조각 순서 확인 필요', 'red', '*'],
   new_msg: ['이 손님의 새 문자 있음', 'yellow', '*'],
+  // AI가 읽어 둔 주문인데, 그 뒤에 온 손님의 새 문자를 AI가 읽지 않고 사장이 직접 보고 넘겼다.
+  // AI가 읽었다면 새로 읽혀 바뀌었을 줄이다. 취소나 변경일 수 있어서 사람이 확인하기 전에는 내보내지 않는다.
+  new_unread: ['새 문자 확인 필요', 'red', '*'],
   ship_date: ['출고일 지정', 'blue', 'ship'],
   merged: ['추가 주문 합침', 'blue', 'items'],
   held_due: ['미리 받아 둔 주문', 'blue', '*'],
 };
 
 // 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
-export const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure', 'new_msg'];
+export const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure', 'new_msg', 'new_unread'];
 // 프로그램만 붙일 수 있는 표시. AI 답에 들어 있어도 받지 않는다.
-const PROGRAM_ONLY = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'held_due', 'stitch_unsure', 'new_msg', 'phone_from_sender', 'addr_from_memory', 'ship_date'];
+const PROGRAM_ONLY = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'held_due', 'stitch_unsure', 'new_msg', 'new_unread', 'phone_from_sender', 'addr_from_memory', 'ship_date'];
 // 칸의 모양을 보고 프로그램이 붙이지만, 사람이 '이대로 맞다'고 확인하면 거둘 수 있는 표시
 export const CONFIRMABLE = ['addr_short', 'phone_invalid'];
-// 남아 있으면 내보내기를 막는 표시 (같은 주문이 두 번 나가거나 뒤섞인 글로 나가는 것을 막는다)
-export const BLOCKING = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure'];
+// 남아 있으면 내보내기를 막는 표시 (같은 주문이 두 번 나가거나, 뒤섞인 글로 나가거나, 취소했을 수 있는 주문이 나가는 것을 막는다)
+export const BLOCKING = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure', 'new_unread'];
+
+// AI가 적은 출고일이 오늘부터 이만큼보다 멀면 '출고일 확인 필요'를 붙인다 (어림. "12월 16일"을 내년으로 읽으면 표시 없이 1년을 맡아 두게 된다)
+export const FAR_SHIP_DAYS = 60;
 
 // 처음 읽힌 그대로의 값을 한 줄 글자로 만든다.
 // 사람이 칸을 고친 뒤에 같은 문자를 다시 읽어도, 이 값이 같으면 같은 주문으로 알아본다.
@@ -96,7 +102,8 @@ export function rowFromAI(thread, o, today) {
     // 날짜 계산은 AI에게만 맡기지 않고 프로그램이 한 번 더 본다.
     // 출고일이 이미 지났으면 손님이 바란 날을 맞출 수 없고, 일요일이면 택배가 쉬는 날일 수 있다. 둘 다 사람이 보게 표시한다.
     // (일요일에도 택배를 보내는 가게라면 이 규칙을 끈다. 첫 사용자에게 듣고 정한다)
-    if ((sd < today || weekdayOf(sd) === '일') && !row.marks.includes('check_date')) row.marks.push('check_date');
+    // 이미 지난 날, 일요일, 그리고 두 달 넘게 먼 날(해를 잘못 읽었을 수 있다)은 사람이 한 번 본다
+    if ((sd < today || weekdayOf(sd) === '일' || sd > addDays(today, FAR_SHIP_DAYS)) && !row.marks.includes('check_date')) row.marks.push('check_date');
   } else if ((sd || row.shipNote) && !row.marks.includes('check_date')) {
     row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다 (AI가 적은 날짜가 달력에 없는 날인 것도 같다)
   }

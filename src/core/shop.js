@@ -106,7 +106,40 @@ export const sigOf = (thread) => thread.msgs.filter((m) => m.isNew).flatMap((m) 
 
 // 화면이 손님 문자 묶음에 대해 보여 준 것의 이름표: 마감 전 문자들과, 읽은 기록에 적힌 '꼭 봐야 할 내용'.
 // 넘기기와 봤어요 단추에 실어 보냈다가, 누른 순간의 것과 다르면(그사이 새 문자가 왔거나 다시 읽혔으면) 하지 않는다.
-export const shownTag = (state, thread) => tagOf(`${sigOf(thread)}|${(state.reads[thread.key] || {}).attention || ''}`);
+export const shownTag = (state, thread) => {
+  const rd = state.reads[thread.key] || {};
+  return tagOf(`${sigOf(thread)}|${rd.attention || ''}|${rd.carry || ''}`);
+};
+
+// 문자 이름표 둘에 같은 문자가 하나라도 들어 있는지 ('A1,A2'와 'A2,A3'은 A2가 같다)
+const sharesMsg = (a, b) => {
+  const ids = new Set(String(b || '').split(','));
+  return String(a || '').split(',').some((id) => id && ids.has(id));
+};
+
+// 아직 '봤어요'를 누르지 않은 알림을 이어 간다 (12-14 검증에서 찾음).
+// 읽은 기록은 손님마다 하나라서, 새로 적으면 옛 알림이 지워진다. 옛 알림이 이미 정리된 지난 문자에 대한 것이면
+// 새 문자를 읽어도 그 내용은 다시 나오지 않는다. 그래서 carry 칸에 옮겨 두고 사람이 '봤어요'를 누를 때까지 보여 준다.
+// 옛 알림이 지금 문자에 대한 것이면(같은 문자를 다시 읽는 것이면) 새로 읽은 알림이 대신하므로 옮기지 않는다.
+function carryOf(last, sig) {
+  if (!last) return '';
+  const old = !last.failed && last.attention && !sharesMsg(last.sig, sig) ? last.attention : '';
+  return [last.carry, old].filter(Boolean).join(' / ').slice(0, 600);
+}
+// 읽은 기록을 새로 적을 때 쓴다. 이어 갈 알림이 있을 때만 carry 칸을 단다.
+const withCarry = (rec, last) => { const c = carryOf(last, rec.sig); return c ? { ...rec, carry: c } : rec; };
+
+// 손님 묶음에 대해 사장이 아직 '봤어요'를 누르지 않은 알림.
+//   now   지금 마감 전 문자를 읽고 적힌 알림 (읽은 결과가 지금 문자와 맞을 때만. 새 문자가 와서 아직 안 읽었으면 비어 있다)
+//   past  이미 정리된 지난 문자에 대한 알림 (파일을 만들어도, 그 손님의 새 문자가 와도 남는다)
+export function noticeOf(state, thread) {
+  const rd = state.reads[thread.key];
+  if (!rd) return { now: '', past: '' };
+  const sig = sigOf(thread);
+  const mine = rd.failed ? '' : rd.attention || '';
+  const settled = !sig || !sharesMsg(rd.sig, sig); // 읽은 기록이 지난 문자에 대한 것인지
+  return { now: sig && rd.sig === sig ? mine : '', past: [rd.carry, settled ? mine : ''].filter(Boolean).join(' / ') };
+}
 
 // 읽어야 할 손님들: 새 문자가 있는데 아직 안 읽었거나, 읽은 뒤에 새 문자가 더 왔거나, 지난번 읽기가 실패한 경우
 export function pendingThreads(state) {
@@ -190,14 +223,14 @@ export function applyAnswers(state, results, now) {
     if (last && last.sig === res.sig && !last.failed) { out.stale += 1; continue; }
     if (res.answer) {
       out.added.push(...applyRead(state, thread, res.answer, now, res.sig));
-      state.reads[res.key] = { sig: res.sig, failed: '', summary: res.answer.summary, attention: res.answer.attention, at: now };
+      state.reads[res.key] = withCarry({ sig: res.sig, failed: '', summary: res.answer.summary, attention: res.answer.attention, at: now }, last);
       out.read += 1;
     } else {
       // 같은 문자를 읽다 실패한 횟수를 센다 (예약 실행은 몇 번 실패하면 그만 묻고 사람에게 맡긴다).
       // 문자의 잘못이 아닌 실패(연결이 끊김, 요청이 밀림, AI 쪽 고장)는 세지 않는다. AI가 돌아오면 예약 실행이 알아서 다시 읽게.
       const transient = res.code === 'network' || res.code === 'retry';
       const tries = (last && last.sig === res.sig ? last.tries || 0 : 0) + (transient ? 0 : 1);
-      state.reads[res.key] = { sig: res.sig, failed: res.error || '알 수 없는 오류', summary: '', attention: '', at: now, ...(tries ? { tries } : {}) };
+      state.reads[res.key] = withCarry({ sig: res.sig, failed: res.error || '알 수 없는 오류', summary: '', attention: '', at: now, ...(tries ? { tries } : {}) }, last);
       out.failed += 1;
     }
   }
@@ -225,10 +258,13 @@ export function applyRead(state, thread, answer, now, sig) {
 
   // 2. 새로 읽은 줄 가운데, 사람이 손댄 줄과 '처음 읽힌 값'이 같은 것은 같은 주문을 다시 읽은 것이라 넣지 않는다.
   //    손댄 줄 하나는 새 줄 하나만 가져간다. 손님이 똑같은 주문을 하나 더 넣은 경우까지 지우지 않으려는 것이다.
+  //    뺀 줄은 그 줄을 뺄 때 본 문자 그대로를 다시 읽었을 때만 같은 주문으로 친다. 뺀 뒤에 손님의 새 문자가 왔으면
+  //    ("그냥 보내주세요"일 수 있다) 새 줄을 넣는다. 그 줄에는 아래 3번이 '뺀 주문과 비슷함'을 붙여 사람이 고르게 한다.
+  //    (넣지 않으면 새 줄도 표시도 없이 새 문자가 정리 끝이 되어 주문이 빠진다. 12-14 검증에서 찾음)
   const used = new Set();
   const added = [];
   for (const r of fresh) {
-    const twin = keepers.find((k) => !used.has(k) && k.orig === r.orig);
+    const twin = keepers.find((k) => !used.has(k) && k.orig === r.orig && (k.status !== 'drop' || k.seenSig === sig));
     if (twin) { used.add(twin); continue; }
     r.id = state.nextRowId++;
     r.readNo = readNo;
@@ -243,6 +279,23 @@ export function applyRead(state, thread, answer, now, sig) {
   // 3. 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다. 말없이 지우지 않는다.
   //    붙여 넣은 글과 캡처에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉬워서, 내보낸 줄을 넓게 견준다.
   markOverlaps(state, added, today, [], { wide: thread.pasted });
+
+  //    사장이 이 손님의 지금 문자를 보면서 손으로 넣어 둔 줄이 있으면, 새로 읽힌 줄은 그 줄과 같은 주문일 수 있다.
+  //    AI는 그 문자를 통째로 다시 읽기 때문이다. 품목을 다르게 적었으면(대하와 새우) 위의 견주기로는 걸리지 않아서,
+  //    글자가 달라도 '이미 받아 둔 주문일 수 있음'을 붙여 사람이 고르게 한다 (12-14 검증에서 찾음).
+  const hand = state.rows.filter((x) => x.source === 'manual' && !x.exported && x.status !== 'drop'
+    && x.threadKey === thread.key && sharesMsg(x.seenSig, sig));
+  if (hand.length) {
+    const taken = new Set(added.map((r) => r.maybeOf).filter(Boolean));
+    for (const r of added) {
+      if (r.marks.some((m) => m === 'maybe_same' || m === 'maybe_sent' || m === 'maybe_dropped')) continue;
+      // 손으로 넣은 줄이 여럿이면 아직 짝이 없는 줄부터 짝짓는다 (짝이 된 줄을 빼면 이 줄의 표시가 거둬진다)
+      const twin = hand.find((x) => !taken.has(x.id)) || hand[0];
+      taken.add(twin.id);
+      r.marks.push('maybe_same');
+      r.maybeOf = twin.id;
+    }
+  }
 
   // 4. 이 손님의 줄 가운데 이번 읽기에서 새로 나온 것이 아닌 줄에는, 그 줄이 본 문자보다 새 문자가 왔으면 '새 문자 있음'을 붙인다.
   //    예전 마감에서 넘어온 줄(맡아 둔 주문), 사람이 손대서 그대로 둔 줄, 문자를 보고 손으로 넣은 줄이 여기에 든다.
@@ -362,7 +415,9 @@ export function crossMarks(state) {
   for (const r of state.rows) {
     if (!r.droppedOf || !r.marks.includes('maybe_dropped')) continue;
     const twin = state.rows.find((x) => x.id === r.droppedOf);
-    if (twin && twin.status === 'drop' && !twin.exported) continue;
+    // 뺀 줄이 보관 기간이 지나 지워졌어도 표시는 남긴다. 사람이 확인한 적이 없는 줄이다
+    // (맡아 둔 주문이면 뺀 줄이 지워진 뒤 출고일에 표시 없이 나간다. 12-14 검증에서 찾음).
+    if (!twin || (twin.status === 'drop' && !twin.exported)) continue;
     r.marks = r.marks.filter((m) => m !== 'maybe_dropped');
     r.droppedOf = 0;
     if (twin && twin.exported) { if (!r.marks.includes('maybe_sent')) r.marks.push('maybe_sent'); }
@@ -410,6 +465,8 @@ export function editRow(state, id, patch, now) {
     r.ok = (r.ok || []).filter((m) => !(FIELD_OKS[k] || []).includes(m));
   }
   if ('boxes' in patch) r.boxes = Math.min(99, Math.max(1, parseInt(patch.boxes, 10) || 1));
+  // 출고일을 지웠으면 '출고일 지정' 표시도 거둔다 (날짜가 없는데 표시만 남으면 헷갈린다)
+  if ('shipDate' in patch && !r.shipDate) r.marks = r.marks.filter((m) => m !== 'ship_date');
   // 출고일을 바꾸면 그날까지 맡아 두거나, 오늘 것으로 되돌린다
   if ('shipDate' in patch && r.status !== 'drop') r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
   r.touched = true;
@@ -489,9 +546,22 @@ export function skipThread(state, key, now, shown) {
   const last = state.reads[key];
   if (!sig || (last && last.sig === sig && !last.failed)) return false;
   if (shown !== undefined && shown !== shownTag(state, thread)) return 'changed';
-  state.reads[key] = { sig, failed: '', summary: '사람이 직접 확인함', attention: '', at: now };
+  state.reads[key] = withCarry({ sig, failed: '', summary: '사람이 직접 확인함', attention: '', at: now }, last);
+  // 이 손님의 줄 가운데 지금 문자를 다 보지 않고 만들어진 줄에 표시를 붙인다 (12-14 검증에서 찾음).
+  // AI가 읽었다면 그 줄은 새로 읽혀 바뀌거나 '새 문자 있음'이 붙었을 것이다. 넘기면 AI가 읽지 않으므로 여기서 붙인다.
+  //   AI가 읽어 둔 채 사람이 손대지 않은 줄: 새 문자가 취소나 변경이면 틀린 줄이다. 빨간 '새 문자 확인 필요'로 마감을 막는다.
+  //   사람이 손댄 줄, 맡아 둔 줄, 손으로 넣은 줄: AI가 읽었을 때와 똑같이 노란 '새 문자 있음'을 붙인다.
+  for (const x of state.rows) {
+    if (x.exported || x.status === 'drop' || x.threadKey !== key || x.seenSig === sig) continue;
+    x.seenSig = sig;
+    const mark = x.source === 'ai' && x.open && !x.touched ? 'new_unread' : 'new_msg';
+    if (!x.marks.includes(mark)) x.marks.push(mark);
+  }
   return true;
 }
+
+// 넘긴 뒤에 사람이 확인해야 하는 줄들: 그 손님의 줄 가운데 '새 문자 확인 필요'가 붙은 것
+export const unreadRowsOf = (state, key) => state.rows.filter((r) => !r.exported && r.status !== 'drop' && r.threadKey === key && r.marks.includes('new_unread'));
 
 // 봤어요: AI가 '사장이 꼭 봐야 한다'고 적어 둔 내용을 사람이 봤다고 누르면 그 알림만 거둔다.
 // 읽은 기록은 그대로라 다시 읽을 손님이 되지 않는다. 그 손님의 새 문자가 오면 새로 읽으면서 알림도 새로 정해진다.
@@ -500,12 +570,14 @@ export function skipThread(state, key, now, shown) {
 //          거두지 않고 'changed'를 돌려준다.
 export function seenThread(state, key, shown) {
   const last = state.reads[key];
-  if (!last || last.failed || !last.attention) return false;
+  // 거둘 알림: 읽은 결과에 적힌 것과, 지난 문자에서 이어 온 것(carry). 읽기가 실패 중이어도 이어 온 알림은 거둘 수 있다.
+  if (!last || !((!last.failed && last.attention) || last.carry)) return false;
   if (shown !== undefined) {
     const thread = threadsOf(state).find((t) => t.key === key);
     if (!thread || shown !== shownTag(state, thread)) return 'changed';
   }
-  last.attention = '';
+  if (!last.failed) last.attention = '';
+  delete last.carry;
   return true;
 }
 
@@ -514,12 +586,16 @@ export function rereadThread(state, key, now) {
   const thread = threadsOf(state).find((t) => t.key === key);
   const sig = thread ? sigOf(thread) : '';
   if (!sig) return false;
-  state.reads[key] = { sig, failed: '다시 읽을 차례예요.', summary: '', attention: '', at: now };
+  state.reads[key] = withCarry({ sig, failed: '다시 읽을 차례예요.', summary: '', attention: '', at: now }, state.reads[key]);
   return true;
 }
 
 // 손으로 주문을 넣는다 (카카오톡 주문을 붙여 넣거나 직접 적는 경우. 캡처 읽기는 4단계에서 붙인다)
 //   fields.threadKey  어느 손님의 문자를 보고 넣는 주문인지 (주면 그 손님의 문자와 이어 둔다)
+//   fields.seen       넣는 화면이 보여 준 문자의 이름표(sigOf). 주면 그 문자까지만 보고 넣은 줄로 적는다.
+//                     화면을 연 뒤에 온 문자는 사람이 보지 않은 문자다. 그것까지 본 것으로 적으면 그 손님을 AI에게 묻지 않고,
+//                     줄에 '새 문자 있음'도 붙지 않는다 (12-14 검증에서 찾음). 안 주면 지금 와 있는 문자를 다 본 것으로 친다.
+//   fields.wasOpen    넣는 화면이 그 문자를 '아직 읽지 않았거나 읽지 못한 문자'로 보여 줬는지
 export function addRow(state, fields, now) {
   const today = dayOf(now);
   const r = newRow({ id: state.nextRowId++, source: 'manual', touched: true });
@@ -529,15 +605,33 @@ export function addRow(state, fields, now) {
     r.custKey = isValidPhone(thread.phone) ? digitsOf(thread.phone) : '';
     // 지금 와 있는 문자까지는 사람이 보고 넣은 것이다. 그 뒤에 새 문자가 오면 '이 손님의 새 문자 있음'이 붙는다.
     r.seenSig = sigOf(thread);
+    if (fields.seen !== undefined && fields.seen !== r.seenSig) {
+      // 화면이 보여 준 문자 가운데 아직 마감 전인 것만 남긴다 (지금 문자의 순서대로)
+      const shown = new Set(String(fields.seen).split(','));
+      r.seenSig = r.seenSig.split(',').filter((id) => id && shown.has(id)).join(',');
+    }
   }
   for (const k of ['items', 'name', 'address', 'shipDate']) r[k] = clean(fields[k]);
   r.phone = formatPhone(fields.phone);
   r.boxes = Math.min(99, Math.max(1, parseInt(fields.boxes, 10) || 1));
   if (r.shipDate && r.shipDate > today) r.status = 'hold';
   // 손으로 넣은 줄도 받아 둔 주문이나 내보낸 주문과 겹치는지 본다
+  // 붙여 넣은 글이나 캡처를 보면서 넣은 줄은, AI가 읽은 줄과 똑같이 보관 중인 내보낸 줄 전부와 견준다
+  // (그런 글에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉽다. 12-14 검증에서 찾음). 그 밖에는 어제와 오늘 내보낸 것만 본다.
+  const wide = !!(thread && thread.pasted);
+  const sent = state.rows.filter((x) => x.exported && (wide || x.exportedOn >= addDays(today, -1)));
+  if (wide) sent.push(...(state.sentOld || []));
   const like = state.rows.find((x) => !x.exported && x.status !== 'drop' && maybeSame(x, r, today));
   if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
-  else if (state.rows.some((x) => x.exported && x.exportedOn >= addDays(today, -1) && maybeSent(x, r))) r.marks.push('maybe_sent');
+  else if (sent.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
+  // 넣는 화면은 이 문자를 '아직 읽지 않은 문자'로 보여 줬는데(wasOpen), 그사이 AI가 읽어 줄을 만들어 둔 경우.
+  // (읽지 못하던 문자를 사장이 보면서 적는 동안 예약 실행이 다시 읽어 낸 경우다)
+  // 손으로 넣는 줄이 그 줄과 같은 주문일 수 있다. 품목을 다르게 적어 위에서 걸리지 않았어도 표시를 붙여 사람이 고르게 한다.
+  if (thread && fields.wasOpen && !r.marks.length && !pendingThreads(state).some((t) => t.key === thread.key)) {
+    const read = state.rows.find((x) => x.source === 'ai' && x.open && !x.exported && x.status !== 'drop'
+      && x.threadKey === thread.key && sharesMsg(x.seenSig, sigOf(thread)));
+    if (read) { r.marks.push('maybe_same'); r.maybeOf = read.id; }
+  }
   state.rows.push(r);
   crossMarks(state);
   return r;

@@ -54,8 +54,9 @@ export function maybeSent(x, r) {
     && ((pd.length >= 9 && digitsOf(x.phone) === pd) || (ad.length >= 8 && addrKey(x.address) === ad));
 }
 
-// 새로 읽힌 줄 r이 사장이 뺀 줄 x를 다시 읽은 것일 수 있는지: 같은 주문 판정에 더해 주소도 비슷해야 한다.
+// 새로 읽힌 줄 r이 사장이 뺀 줄 x를 다시 읽은 것일 수 있는지: 손님이 같고 품목과 주소가 비슷하다.
 // (한 손님이 두 곳으로 보낸 주문 가운데 한 곳을 뺐을 때, 남은 곳의 줄까지 걸리지 않게 주소를 같이 본다)
 // 뺀 줄은 지금 주소와 처음 읽힌 주소 둘 다와 견준다.
-export const maybeDropped = (x, r, today) => maybeSame(x, r, today)
+// 출고일은 보지 않는다. 뺀 주문이 날짜만 달리 다시 읽혀("내일 보내주세요") 표시 없이 되살아나면 안 된다 (12-14 검증에서 찾음).
+export const maybeDropped = (x, r) => sameCustomer(x, r) && likeItems(x.items, r.items)
   && (likeText(addrKey(x.address), addrKey(r.address)) || likeText(addrKey(String(x.orig || '').split('|')[1] || ''), addrKey(r.address)));

@@ -29,7 +29,7 @@ export async function loadShop(env, shopId, now) {
       WHERE md.shop_id = ? AND m.settled = 0 ORDER BY md.message_id, md.idx`).bind(shopId),
     // 주문 줄: 아직 내보내지 않은 것 전부와, 어제와 오늘 내보낸 것 (다시 온 주문을 알아보는 데 쓴다)
     env.DB.prepare('SELECT data FROM orders WHERE shop_id = ? AND (exported = 0 OR exported_on >= ?) ORDER BY id').bind(shopId, addDays(today, -1)),
-    env.DB.prepare('SELECT thread_key, sig, failed, tries, summary, attention, at FROM reads WHERE shop_id = ?').bind(shopId),
+    env.DB.prepare('SELECT thread_key, sig, failed, tries, summary, attention, carry, at FROM reads WHERE shop_id = ?').bind(shopId),
     // 주소록은 지금 필요한 손님 것만: 마감 전 문자를 보낸 손님과, 아직 내보내지 않은 줄의 손님
     env.DB.prepare(`SELECT cust_key, entries FROM book WHERE shop_id = ? AND (
       cust_key IN (SELECT from_no FROM messages WHERE shop_id = ? AND settled = 0)
@@ -59,6 +59,7 @@ export async function loadShop(env, shopId, now) {
   for (const r of res[4].results) {
     state.reads[r.thread_key] = { sig: r.sig, failed: r.failed, summary: r.summary, attention: r.attention, at: r.at };
     if (r.tries) state.reads[r.thread_key].tries = r.tries;
+    if (r.carry) state.reads[r.thread_key].carry = r.carry; // 지난 문자에서 이어 온, 아직 안 본 알림 (있을 때만)
   }
   for (const b of res[5].results) state.book[b.cust_key] = JSON.parse(b.entries);
   state.sentOld = res[6].results.map((r) => ({ items: r.items || '', phone: r.phone || '', address: r.address || '' }));
@@ -119,13 +120,13 @@ export async function saveShop(env, shopId, state, snap, also = []) {
   if (gone.length) stmts.push(db.prepare('DELETE FROM orders WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))').bind(shopId, JSON.stringify(gone)));
   // 4. 손님별 읽기 기록
   if (reads.length) {
-    stmts.push(db.prepare(`INSERT INTO reads (shop_id, thread_key, sig, failed, tries, summary, attention, at)
+    stmts.push(db.prepare(`INSERT INTO reads (shop_id, thread_key, sig, failed, tries, summary, attention, carry, at)
       SELECT ?, json_extract(j.value, '$.k'), json_extract(j.value, '$.sig'), json_extract(j.value, '$.failed'), json_extract(j.value, '$.tries'),
-        json_extract(j.value, '$.summary'), json_extract(j.value, '$.attention'), json_extract(j.value, '$.at')
+        json_extract(j.value, '$.summary'), json_extract(j.value, '$.attention'), json_extract(j.value, '$.carry'), json_extract(j.value, '$.at')
       FROM json_each(?) AS j WHERE true
       ON CONFLICT (shop_id, thread_key) DO UPDATE SET sig = excluded.sig, failed = excluded.failed, tries = excluded.tries,
-        summary = excluded.summary, attention = excluded.attention, at = excluded.at`)
-      .bind(shopId, JSON.stringify(reads.map(([k, v]) => ({ k, sig: v.sig, failed: v.failed || '', tries: v.tries || 0, summary: v.summary || '', attention: v.attention || '', at: v.at || 0 })))));
+        summary = excluded.summary, attention = excluded.attention, carry = excluded.carry, at = excluded.at`)
+      .bind(shopId, JSON.stringify(reads.map(([k, v]) => ({ k, sig: v.sig, failed: v.failed || '', tries: v.tries || 0, summary: v.summary || '', attention: v.attention || '', carry: v.carry || '', at: v.at || 0 })))));
   }
   // 5. 단골 주소록
   if (book.length) {

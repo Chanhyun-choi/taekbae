@@ -77,7 +77,7 @@ test('이미 기억한 주소는 지우지 않고 없는 주소만 더한다. �
   const first = await book(shop);
   // 같은 파일을 또 올린다
   const again = await upload(shop, [file(`대한통운_${compact(recent)}.xlsx`, xlsx([YOUNG]))]);
-  assert.ok(again.includes('새로 기억한 손님은 0명') && again.includes('모두 이미 기억하고 있는 주소였어요'), again);
+  assert.ok(again.includes('새로 기억한 손님은 0명') && again.includes('더할 주소가 없었어요'), again);
   assert.deepEqual(await book(shop), first);
   // 더 옛 파일에 같은 손님의 다른 주소와 새 손님이 있다. 파일 두 개를 한 번에 올린다(하나는 날짜 없는 이름).
   const moved = ['갈치 1', '김영희', '010-0000-0201', '부산시 마바구 사아로 7', 1];
@@ -95,6 +95,41 @@ test('이미 기억한 주소는 지우지 않고 없는 주소만 더한다. �
   await shop.browser.post('/orders/read');
   const [row] = await orderRows(shop);
   assert.deepEqual([row.name, row.address], ['김영희', '']);
+});
+
+test('이름에 날짜가 없는 옛 파일을 올려도 기억하던 주소가 지워지지 않는다 (12-14 검증)', opts, async () => {
+  const shop = await server.makeShop();
+  const days = [1, 2, 3].map((n) => addDays(TODAY, -n));
+  const mine = days.map((d, i) => ['갈치 1', '김영희', '010-0000-0201', `서울시 가나구 다라로 ${i + 1}번지`, 1]);
+  await upload(shop, mine.map((line, i) => file(`대한통운_${compact(days[i])}.xlsx`, xlsx([line]))));
+  const before = await book(shop);
+  assert.deepEqual(before['01000000201'].entries.map((e) => e.date), days);
+  // 같은 번호의 다른 주소 3개가 든, 이름에 날짜가 없는 파일
+  const olds = [7, 8, 9].map((n) => ['갈치 1', '김영희', '010-0000-0201', `부산시 마바구 사아로 ${n}번지`, 1]);
+  const notice = await upload(shop, [file('택배접수_옛날.xlsx', xlsx(olds))]);
+  assert.deepEqual(await book(shop), before, '기억하던 주소 3개가 그대로 남고, 마지막 주문 날짜도 오늘로 바뀌지 않는다');
+  assert.ok(notice.includes('새로 기억한 손님은 0명, 주소를 더한 손님은 0명') && notice.includes('더할 주소가 없었어요'), notice);
+  // 자리가 남은 손님에게는 뒤에 더한다. 지난번 주소의 맨 앞은 실제로 보낸 주소 그대로다.
+  const other = await server.makeShop();
+  await upload(other, [file(`대한통운_${compact(days[1])}.xlsx`, xlsx([mine[1]]))]);
+  await upload(other, [file('택배접수_옛날.xlsx', xlsx(olds))]);
+  const now = (await book(other))['01000000201'];
+  assert.deepEqual(now.entries.map((e) => e.address), [mine[1][3], olds[0][3], olds[1][3]]);
+  assert.equal(now.last, days[1], '날짜를 모르는 주소가 손님의 마지막 주문 날짜를 오늘로 당기지 않는다');
+  assert.equal(now.entries.some((e) => 'undated' in e), false);
+});
+
+test('쇼핑몰 주문서 모양의 엑셀: 받는 분 번호에 구매자 주소를 짝짓지 않는다 (12-14 검증)', opts, async () => {
+  const shop = await server.makeShop();
+  const head = ['구매자명', '구매자 연락처', '구매자 주소', '수취인명', '수취인 휴대폰', '배송지', '상품명'];
+  const line = ['박민수', '010-0000-0306', '부산시 마바구 사아로 7', '김영희', '010-0000-0201', '서울시 가나구 다라로 12 301호', '갈치'];
+  await upload(shop, [file('주문서.xlsx', exportXlsx(head, [line], 0))]);
+  assert.deepEqual((await book(shop))['01000000201'].entries.map((e) => [e.name, e.address]), [['김영희', '서울시 가나구 다라로 12 301호']]);
+  // 받는 분 주소 칸이 없는 표는 읽지 못한 파일로 알리고 주소록을 건드리지 않는다
+  const bad = await server.makeShop();
+  const notice = await upload(bad, [file('주문서.xlsx', exportXlsx(head.filter((h) => h !== '배송지'), [line.filter((v, i) => i !== 5)], 0))]);
+  assert.ok(notice.includes('읽지 못한 파일 1개') && notice.includes('받는 분의 전화번호와 주소 칸을 찾지 못했어요'), notice);
+  assert.deepEqual(await book(bad), {});
 });
 
 test('이미 읽어 둔 주문 줄은 주소록을 채워도 바뀌지 않는다', opts, async () => {

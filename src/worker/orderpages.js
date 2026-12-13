@@ -2,8 +2,8 @@
 // 화면에 넣는 모든 글은 esc()를 거친다. 손님 문자는 원문 그대로 보여 준다.
 
 import { layout, esc, clock, dayLabel, dayOfMs, topBar, messageBody, contactButtons, threadLabel } from './pages.js';
-import { FLAG, flagsOf, hasRed, CONFIRMABLE } from '../core/rows.js';
-import { clean, formatPhone, weekdayOf } from '../core/util.js';
+import { FLAG, flagsOf, hasRed, CONFIRMABLE, FAR_SHIP_DAYS } from '../core/rows.js';
+import { clean, formatPhone, weekdayOf, tagOf, addDays } from '../core/util.js';
 import { seamsOf } from '../core/stitch.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
@@ -21,7 +21,9 @@ function noticeOf(q) {
   if (n === 'added') return '주문을 넣었어요.';
   if (n === 'addedopen') return "주문을 넣었어요. 이 문자에 주문이 더 있으면 더 넣고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
   if (n === 'addeddone') return '주문을 넣었고, 그 문자는 정리했어요.';
-  if (n === 'addednew') return "주문은 넣었어요. 그사이 이 손님의 새 문자가 와서 문자는 끝내지 않았어요. 새 문자를 보고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
+  if (n === 'addeddonerow') return "주문을 넣었고, 그 문자는 정리했어요. 그런데 이 손님에게는 먼저 읽어 둔 주문이 있어요. 방금 넣은 주문과 겹치지 않는지, 새 문자가 그 주문을 취소하거나 바꾸는 내용이 아닌지 보고, 그대로 보낼 주문이면 '이대로 보내요'를 눌러 주세요.";
+  if (n === 'addednew') return '주문은 넣었어요. 그사이 이 손님의 새 문자가 와서 문자는 끝내지 않았어요. 새 문자를 보고, 주문이 더 있거나 바뀐 내용이 있으면 넣어 주세요.';
+  if (n === 'nofill') return '빈칸에 적은 내용이 없거나, 그 칸이 이미 채워져 있어요. 아무것도 바꾸지 않았어요.';
   if (n === 'pasted') return '붙여 넣은 글을 읽었어요. 아래에서 주문을 확인해 주세요.';
   if (n === 'pastefail') return '붙여 넣은 글을 읽지 못했어요. 글은 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 글을 보면서 주문을 직접 넣어 주세요.';
   if (n === 'pastedup') return '같은 글이 오늘 이미 들어와 있어요. 다시 넣지 않았어요.';
@@ -33,6 +35,7 @@ function noticeOf(q) {
   if (n === 'shots') return '올린 캡처를 읽었어요. 아래에서 주문을 확인해 주세요.';
   if (n === 'shotfail') return '올린 캡처를 읽지 못했어요. 캡처는 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 캡처를 보면서 주문을 직접 넣어 주세요.';
   if (n === 'shotdup') return '같은 캡처가 오늘 이미 올라와 있어요. 다시 넣지 않았어요.';
+  if (n === 'shottall') return '길게 이어 찍은 캡처는 글자가 작아져서 읽을 수 없어요. 화면 한 장씩 캡처해서 올려 주세요. 아무것도 넣지 않았어요.';
   if (n === 'shotempty') return '올린 사진이 없어요. 캡처 사진을 고른 뒤 눌러 주세요.';
   if (n === 'shotkind') return '읽을 수 없는 파일이 섞여 있어요. 화면을 캡처한 사진(PNG, JPG)만 올려 주세요. 아무것도 넣지 않았어요.';
   if (n === 'shotbig') return '사진이 너무 커요. 몇 장씩 나눠서 올려 주세요. 아무것도 넣지 않았어요.';
@@ -40,6 +43,8 @@ function noticeOf(q) {
   if (n === 'empty') return '품목, 이름, 주소 가운데 하나는 적어 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return "이 문자는 정리했어요. 주문 없이 넘긴 문자는 아래 '주문이 없다고 읽은 문자'에서 다시 볼 수 있어요.";
+  if (n === 'skippedhas') return "이 문자는 정리했어요. 문자는 이 손님의 주문에 있는 '손님 문자 보기'와 문자함에서 다시 볼 수 있어요.";
+  if (n === 'skippedrow') return "이 문자는 정리했어요. 그런데 이 손님에게는 먼저 읽어 둔 주문이 있어요. 새 문자가 그 주문을 취소하거나 바꾸는 내용이 아닌지 보고, 그대로 보낼 주문이면 '이대로 보내요'를 눌러 주세요.";
   if (n === 'seen') return "봤다고 적어 두었어요. 문자는 지워지지 않고 문자함에 그대로 있어요. 주문이 없는 문자는 아래 '주문이 없다고 읽은 문자'에도 보여요.";
   if (n === 'nokey') return '서버에 AI 키가 없어 문자를 읽을 수 없어요. 관리자에게 알려 주세요.';
   if (n === 'badkey') return 'AI 키가 맞지 않아 문자를 읽지 못했어요. 관리자에게 알려 주세요.';
@@ -56,7 +61,7 @@ const BLOCKED = {
   failed: '읽지 못한 문자가 있어요. 먼저 정리해 주세요.',
   unread: '아직 안 읽은 새 문자가 있어요. 먼저 읽어 주세요.',
   blank: '빈칸이 있는 주문이 있어요. 채우거나 보류해 주세요.',
-  maybe: '같은 주문일 수 있다는 표시가 남아 있어요. 확인해 주세요.',
+  maybe: '같은 주문일 수 있다는 표시나, 꼭 확인해야 하는 표시가 남아 있어요. 확인해 주세요.',
   red: '확인할 표시가 남은 주문이 있어요. 고치거나 눌러서 확인해 주세요.',
   nothing: '보낼 주문이 없어요.',
   changed: '그사이 새 문자가 왔거나 주문 목록이 바뀌었어요. 다시 훑어보고 눌러 주세요.',
@@ -69,6 +74,7 @@ const OK_TEXT = {
   addr_unclear: '주소가 맞아요', addr_short: '주소가 맞아요', check_items: '품목이 맞아요', check_name: '이름이 맞아요',
   check_phone: '번호가 맞아요', phone_invalid: '번호가 맞아요', check_date: '출고일이 맞아요', check: '확인했어요',
   maybe_same: '다른 주문이에요', maybe_sent: '새 주문이에요', maybe_dropped: '새 주문이에요', stitch_unsure: '순서가 맞아요', new_msg: '봤어요',
+  new_unread: '이대로 보내요',
 };
 // 칸이 비어서 붙은 표시. 눌러서 넘어갈 수 없고 칸을 채워야 한다.
 const isBlankFlag = (row, k) => ['name_missing', 'addr_missing', 'items_missing'].includes(k) || (k === 'phone_invalid' && !clean(row.phone));
@@ -82,7 +88,9 @@ function markChips(row, acts) {
     if (isBlankFlag(row, k)) return `<span class="mark ${color}">${esc(label)}</span>`;
     const canOk = OK_TEXT[k] && (row.marks.includes(k) || CONFIRMABLE.includes(k)) && (color === 'red' || k === 'new_msg');
     if (!canOk) return `<span class="mark ${color}">${esc(label)}</span>`;
-    return `<form method="post" action="/orders/${row.id}/ok" class="mark ${color} act"><input type="hidden" name="mark" value="${esc(k)}"><span>${esc(label)}</span><button type="submit">${esc(OK_TEXT[k])}</button></form>`;
+    // '새 문자' 표시에는 이 줄이 어느 문자까지 본 것인지의 이름표를 싣는다. 화면을 연 뒤에 새 문자가 더 왔으면 서버가 지우지 않는다.
+    const seen = k === 'new_msg' || k === 'new_unread' ? `<input type="hidden" name="sig" value="${esc(tagOf(row.seenSig || ''))}">` : '';
+    return `<form method="post" action="/orders/${row.id}/ok" class="mark ${color} act"><input type="hidden" name="mark" value="${esc(k)}">${seen}<span>${esc(label)}</span><button type="submit">${esc(OK_TEXT[k])}</button></form>`;
   });
   return chips.length ? `<div class="marks">${chips.join('')}</div>` : '';
 }
@@ -90,10 +98,11 @@ function markChips(row, acts) {
 /* ---------- 손님 문자 ---------- */
 
 // 손님 한 명의 문자들. 이번에 새로 온 문자를 보여 주고, 없으면 마지막 몇 통을 보여 준다.
-function threadMessages(thread) {
+//   withOld  새로 온 문자가 있어도 지난 문자 몇 통을 같이 보여 줄지 (지난 문자에 대한 알림이 남아 있을 때)
+function threadMessages(thread, withOld = false) {
   if (!thread) return '';
   const fresh = thread.msgs.filter((m) => m.isNew);
-  const shown = fresh.length ? fresh : thread.msgs.slice(-3);
+  const shown = fresh.length ? [...(withOld ? thread.msgs.filter((m) => !m.isNew).slice(-3) : []), ...fresh] : thread.msgs.slice(-3);
   return shown.map((m) => `<div class="tmsg"><time>${esc(dayLabel(dayOfMs(m.at)))} ${esc(clock(m.at))}${m.isNew ? '' : ' · 지난 문자'}</time>${messageBody(m)}</div>`).join('');
 }
 
@@ -108,11 +117,13 @@ ${contactButtons(thread.phone)}
 }
 
 // 손님 문자 묶음 하나 (읽지 못한 문자, 꼭 봐야 할 문자, 주문이 없다고 읽은 문자에 쓴다)
-function threadBox(thread, head, buttons) {
+//   past  지난(이미 정리된) 문자에 대한 알림 가운데 사장이 아직 '봤어요'를 누르지 않은 것. 있으면 맨 위에 알리고 지난 문자도 같이 보여 준다.
+function threadBox(thread, head, buttons, past = '') {
   return `<article class="order" id="t${esc(thread.key)}">
 <p class="who"><b>${esc(threadLabel(thread))}</b></p>
+${past ? `<p class="notice">지난 문자에서 꼭 봐 주세요: ${esc(past)}</p>` : ''}
 ${head}
-${threadMessages(thread)}
+${threadMessages(thread, !!past)}
 ${contactButtons(thread.phone)}
 ${buttons ? `<div class="row">${buttons}</div>` : ''}
 </article>`;
@@ -146,6 +157,7 @@ function hintsOf(row, view) {
   if (flags.includes('check_date')) {
     if (row.shipDate && row.shipDate < view.today) out.push('출고일이 이미 지난 날이에요. 언제 보낼지 정해 주세요.');
     else if (row.shipDate && weekdayOf(row.shipDate) === '일') out.push('출고일이 일요일이에요. 택배가 쉬는 날일 수 있어요.');
+    else if (row.shipDate && row.shipDate > addDays(view.today, FAR_SHIP_DAYS)) out.push('출고일이 두 달도 넘게 남은 날이에요. 날짜가 맞는지 봐 주세요.');
     else if (!row.shipDate && row.shipNote) out.push('손님이 날짜 얘기를 했는데 출고일을 정하지 못했어요.');
     else if (!row.shipDate && !row.reason) out.push('출고일을 정하지 못했어요. 손님 문자를 보고 정해 주세요.');
   }
@@ -157,8 +169,15 @@ function hintsOf(row, view) {
       ? `지난 며칠 사이에 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요. ${thread.shots ? '캡처' : '붙여 넣은 글'}에 이미 보낸 주문이 같이 들어 있는 것은 아닌지 봐 주세요.`
       : '어제나 오늘 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요.');
   }
-  if (flags.includes('maybe_dropped')) out.push('빼 둔 주문과 손님, 품목, 주소가 비슷해요. 뺀 주문이 다시 읽혀서 나온 것일 수 있어요. 보낼 주문이 맞으면 표시를 눌러 주세요.');
+  if (flags.includes('maybe_dropped')) out.push("빼 둔 주문과 손님, 품목, 주소가 비슷해요. 문자를 다시 읽으면서 또 나온 것일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요.");
+  if (flags.includes('maybe_same') && view.rowById.get(row.maybeOf) && view.rowById.get(row.maybeOf).source === 'manual' && row.source === 'ai') {
+    out.push('이 손님의 문자를 보고 손으로 넣어 둔 주문이 있어요. 같은 문자를 AI가 다시 읽어서 나온 줄이라 같은 주문일 수 있어요. 같은 주문이면 한쪽을 빼 주세요.');
+  }
+  if (flags.includes('maybe_same') && view.rowById.get(row.maybeOf) && view.rowById.get(row.maybeOf).source === 'ai' && row.source === 'manual') {
+    out.push('이 주문을 적는 사이에 AI가 같은 문자를 읽어 주문을 만들어 두었어요. 같은 주문이면 한쪽을 빼 주세요.');
+  }
   if (flags.includes('new_msg')) out.push('이 주문을 받아 둔 뒤에 손님이 새 문자를 보냈어요. 취소나 변경이 아닌지 봐 주세요.');
+  if (flags.includes('new_unread')) out.push("이 주문을 읽어 둔 뒤에 손님의 새 문자가 왔는데, 그 문자는 AI가 읽지 않고 넘긴 문자예요. 새 문자가 이 주문을 취소하거나 바꾸는 내용이 아닌지 손님 문자를 보고, 그대로 보낼 주문이면 '이대로 보내요'를 눌러 주세요. 바뀌었으면 고치거나 빼 주세요.");
   return out;
 }
 
@@ -217,6 +236,7 @@ function fillBox(row) {
   const blanks = FILL_FIELDS.filter(([k]) => !clean(row[k]));
   if (!blanks.length) return '';
   return `<form method="post" action="/orders/${row.id}/edit" class="form fillin">
+<input type="hidden" name="only" value="blank">
 ${blanks.map(([, label, input]) => `<label>${label}${input('')}</label>`).join('\n')}
 <div class="row"><button class="btn small" type="submit">빈칸 저장</button></div>
 </form>`;
@@ -243,11 +263,13 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   // 넘기기와 봤어요 단추에는 화면이 보여 준 문자의 이름표를 싣는다
   const tForm = (act, thread, label, cls) => threadForm(act, thread.key, label, cls, view.tagOf(thread));
   const enteredButtons = (thread) => `${tForm('skip', thread, '다 넣었어요', '')}${newLink(thread.key, '주문 하나 더 넣기')}`;
-  const failed = view.failed.map(({ thread, why, manual }) => (manual ? threadBox(thread, entered(thread, manual), enteredButtons(thread)) : threadBox(thread,
+  // 아직 읽지 않은 손님에게 지난 문자의 알림이 남아 있으면 그 카드에 같이 보여 준다 (새 문자가 읽힌 뒤에는 '꼭 봐야 할 문자'로 나온다)
+  const pastOf = (thread) => (view.pastOf ? view.pastOf(thread.key) : '');
+  const failed = view.failed.map(({ thread, why, manual }) => (manual ? threadBox(thread, entered(thread, manual), enteredButtons(thread), pastOf(thread)) : threadBox(thread,
     `<p class="notice">${thread.shots ? '올린 캡처를' : thread.pasted ? '붙여 넣은 글을' : '이 손님의 문자를'} 읽지 못했어요. ${thing(thread)}${thread.pasted && !thread.shots ? '을' : '를'} 보고, 주문이 있으면 직접 넣어 주세요.</p>
 <p class="why">읽지 못한 까닭: ${esc(why)}</p>
 <p class="hint">'다시 읽기'를 누르면 AI가 한 번 더 읽어 봐요. 그래도 안 되면 ${thing(thread)}${thread.pasted && !thread.shots ? '을' : '를'} 보면서 주문을 직접 넣어 주세요.</p>`,
-    `${tForm('reread', thread, '다시 읽기', '')}${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`))).join('\n');
+    `${tForm('reread', thread, '다시 읽기', '')}${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`, pastOf(thread)))).join('\n');
   // 읽지 못한 손님이 여럿이면(AI가 한동안 멈췄던 날) 한 번에 다시 읽게 한다. 손으로 넣기 시작한 문자는 다시 읽히지 않게 뺀다.
   const retryable = view.failed.filter((f) => !f.manual).length;
   const retryAll = retryable >= 2 && hasKey ? `<div class="box"><p><b>읽지 못한 문자가 손님 ${retryable}명 있어요.</b> AI가 잠깐 멈췄던 것이면 다시 읽으면 돼요.</p>
@@ -255,20 +277,21 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   // 아직 안 읽은 문자 가운데 사장이 보면서 이미 주문을 넣어 둔 것은 따로 꺼내 보여 준다 ('지금 읽기'는 그런 문자를 건너뛴다)
   const unreadEntered = view.unread.filter((t) => view.manualOf(t.key));
   const unreadPlain = view.unread.filter((t) => !view.manualOf(t.key));
-  const unread = `${unreadEntered.map((thread) => threadBox(thread, entered(thread, view.manualOf(thread.key)), enteredButtons(thread))).join('\n')}
+  const unread = `${unreadEntered.map((thread) => threadBox(thread, entered(thread, view.manualOf(thread.key)), enteredButtons(thread), pastOf(thread))).join('\n')}
 ${unreadPlain.length ? `<div class="box">
 <p><b>아직 안 읽은 새 문자가 손님 ${unreadPlain.length}명에게서 와 있어요.</b></p>
 ${hasKey ? '<form method="post" action="/orders/read" data-wait="읽는 중이에요…"><button class="btn wide" type="submit">지금 읽기</button></form>'
     : '<p class="notice">서버에 AI 키가 없어 문자를 읽을 수 없어요. 관리자에게 알려 주세요. 그동안은 문자를 직접 보고 주문을 넣을 수 있어요.</p>'}
 <details${hasKey ? '' : ' open'}><summary>안 읽은 문자 직접 보기</summary>
-${unreadPlain.map((thread) => threadBox(thread, '', `${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`)).join('\n')}
+${unreadPlain.map((thread) => threadBox(thread, '', `${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`, pastOf(thread))).join('\n')}
 </details>
 </div>` : ''}`;
   // 꼭 봐야 할 문자는 '봤어요'를 누를 때까지 남는다. 파일을 만든 뒤에도 남는다.
-  const attention = view.attention.map(({ thread, text, old }) => threadBox(thread,
-    `<p class="notice">꼭 봐 주세요: ${esc(text)}</p>
+  // past는 그 손님의 새 문자가 온 뒤에도 남아 있는, 지난 문자에 대한 알림이다 (새 문자의 알림 text와 따로 보여 준다)
+  const attention = view.attention.map(({ thread, text, past, old }) => threadBox(thread,
+    `${text ? `<p class="notice">꼭 봐 주세요: ${esc(text)}</p>` : ''}
 <p class="hint">${old ? '파일을 만들기 전에 온 문자예요. ' : ''}답했거나 더 볼 것이 없으면 '봤어요'를 눌러 주세요. 누를 때까지 여기에 남아 있어요.</p>`,
-    `${tForm('seen', thread, '봤어요', '')}${newLink(thread.key)}`)).join('\n');
+    `${tForm('seen', thread, '봤어요', '')}${newLink(thread.key)}`, past || '')).join('\n');
   const first = firstCount ? `<section id="first">
 <h2>먼저 볼 것</h2>
 ${retryAll}
@@ -330,7 +353,7 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
     closeBody = `<p>아래를 먼저 정리하면 파일을 만들 수 있어요.</p><ul class="blockers">${why}</ul>
 <button class="btn wide big" type="button" disabled>대한통운 파일 만들기 (${total}건)</button>`;
   } else if (total) {
-    closeBody = `${cleared ? `<p class="notice good">확인할 것이 모두 끝났어요. 이제 파일을 만들 수 있어요.${clearedRow ? ` <a href="#r${clearedRow}">방금 본 주문 다시 보기</a>` : ''}</p>` : ''}
+    closeBody = `${cleared ? `<p class="notice good">확인할 것이 모두 끝났어요. 위의 주문을 한 번 훑어보고 파일을 만들어 주세요.${clearedRow ? ` <a href="#r${clearedRow}">방금 본 주문 다시 보기</a>` : ''}</p>` : ''}
 <form method="post" action="/orders/close" data-wait="만드는 중이에요…">${hidden}<button class="btn wide big" type="submit">대한통운 파일 만들기 (${total}건)</button></form>
 <p class="hint">누르면 위의 주문 ${total}건이 엑셀 파일로 만들어져 이 기기에 내려받아져요. 대한통운에는 그 파일을 직접 올려 주세요. 지금까지 온 문자는 정리가 끝난 것으로 넘어가요.</p>`;
   } else if (view.unsettled) {
@@ -383,7 +406,8 @@ ${nudges ? `<ul class="nudges">${nudges}</ul>` : ''}
 // finish가 오면(아직 정리하지 않은 문자를 보면서 넣을 때) 저장 단추가 둘이다: 저장하고 끝내기, 저장하고 하나 더 넣기.
 // 이름이나 번호 칸에서 Enter를 치면 브라우저는 폼의 첫 저장 단추를 누른 것으로 친다. 그게 '끝내기'면 누르지도 않았는데 문자가 닫힌다.
 // 그래서 보이지 않는 저장 단추를 맨 앞에 둔다. Enter는 저장만 하고 그 문자의 카드로 돌아간다 (문자를 닫는 것은 사람이 단추를 눌렀을 때만).
-export function orderFormPage({ row, thread, today, finish = null }) {
+// sig는 이 화면이 보여 준 마감 전 문자의 이름표다. 넣는 줄에 '어느 문자까지 보고 넣었는지'를 적는 데 쓴다.
+export function orderFormPage({ row, thread, today, finish = null, sig = '' }) {
   const r = row || { items: '', name: '', phone: thread ? formatPhone(thread.phone) : '', address: '', boxes: 1, shipDate: '' };
   const title = row ? '주문 고치기' : (thread ? '주문 직접 넣기' : '문자가 아닌 주문 넣기');
   const action = row ? `/orders/${row.id}/edit` : '/orders/new';
@@ -408,7 +432,7 @@ ${!row && !thread ? `<section class="box">
 </section>
 <section class="box">
 <h2>캡처 사진 올리기</h2>
-<p class="hint">카카오톡 대화 화면을 캡처한 사진을 올려도 돼요. AI가 사진을 읽어서 주문으로 정리해요. 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요.</p>
+<p class="hint">카카오톡 대화 화면을 캡처한 사진을 올려도 돼요. AI가 사진을 읽어서 주문으로 정리해요. 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요. 길게 이어 찍은 캡처는 글자가 보이게 여러 장으로 나눠서 올라가요.</p>
 <form method="post" action="/orders/shots" enctype="multipart/form-data" class="form" data-wait="올리고 읽는 중이에요…" data-shrink data-max="${SHOTS_MAX}">
 <label>캡처 사진<input type="file" name="shots" accept="image/*" multiple required></label>
 <p class="hint deskhint">캡처를 복사해서 이 화면에 붙여 넣거나(Ctrl+V), 사진 파일을 이 화면으로 끌어다 놓아도 돼요.</p>
@@ -423,7 +447,7 @@ ${whole ? `<div class="marks">${whole}</div>` : ''}
 ${row && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}
 <form method="post" action="${action}" class="form">
 ${finish ? '<button type="submit" hidden tabindex="-1" aria-hidden="true">저장</button>' : ''}
-${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}">` : ''}
+${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}"><input type="hidden" name="sig" value="${esc(sig)}">` : ''}
 <label>품목과 수량 ${note('items')}<textarea name="items" rows="2" maxlength="300" placeholder="예: 갈치 2, 대하 1">${esc(r.items)}</textarea></label>
 <label>박스수량<input name="boxes" type="number" inputmode="numeric" min="1" max="99" value="${esc(r.boxes || 1)}"></label>
 <p class="hint">엑셀의 박스수량 칸에 그대로 들어가요.</p>
@@ -437,6 +461,8 @@ ${finish ? `<input type="hidden" name="tag" value="${esc(finish.tag)}">
 <div class="row"><button class="btn" type="submit" name="finish" value="done">저장하고 끝내기</button><button class="btn plain" type="submit" name="finish" value="more">저장하고 하나 더 넣기</button><a class="btn plain" href="${backTo}">그만두기</a></div>`
     : `<div class="row"><button class="btn" type="submit">저장</button><a class="btn plain" href="${backTo}">그만두기</a></div>`}
 </form>
+${finish && finish.entered.length ? `<p class="hint">더 넣을 주문이 없으면 아래 단추로 이 ${thread.shots ? '캡처를' : thread.pasted ? '글을' : '문자를'} 끝내요. 위에 적던 내용은 저장되지 않아요.</p>
+<div class="row">${threadForm('skip', thread.key, '다 넣었어요', '', finish.tag)}</div>` : ''}
 </section>`);
 }
 

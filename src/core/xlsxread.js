@@ -84,10 +84,37 @@ const attr = (attrs, name) => {
   return m ? m[1] : '';
 };
 
+// 꼬리표 name의 조각들을 앞에서부터 차례로 꺼낸다: [속성 글자, 안쪽 글자, 조각이 시작한 자리, 끝난 자리].
+// 정규식으로 찾지 않고 자리를 찾아 간다. 닫는 꼬리표가 없는 꼬리표가 수만 번 되풀이된 깨진 파일을 정규식으로 읽으면
+// 여는 꼬리표마다 끝까지 훑어서 읽는 시간이 크기의 제곱으로 는다 (12-14 검증에서 찾음). 닫는 꼬리표가 더 없으면 거기서 그만둔다.
+function* tags(xml, name) {
+  const open = `<${name}`, close = `</${name}>`;
+  let at = 0;
+  for (;;) {
+    const s = xml.indexOf(open, at);
+    if (s < 0) return;
+    // 이름 바로 뒤가 빈칸이나 '>'나 '/'여야 그 꼬리표다 (<c 와 <col, <t 와 <tableParts 를 가린다)
+    const next = xml.charCodeAt(s + open.length);
+    if (!(next === 62 || next === 47 || next === 32 || next === 9 || next === 10 || next === 13)) { at = s + open.length; continue; }
+    const gt = xml.indexOf('>', s);
+    if (gt < 0) return;
+    const attrs = xml.slice(s + open.length, gt);
+    if (attrs.endsWith('/')) { yield [attrs.slice(0, -1), '', s, gt + 1]; at = gt + 1; continue; } // 안쪽이 없는 꼬리표
+    const e = xml.indexOf(close, gt + 1);
+    if (e < 0) return;
+    yield [attrs, xml.slice(gt + 1, e), s, e + close.length];
+    at = e + close.length;
+  }
+}
+
 // 글 조각(<t>)들을 이어 붙인다. 한 칸의 글이 꾸밈 때문에 여러 조각으로 나뉘어 있을 수 있다. 읽는 소리 표기(rPh)는 뺀다.
 function textOf(xml) {
+  // 읽는 소리 표기의 조각을 들어낸다
+  let plain = '', from = 0;
+  for (const [, , start, end] of tags(xml, 'rPh')) { plain += xml.slice(from, start); from = end; }
+  plain += xml.slice(from);
   let out = '';
-  for (const m of xml.replace(/<rPh[\s>][\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/t>)/g)) out += unxml(m[1] || '');
+  for (const [, inner] of tags(plain, 't')) out += unxml(inner);
   return out;
 }
 
@@ -105,22 +132,22 @@ function colIndex(ref) {
 // 시트 하나를 줄들의 배열로 바꾼다. 빈칸은 빈 글자로 채운다.
 function rowsOf(xml, strings) {
   const rows = [];
-  for (const rm of xml.matchAll(/<row(?:\s([^>]*?))?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+  for (const [rowAttrs, rowInner] of tags(xml, 'row')) {
     // 줄 번호가 적혀 있으면 그 자리에, 없으면 다음 자리에 둔다
-    const r = parseInt(attr(rm[1], 'r'), 10);
+    const r = parseInt(attr(rowAttrs, 'r'), 10);
     const at = r > 0 ? r - 1 : rows.length;
     if (at >= MAX_ROWS) break;
     while (rows.length < at) rows.push([]);
     const cells = [];
     let next = 0;
-    for (const cm of (rm[2] || '').matchAll(/<c(?:\s([^>]*?))?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const ref = attr(cm[1], 'r');
+    for (const [cellAttrs, inner] of tags(rowInner, 'c')) {
+      const ref = attr(cellAttrs, 'r');
       const col = ref ? colIndex(ref) : next;
       next = col + 1;
       if (col < 0 || col >= MAX_COLS) continue;
-      const kind = attr(cm[1], 't');
-      const inner = cm[2] || '';
-      const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(inner);
+      const kind = attr(cellAttrs, 't');
+      const [first] = tags(inner, 'v'); // 칸의 값
+      const v = first ? [null, first[1]] : null;
       let text = '';
       if (kind === 's') text = strings[parseInt(v ? v[1] : '', 10)] || ''; // 글자 모음의 번호
       else if (kind === 'inlineStr') text = textOf(inner);                // 칸에 바로 적힌 글
@@ -149,7 +176,7 @@ export async function readXlsx(bytes) {
     // 글자 모음: 칸에는 번호만 적혀 있고 글은 여기에 모여 있다
     const strings = [];
     const sst = await partOf(b, entries.get('xl/sharedStrings.xml'));
-    for (const m of sst.matchAll(/<si(?:\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/si>)/g)) strings.push(textOf(m[1] || ''));
+    for (const [, inner] of tags(sst, 'si')) strings.push(textOf(inner));
     const sheets = [];
     for (const n of names) sheets.push(rowsOf(await partOf(b, entries.get(n)), strings));
     return sheets;

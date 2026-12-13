@@ -269,7 +269,8 @@ test('빈칸이 있는 주문은 채우거나 보류해야 나간다', opts, asy
   const id = rows.find((r) => r.data.name === '김영희').id;
   const fill = (card.split(`action="/orders/${id}/edit" class="form fillin">`)[1] || '').split('</form>')[0];
   assert.ok(fill.includes('빈칸 저장'), '빈칸을 채우러 다른 화면으로 가지 않는다');
-  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['address']);
+  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['only', 'address']);
+  assert.ok(fill.includes('name="only" value="blank"'), '빈칸만 채우는 폼이라는 표시가 실린다');
   // 빈칸이 없는 줄에는 그 칸이 없다
   assert.equal(cardOf(page, '박철수').includes('fillin'), false);
   // 주소를 채우면 나간다 (그 칸이 보내는 것과 같은 요청)
@@ -283,8 +284,8 @@ test('카드에서 빈칸만 채우면 다른 칸과 그 칸의 확인 표시는
   const shop = await shopWith([A], { [keyA]: answer([order({ recipient_name: '', address: '', flags: ['check_items'] })]) });
   let card = cardOf(await shop.page(), '갈치 2');
   const fill = (card.split('class="form fillin">')[1] || '').split('</form>')[0];
-  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['name', 'address'], '빈 칸만 차례로 나온다');
-  await shop.browser.post('/orders/1/edit', { name: '김영희', address: '서울시 가나구 다라로 12 301호' });
+  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['only', 'name', 'address'], '빈 칸만 차례로 나온다');
+  await shop.browser.post('/orders/1/edit', { only: 'blank', name: '김영희', address: '서울시 가나구 다라로 12 301호' });
   const row = (await orderRows(shop))[0].data;
   assert.deepEqual([row.name, row.address, row.items], ['김영희', '서울시 가나구 다라로 12 301호', '갈치 2']);
   assert.ok(row.marks.includes('check_items'), '보지 않은 품목의 표시는 남는다');

@@ -188,7 +188,7 @@ test('사장이 뺀 주문이 글자만 조금 달리 다시 읽히면 "뺀 주�
   let page = await shop.page();
   const card = cardOf(section(page, 'fix'), '갈치 2마리');
   assert.ok(card.includes('뺀 주문과 비슷함') && card.includes('새 주문이에요'), '뺀 주문이 표시 없이 되살아나면 안 된다');
-  assert.ok(card.includes('뺀 주문이 다시 읽혀서 나온 것일 수 있어요') && card.includes('뺀 주문 보기: 갈치 2'));
+  assert.ok(card.includes('문자를 다시 읽으면서 또 나온 것일 수 있어요') && card.includes('뺀 주문 보기: 갈치 2'));
   assert.equal(page.includes('name="seen"'), false);
   // 새 주문이 맞다고 누르면 나간다
   const id = Number(card.match(/id="r(\d+)"/)[1]);
@@ -366,7 +366,7 @@ test('문자를 보면서 주문을 넣어 둔 손님은 한꺼번에 읽을 때
   assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
   assert.equal(page.includes('name="seen"'), false, '사람이 다 넣었다고 하기 전에는 파일이 막혀 있다');
   assert.deepEqual((await orderRows(shop)).map((r) => r.data.items), ['전복 1', '갈치 2'], '둘째 손님의 주문이 두 벌이 되지 않는다');
-  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped&c=t');
+  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skippedhas&c=t');
   assert.match(await text(await shop.browser.get('/orders')), /대한통운 파일 만들기 \(2건\)/);
 });
 

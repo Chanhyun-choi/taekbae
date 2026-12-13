@@ -3,6 +3,7 @@
 //
 // 지킬 것
 //   이미 기억한 주소는 지우지 않는다. 없는 주소만 더하고, 손님마다 최근 3개를 남긴다.
+//   이름에 날짜가 없는 파일의 주소는 자리가 남을 때만 뒤에 더한다 (언제 것인지 몰라서, 실제로 보낸 주소를 밀어내지 않는다).
 //   이미 읽어 둔 주문 줄은 건드리지 않는다. 채운 주소록은 다음에 읽는 주문부터 쓰인다.
 //   주소록의 보관 기간(book_days)보다 오래된 파일은 넣지 않는다. 넣어도 곧 지워질 자료다.
 //   주문 자료와 같은 문(mutate)으로 싣는다. 마감이 같은 손님의 주소를 적는 순간과 겹쳐도 한쪽이 지워지지 않는다.
@@ -42,13 +43,15 @@ export async function importBook(env, shop, request, now) {
   let nFiles = 0, nSkipped = 0, nOld = 0;
   for (const file of files) {
     // 파일 이름에 날짜가 있으면 그 날짜로, 없으면 오늘로 친다. 앞날로 적힌 날짜는 오늘로 본다.
-    let date = dateFromName(file.name) || today;
+    // 날짜가 없는 파일의 주소는 언제 것인지 모른다. 기억하던 주소를 밀어내지 않게 표시해 둔다(undated).
+    const named = dateFromName(file.name);
+    let date = named || today;
     if (date > today) date = today;
     if (date < oldest) { nOld += 1; continue; }
     try {
       let used = false;
       for (const rows of await readXlsx(new Uint8Array(await file.arrayBuffer()))) {
-        const got = collectBook(found, rows, date);
+        const got = collectBook(found, rows, date, !named);
         if (!got) continue;
         used = true;
         nSkipped += got.skipped;
@@ -95,7 +98,7 @@ export async function importBook(env, shop, request, now) {
   const parts = [];
   if (keys.length) {
     parts.push(`엑셀 ${nFiles}개에서 손님 ${keys.length}명의 주소를 읽었어요. 새로 기억한 손님은 ${fresh}명, 주소를 더한 손님은 ${more}명이에요.`);
-    if (!fresh && !more) parts.push('모두 이미 기억하고 있는 주소였어요.');
+    if (!fresh && !more) parts.push('더할 주소가 없었어요. 이미 기억하고 있는 주소이거나, 손님마다 3개까지인 자리가 차 있어요.');
   } else {
     parts.push('주소를 하나도 찾지 못했어요. 주소록은 바뀌지 않았어요.');
   }

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { startServer, ORIGIN } from '../lib/server.js';
 import { purge } from '../../src/worker/jobs.js';
 import { mediaKey } from '../../src/worker/db.js';
-import { imageTypeOf, base64Of, MAX_SHOTS, MAX_SHOT_BYTES } from '../../src/worker/shots.js';
+import { imageTypeOf, imageSizeOf, base64Of, MAX_SHOTS, MAX_SHOT_BYTES, MAX_SHOT_TALL } from '../../src/worker/shots.js';
 import { dayOf, addDays } from '../../src/core/util.js';
 
 const server = await startServer();
@@ -53,6 +53,56 @@ test('사진 종류는 파일의 첫머리로 가린다', () => {
   // 글자로 바꾼 것이 Node의 것과 같다 (큰 사진도)
   const big = pic(7, 100000);
   assert.equal(base64Of(big), Buffer.from(big).toString('base64'));
+});
+
+// 크기가 적힌 지어낸 사진 (첫머리만 진짜 모양). 서버는 첫머리에서 가로와 세로를 읽는다.
+const be = (n, bytes) => Array.from({ length: bytes }, (_, i) => (n >>> (8 * (bytes - 1 - i))) & 255);
+const le = (n, bytes) => Array.from({ length: bytes }, (_, i) => (n >>> (8 * i)) & 255);
+const chars = (s) => [...s].map((c) => c.charCodeAt(0));
+const padded = (head, size = 300, seed = 7) => { const b = new Uint8Array(size).fill(seed); b.set(head); return b; };
+const sized = {
+  png: (w, h, seed) => padded([...PNG_HEAD, ...be(13, 4), ...chars('IHDR'), ...be(w, 4), ...be(h, 4)], 300, seed),
+  gif: (w, h) => padded([...chars('GIF89a'), ...le(w, 2), ...le(h, 2)]),
+  // 앞에 다른 조각(APP0, 16바이트)이 하나 있고 그 뒤에 크기가 적힌 조각(SOF0)이 온다
+  jpeg: (w, h, sof = 0xc0) => padded([0xff, 0xd8, 0xff, 0xe0, 0, 16, ...new Array(14).fill(0), 0xff, sof, 0, 17, 8, ...be(h, 2), ...be(w, 2)]),
+  webpX: (w, h) => padded([...chars('RIFF'), 0, 0, 0, 0, ...chars('WEBPVP8X'), 10, 0, 0, 0, 0, 0, 0, 0, ...le(w - 1, 3), ...le(h - 1, 3)]),
+  webpLossy: (w, h) => padded([...chars('RIFF'), 0, 0, 0, 0, ...chars('WEBPVP8 '), 0, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, ...le(w, 2), ...le(h, 2)]),
+  webpLossless: (w, h) => padded([...chars('RIFF'), 0, 0, 0, 0, ...chars('WEBPVP8L'), 0, 0, 0, 0, 0x2f, ...le(((w - 1) | ((h - 1) << 14)) >>> 0, 4)]),
+};
+
+test('사진의 가로와 세로를 파일의 첫머리에서 읽는다. 못 읽으면 모른다고 한다', () => {
+  const size = (b) => imageSizeOf(b, imageTypeOf(b));
+  assert.deepEqual(size(sized.png(1080, 9000)), { w: 1080, h: 9000 });
+  assert.deepEqual(size(sized.gif(640, 480)), { w: 640, h: 480 });
+  assert.deepEqual(size(sized.jpeg(725, 1568)), { w: 725, h: 1568 });
+  assert.deepEqual(size(sized.jpeg(725, 1568, 0xc2)), { w: 725, h: 1568 }); // 차츰 또렷해지는 JPEG
+  assert.deepEqual(size(sized.webpX(1170, 2532)), { w: 1170, h: 2532 });
+  assert.deepEqual(size(sized.webpLossy(360, 780)), { w: 360, h: 780 });
+  assert.deepEqual(size(sized.webpLossless(1080, 2400)), { w: 1080, h: 2400 });
+  // 크기가 적힌 조각이 없는 JPEG, 크기가 0인 사진, 너무 짧은 것, 모르는 종류
+  assert.equal(size(pic(2, 500, JPG_HEAD)), null);
+  assert.equal(size(sized.jpeg(725, 1568, 0xc4)), null); // 크기 조각이 아닌 조각(표)
+  assert.equal(size(sized.png(0, 100)), null);
+  assert.equal(imageSizeOf(new Uint8Array(12), 'image/png'), null);
+  assert.equal(imageSizeOf(sized.png(10, 10), 'text/plain'), null);
+});
+
+test('길게 이어 찍은 캡처는 받지 않고 한 장씩 올리라고 알린다 (줄이면 글자가 뭉개진다)', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  const to = async (files) => (await upload(shop.browser, files)).headers.get('Location');
+  assert.equal(await to([sized.png(1080, 9000)]), '/orders?n=shottall');
+  assert.equal(await to([pic(1), sized.jpeg(1080, 9000)]), '/orders?n=shottall'); // 한 장만 길어도
+  assert.equal(await to([sized.png(1000, 1000 * MAX_SHOT_TALL + 1)]), '/orders?n=shottall');
+  assert.equal((await shop.stored()).length, 0);
+  assert.equal(server.aiCalls.length, 0);
+  assert.equal((await server.env.MEDIA.list({ prefix: `${shop.id}/` })).objects.length, 0);
+  assert.ok((await page(shop, '/orders?n=shottall')).includes('길게 이어 찍은 캡처는 글자가 작아져서 읽을 수 없어요. 화면 한 장씩 캡처해서 올려 주세요. 아무것도 넣지 않았어요.'));
+  // 기준까지는 받는다. 화면 코드가 나눈 조각(가로의 2배)과 가장 긴 폰 화면(2.6배쯤)도, 가로로 넓은 사진도 받는다
+  assert.equal(await to([sized.png(1000, 1000 * MAX_SHOT_TALL, 11)]), '/orders?n=shots');
+  assert.equal(await to([sized.png(784, 1568, 12), sized.png(1080, 2808, 13), sized.png(3000, 500, 14)]), '/orders?n=shots');
+  // 넣는 화면이 길게 찍은 캡처는 나눠서 올라간다고 알린다
+  assert.ok((await page(shop, '/orders/new')).includes('길게 이어 찍은 캡처는 글자가 보이게 여러 장으로 나눠서 올라가요'));
 });
 
 test('올린 캡처가 주문으로 정리되고 사진이 같이 보인다. AI에는 그 캡처만 사진째 간다', opts, async () => {
@@ -213,6 +263,202 @@ test('보관소에서 사진이 사라진 캡처는 주문 없음으로 넘어�
   const html = await page(shop);
   assert.ok(html.includes('올린 캡처를 읽지 못했어요') && html.includes('캡처를 다시 올려 주세요'));
   assert.equal(html.includes('action="/orders/close"'), false);
+});
+
+test('사진이 사라져 읽지 못한 캡처는 같은 캡처를 다시 올리면 되살아나고 바로 다시 읽힌다 (고른 순서가 달라도)', opts, async () => {
+  const shop = await server.makeShop();
+  ai({ shots: new Error('시험용 오류') });
+  const a = pic(71), b = pic(72, 500, JPG_HEAD);
+  await upload(shop.browser, [a, b]);
+  const stored = (await shop.stored())[0];
+  await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 1));
+  ai();
+  await shop.pressThread('reread', stored.from_no);
+  assert.ok((await page(shop)).includes('캡처를 다시 올려 주세요'));
+  assert.equal(server.aiCalls.length, 0);
+  // 안내대로 같은 캡처를 다시 올린다. 이번에는 순서를 바꿔 골랐다.
+  const res = await upload(shop.browser, [b, a]);
+  assert.equal(res.headers.get('Location'), '/orders?n=shots');
+  // 캡처는 여전히 하나이고, 사진 두 장이 다시 있고, 주문은 한 번만 생겼다
+  assert.equal((await shop.stored()).length, 1);
+  assert.equal((await server.env.MEDIA.list({ prefix: `${shop.id}/` })).objects.length, 2);
+  assert.equal((await orderRows(shop)).length, 1);
+  // AI에게는 한 번, 사진 두 장이 다 갔다
+  assert.equal(server.aiCalls.length, 1);
+  const sent = imagesIn(server.aiCalls[0].payload).map((i) => i.source.data).sort();
+  assert.deepEqual(sent, [Buffer.from(a).toString('base64'), Buffer.from(b).toString('base64')].sort());
+  // 보관소의 자리와 사진 줄(종류, 크기)이 새로 올린 순서와 맞는다. 화면에서 열면 그 사진이 그 종류로 나온다
+  assert.deepEqual((await mediaRows(shop)).map((m) => [m.idx, m.status, m.content_type, m.size]), [[0, 'stored', 'image/jpeg', 500], [1, 'stored', 'image/png', 300]]);
+  for (const [i, bytes, type] of [[0, b, 'image/jpeg'], [1, a, 'image/png']]) {
+    const shown = await shop.browser.get(`/m/${stored.id}/${i}`);
+    assert.equal(shown.headers.get('Content-Type'), type);
+    assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), bytes);
+  }
+  const html = await page(shop);
+  assert.equal(html.includes('올린 캡처를 읽지 못했어요'), false);
+  // 또 올리면 이번에는 이미 있는 캡처다
+  assert.equal((await upload(shop.browser, [a, b])).headers.get('Location'), '/orders?n=shotdup');
+  assert.equal(server.aiCalls.length, 1);
+});
+
+test('읽지 못하고 있는 캡처만 되살린다. 이미 읽힌 캡처, 사진이 멀쩡한 캡처, 정리 끝난 캡처는 다시 올려도 건드리지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  const a = pic(73), b = pic(74);
+  await upload(shop.browser, [a, b]);
+  const stored = (await shop.stored())[0];
+  const before = JSON.stringify(await orderRows(shop));
+  // 이미 읽힌 캡처: 사진이 없어져도 다시 올린 것으로 덮어쓰지 않는다 (먼저 올린 쪽이 사진을 두는 중일 때 끼어들지 않으려고, 읽지 못한 캡처만 되살린다)
+  await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 0));
+  server.aiCalls.length = 0;
+  assert.equal((await upload(shop.browser, [b, a])).headers.get('Location'), '/orders?n=shotdup');
+  assert.equal(server.aiCalls.length, 0);
+  assert.equal(JSON.stringify(await orderRows(shop)), before);
+  assert.equal(await server.env.MEDIA.head(mediaKey(shop.id, stored.id, 0)), null);
+  assert.deepEqual(new Uint8Array(await (await server.env.MEDIA.get(mediaKey(shop.id, stored.id, 1))).arrayBuffer()), b);
+  // 읽기가 실패 중이어도, 없는 사진이 없으면 다시 올린다고 다시 읽지 않는다 ('다시 읽기' 단추가 따로 있다)
+  ai({ shots: new Error('시험용 오류') });
+  const c = pic(75);
+  await upload(shop.browser, [c]);
+  server.aiCalls.length = 0;
+  assert.equal((await upload(shop.browser, [c])).headers.get('Location'), '/orders?n=shotdup');
+  assert.equal(server.aiCalls.length, 0);
+  // 정리가 끝난 캡처는 읽지 못한 채 끝났고 사진이 없어도 되살리지 않고 다시 읽지도 않는다 (끝난 것이 다시 살아나지 않게)
+  const failed = (await shop.stored()).find((m) => m.id !== stored.id);
+  await server.rawDb.prepare('UPDATE messages SET settled = 1, settled_on = ? WHERE shop_id = ? AND id = ?').bind(dayOf(Date.now()), shop.id, failed.id).run();
+  await server.env.MEDIA.delete(mediaKey(shop.id, failed.id, 0));
+  ai();
+  assert.equal((await upload(shop.browser, [c])).headers.get('Location'), '/orders?n=shotdup');
+  assert.equal(server.aiCalls.length, 0);
+  assert.equal(await server.env.MEDIA.head(mediaKey(shop.id, failed.id, 0)), null);
+  assert.equal(JSON.stringify(await orderRows(shop)), before);
+});
+
+// 사진 보관소를 감싸서 사진을 두는 일(put)을 엿보거나 실패시킨다. fn이 끝나면 되돌린다.
+async function withMedia(put, fn) {
+  const real = server.env.MEDIA;
+  server.env.MEDIA = { get: (...x) => real.get(...x), head: (...x) => real.head(...x), delete: (...x) => real.delete(...x), list: (...x) => real.list(...x), put: (...x) => put(real, ...x) };
+  try { return await fn(); } finally { server.env.MEDIA = real; }
+}
+
+test('같은 사진을 순서만 바꿔 두 기기에서 같이 올려도 사진이 섞이지 않는다 (들어간 쪽만 사진을 둔다)', opts, async () => {
+  const shop = await server.makeShop();
+  ai({ shots: new Error('시험용 오류') }); // 올린 직후의 읽기가 실패해야 나중에 보관소의 사진으로 다시 읽는다
+  const a = pic(81), b = pic(82);
+  // 두 번째 기기도 같은 가게로 들어와 있다
+  const second = server.browser();
+  await second.post(await shop.newLink());
+  const puts = [];
+  const locs = await withMedia(async (real, key, bytes, o) => {
+    // 사진 두기를 조금 늦춰 두 요청이 엇갈리게 한다
+    await new Promise((r) => setTimeout(r, 30));
+    puts.push(`${key.split('/').pop()}=${new Uint8Array(bytes)[299] === 81 ? 'a' : 'b'}`);
+    return real.put(key, bytes, o);
+  }, async () => (await Promise.all([upload(shop.browser, [a, b]), upload(second, [b, a])])).map((r) => r.headers.get('Location')));
+  assert.equal((await shop.stored()).length, 1);
+  // 한 요청만 사진을 뒀다 (두 장). 다른 요청은 이미 있는 캡처라는 답을 받았다
+  assert.equal(puts.length, 2, puts.join(' '));
+  assert.deepEqual([...locs].sort(), ['/orders?n=shotdup', '/orders?n=shotfail#first']);
+  const stored = (await shop.stored())[0];
+  const kept = [];
+  for (const i of [0, 1]) kept.push(new Uint8Array(await (await server.env.MEDIA.get(mediaKey(shop.id, stored.id, i))).arrayBuffer())[299]);
+  assert.deepEqual([...kept].sort(), [81, 82], '보관소에 두 사진이 한 장씩 있다');
+  // 나중에 다시 읽을 때 AI가 두 사진을 다 받는다
+  ai();
+  await shop.pressThread('reread', stored.from_no);
+  assert.deepEqual(imagesIn(server.aiCalls[0].payload).map((i) => i.source.data).sort(), [Buffer.from(a).toString('base64'), Buffer.from(b).toString('base64')].sort());
+});
+
+test('이미 있는 캡처를 또 올리면 보관소에 아무것도 두지 않는다. 받지 않은 올리기는 사진을 남기지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  const a = pic(83);
+  await upload(shop.browser, [a]);
+  let puts = 0;
+  await withMedia((real, ...x) => { puts += 1; return real.put(...x); }, async () => {
+    assert.equal((await upload(shop.browser, [a])).headers.get('Location'), '/orders?n=shotdup');
+    assert.equal((await upload(shop.browser, [pic(84), sized.png(1080, 9000)])).headers.get('Location'), '/orders?n=shottall');
+  });
+  assert.equal(puts, 0);
+  assert.equal((await server.env.MEDIA.list({ prefix: `${shop.id}/` })).objects.length, 1);
+});
+
+test('사진을 보관소에 두지 못하면 주문 줄을 만들지 않고 읽지 못한 캡처로 남긴다. 다시 올리면 되살아나 읽힌다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  const a = pic(85), b = pic(86);
+  // 둘째 사진을 두다가 실패한다
+  const res = await withMedia((real, key, ...x) => { if (key.endsWith('/1')) throw new Error('시험용 보관소 오류'); return real.put(key, ...x); }, () => upload(shop.browser, [a, b]));
+  assert.equal(res.headers.get('Location'), '/orders?n=shotfail#first');
+  // AI에게 묻지 않았고 주문 줄도 없다 (원문 사진 없이 주문만 생기지 않는다). 캡처는 읽지 못한 것으로 남아 파일을 막는다
+  assert.equal(server.aiCalls.length, 0);
+  assert.equal((await orderRows(shop)).length, 0);
+  let html = await page(shop);
+  assert.ok(html.includes('올린 캡처를 읽지 못했어요') && html.includes('캡처를 다시 올려 주세요'));
+  assert.equal(html.includes('action="/orders/close"'), false);
+  // 안내대로 다시 올리면 사진이 다 들어가고 바로 읽힌다
+  assert.equal((await upload(shop.browser, [a, b])).headers.get('Location'), '/orders?n=shots');
+  assert.equal((await shop.stored()).length, 1);
+  assert.equal((await server.env.MEDIA.list({ prefix: `${shop.id}/` })).objects.length, 2);
+  assert.equal(server.aiCalls.length, 1);
+  assert.equal(imagesIn(server.aiCalls[0].payload).length, 2);
+  assert.equal((await orderRows(shop)).length, 1);
+});
+
+test('캡처를 보면서 손으로 넣은 줄이 며칠 전에 내보낸 주문과 같으면 표시가 붙어 막힌다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  await upload(shop.browser, [pic(76)]);
+  const first = await page(shop);
+  const field = (html, name) => (html.match(new RegExp(`name="${name}" value="([^"]*)"`)) || [])[1];
+  assert.equal((await shop.browser.post('/orders/close', { at: field(first, 'at'), seen: field(first, 'seen') })).headers.get('Location'), '/orders/done/1?new=1');
+  // 내보낸 날을 나흘 전으로 돌린다 (어제와 오늘만 보는 좁은 견주기 밖)
+  const old = addDays(dayOf(Date.now()), -4);
+  for (const r of (await server.rawDb.prepare('SELECT id, data FROM orders WHERE shop_id = ?').bind(shop.id).all()).results) {
+    await server.rawDb.prepare('UPDATE orders SET exported_on = ?, data = ? WHERE shop_id = ? AND id = ?').bind(old, JSON.stringify({ ...JSON.parse(r.data), exportedOn: old }), shop.id, r.id).run();
+  }
+  // 같은 주문이 든 다른 캡처를 AI가 읽지 못해서, 사장이 사진을 보면서 그대로 적는다
+  ai({ shots: new Error('시험용 오류') });
+  await upload(shop.browser, [pic(77)]);
+  const key = (await shop.stored()).find((m) => !m.settled).from_no;
+  const tag = field(await page(shop, `/orders/new?from=${key}`), 'tag');
+  await shop.browser.post('/orders/new', { key, items: '갈치 2', name: '이순자', phone: '010-0000-0302', address: '대전시 가나구 다라로 9', boxes: '1', finish: 'done', tag });
+  const row = (await orderRows(shop)).find((r) => !r.exported);
+  assert.ok(row.marks.includes('maybe_sent'), JSON.stringify(row.marks));
+  const html = await page(shop);
+  assert.ok(html.includes('이미 내보낸 주문일 수 있음'));
+  assert.equal(html.includes('action="/orders/close"'), false);
+});
+
+test('사진은 브라우저에 남아도 열 때마다 서버에 다시 묻는다. 나간 뒤에는 열리지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  const a = pic(78);
+  await upload(shop.browser, [a]);
+  const stored = (await shop.stored())[0];
+  const path = `/m/${stored.id}/0`;
+  const shown = await shop.browser.get(path);
+  assert.equal(shown.status, 200);
+  // 저장은 그 기기에만, 쓰기 전에 꼭 서버에 묻게 한다
+  assert.equal(shown.headers.get('Cache-Control'), 'private, no-cache');
+  const etag = shown.headers.get('ETag');
+  assert.ok(etag && etag.length > 4);
+  // 같은 사진을 가지고 있다고 하면 사진을 다시 보내지 않는다
+  const same = await shop.browser.request(path, { headers: { 'If-None-Match': etag } });
+  assert.equal(same.status, 304);
+  assert.equal((await same.arrayBuffer()).byteLength, 0);
+  assert.equal(same.headers.get('Cache-Control'), 'private, no-cache');
+  // 다른 것을 가지고 있으면 사진을 통째로 보낸다
+  const other = await shop.browser.request(path, { headers: { 'If-None-Match': '"abc"' } });
+  assert.equal(other.status, 200);
+  assert.deepEqual(new Uint8Array(await other.arrayBuffer()), a);
+  // 로그인하지 않은 브라우저, 다른 가게는 같은 것을 가지고 있다고 해도 304를 받지 못한다
+  assert.notEqual((await server.browser().request(path, { headers: { 'If-None-Match': etag } })).status, 304);
+  const stranger = await server.makeShop();
+  assert.equal((await stranger.browser.request(path, { headers: { 'If-None-Match': etag } })).status, 404);
+  // 보관소에서 사라진 사진은 가지고 있다고 해도 없다고 답한다
+  await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 0));
+  assert.equal((await shop.browser.request(path, { headers: { 'If-None-Match': etag } })).status, 404);
 });
 
 test('올린 캡처는 다른 가게에 보이지 않는다. 로그인 없이, 또는 다른 사이트에서는 올릴 수 없다', opts, async () => {

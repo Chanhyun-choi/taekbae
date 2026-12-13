@@ -14,6 +14,10 @@ import { dayOf } from '../core/util.js';
 export const MAX_SHOTS = 10;                      // 한 번에 올리는 사진 수
 export const MAX_SHOT_BYTES = 3500 * 1024;        // 사진 한 장의 크기 (AI가 한 장으로 받는 크기 안쪽)
 export const MAX_SHOTS_BYTES = 8 * 1024 * 1024;   // 한 번에 올리는 사진을 모두 더한 크기 (AI에게 한 번에 보내는 양)
+// 세로가 가로의 몇 배를 넘으면 받지 않는지. 길게 이어 찍은 캡처(스크롤 캡처)는 AI가 긴 쪽을 1568점으로 줄여 보기 때문에
+// 글자가 뭉개진다. 화면 코드(public/app.js)가 올리기 전에 여러 장으로 나누고(한 장이 가로의 2배), 못 나눈 채 온 것은 여기서 거른다.
+// 보통 폰 화면은 2.2배쯤이고 가장 긴 접는 폰의 바깥 화면이 2.6배쯤이다.
+export const MAX_SHOT_TALL = 3.2;
 
 // 파일의 첫머리를 보고 사진 종류를 가린다. AI가 읽을 수 있는 네 가지만 받는다. 아니면 빈 글자.
 export function imageTypeOf(b) {
@@ -25,6 +29,38 @@ export function imageTypeOf(b) {
   if (word(0, 'GIF87a') || word(0, 'GIF89a')) return 'image/gif';
   if (word(0, 'RIFF') && word(8, 'WEBP')) return 'image/webp';
   return '';
+}
+
+// 사진의 가로와 세로(점)를 파일의 첫머리에서 읽는다. 못 읽으면 null (그때는 길이를 따지지 않는다).
+export function imageSizeOf(b, type) {
+  const be16 = (i) => (b[i] << 8) | b[i + 1], le16 = (i) => b[i] | (b[i + 1] << 8);
+  const be32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+  const le24 = (i) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
+  const ok = (w, h) => (w > 0 && h > 0 ? { w, h } : null);
+  if (type === 'image/png') return b.length >= 24 ? ok(be32(16), be32(20)) : null;
+  if (type === 'image/gif') return b.length >= 10 ? ok(le16(6), le16(8)) : null;
+  if (type === 'image/webp') {
+    if (b.length < 30) return null;
+    const kind = String.fromCharCode(b[12], b[13], b[14], b[15]);
+    if (kind === 'VP8X') return ok(le24(24) + 1, le24(27) + 1);
+    if (kind === 'VP8 ') return ok(le16(26) & 0x3fff, le16(28) & 0x3fff);
+    if (kind === 'VP8L') { const n = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24); return ok((n & 0x3fff) + 1, ((n >>> 14) & 0x3fff) + 1); }
+    return null;
+  }
+  if (type === 'image/jpeg') {
+    // 조각을 차례로 건너가며 크기가 적힌 조각(SOF)을 찾는다
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i += 1; continue; }
+      const m = b[i + 1];
+      if (m === 0xff) { i += 1; continue; }
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return ok(be16(i + 7), be16(i + 5));
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      if (m === 0xda) return null; // 그림 자료가 시작됐다
+      i += 2 + be16(i + 2);
+    }
+  }
+  return null;
 }
 
 // 올린 폼에서 사진들을 꺼내 확인한다.
@@ -48,6 +84,9 @@ export async function shotsOf(request) {
     const bytes = new Uint8Array(await f.arrayBuffer());
     const type = imageTypeOf(bytes);
     if (!type) return { error: 'shotkind' };
+    // 길게 이어 찍은 캡처는 받지 않는다 (글자가 뭉개져 AI도 사장도 읽을 수 없는 사진만 남는다)
+    const size = imageSizeOf(bytes, type);
+    if (size && size.h > size.w * MAX_SHOT_TALL) return { error: 'shottall' };
     total += bytes.byteLength;
     files.push({ bytes, type });
   }
@@ -66,10 +105,23 @@ export async function shotIdOf(files, now) {
   return { id: `shot-${tag}`, key: `s${tag}` };
 }
 
-// 사진을 R2에 둔다. 자리는 가게 id와 캡처 묶음의 이름표로 정해져서, 같은 사진을 다시 올리면 덮어쓸 뿐이다.
+// 사진을 R2에 둔다. 자리는 가게 id, 캡처 묶음의 이름표, 고른 순서다. 문자 줄이 들어간 요청만 부른다 (orders.js).
 export const putShots = (env, shopId, id, files) => Promise.all(
   files.map((f, i) => env.MEDIA.put(mediaKey(shopId, id, i), f.bytes, { httpMetadata: { contentType: f.type } })),
 );
+
+// 이미 올라와 있는 캡처 묶음의 사진이 보관소에 없으면, 같은 사진을 다시 올렸을 때 그 사진으로 되살린다.
+// (읽지 못한 까닭이 "사진을 찾지 못했어요. 다시 올려 주세요"인데, 다시 올리면 같은 캡처라고 받지 않던 것. 12-14 검증에서 찾음)
+// 부르는 쪽(orders.js)은 읽지 못하고 있는 캡처에만 부른다. 없는 사진이 없으면 아무것도 하지 않고 false. 되살렸으면 true.
+// 이름표가 같으면 사진 묶음이 같다. 고른 순서가 달라도 묶음째 다시 두므로 빠지는 사진이 없다. 사진 줄의 종류와 크기도 새 순서에 맞춘다.
+export async function restoreShots(env, shopId, id, files) {
+  const heads = await Promise.all(files.map((f, i) => env.MEDIA.head(mediaKey(shopId, id, i))));
+  if (heads.every(Boolean)) return false;
+  await putShots(env, shopId, id, files);
+  await env.DB.batch(files.map((f, i) => env.DB.prepare("UPDATE media SET status = 'stored', content_type = ?, size = ? WHERE shop_id = ? AND message_id = ? AND idx = ?")
+    .bind(f.type, f.bytes.byteLength, shopId, id, i)));
+  return true;
+}
 
 // 바이트를 AI에게 보낼 글자(base64)로 바꾼다. 한꺼번에 바꾸면 큰 사진에서 멈추므로 조금씩 나눠 바꾼다.
 export function base64Of(bytes) {

@@ -131,6 +131,11 @@ export const MIGRATIONS = [
     // 지킴이 표. 값이 1이 아니면 들어가지 않는다. 묶음 안에서 '조건이 안 맞으면 전부 없던 일로' 만드는 데 쓴다 (store.js).
     'CREATE TABLE IF NOT EXISTS guard (k TEXT PRIMARY KEY, ok INTEGER NOT NULL CHECK (ok = 1))',
   ],
+  // 3번: 읽기 기록에 '이어 온 알림' 칸을 더한다.
+  // 사장이 '봤어요'를 누르지 않은 알림이, 그 손님의 새 문자를 읽으면서 지워지지 않게 옮겨 두는 칸이다 (src/core/shop.js의 carryOf).
+  [
+    "ALTER TABLE reads ADD COLUMN carry TEXT NOT NULL DEFAULT ''",
+  ],
 ];
 
 // 틀이 맞춰졌는지는 서버가 떠 있는 동안 한 번만 확인한다

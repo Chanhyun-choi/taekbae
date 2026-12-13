@@ -74,7 +74,7 @@ test('읽지 못한 문자를 보면서 주문을 넣으면, 그 문자 카드�
   assert.ok(page.includes('읽지 못한 문자 1명'));
 
   // 다 넣었어요
-  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skippedhas&c=t');
   page = await shop.page();
   assert.equal(section(page, 'first').includes(B.Body), false);
   assert.equal(page.includes('주문이 없다고 읽은 문자'), false, '주문을 넣은 문자는 주문 없는 문자로 가지 않는다');
@@ -100,7 +100,7 @@ test('아직 안 읽은 문자를 보면서 넣어도 같다. "다 넣었어요"
   assert.equal(res.headers.get('Location'), `/orders?n=addedopen#t${keyB}`);
   const card = cardOf(section(await page(), 'first'), B.Body);
   assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
-  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skippedhas&c=t');
   assert.match(await page(), /대한통운 파일 만들기 \(1건\)/);
   assert.equal(server.aiCalls.length, 0);
 });
@@ -300,7 +300,7 @@ test('확인할 주문이 더 남아 있으면 표시를 누른 뒤 확인할 �
   assert.equal(last.headers.get('Location'), `/orders?c=${idA}#close`);
   const after = await text(await shop.browser.get(`/orders?c=${idA}`));
   assert.match(after, /대한통운 파일 만들기 \(3건\)/);
-  assert.ok(section(after, 'close').includes(`확인할 것이 모두 끝났어요. 이제 파일을 만들 수 있어요. <a href="#r${idA}">방금 본 주문 다시 보기</a>`));
+  assert.ok(section(after, 'close').includes(`확인할 것이 모두 끝났어요. 위의 주문을 한 번 훑어보고 파일을 만들어 주세요. <a href="#r${idA}">방금 본 주문 다시 보기</a>`));
   assert.ok(after.includes('확인할 것이 모두 끝났어요. <a href="#close">파일 만들기로 가기</a>'), '맨 위에도 알린다');
   // 그냥 연 화면에는 그 알림이 없다
   assert.equal((await shop.page()).includes('확인할 것이 모두 끝났어요'), false);
