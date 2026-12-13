@@ -10,18 +10,22 @@
 //   seed.old            미리 깔아 둘 끝난 문자 (선택). AI에게 [이전]으로 보인다.
 //   messages            들어올 문자들. 통신 업체가 넘겨주는 것과 같은 칸이다.
 //   expect              손님별 정답 주문 (한 번 읽었을 때 나와야 하는 것)
-//   attention           '사장이 꼭 봐야 할 내용이 있다'고 나와야 하는 손님들 (선택)
+//   attention           '사장이 꼭 봐야 할 내용이 있다'고 꼭 알려야 하는 손님들 (선택). 안 알리면 채점에서 실패다.
+//   attention_or_order  주문 줄로 기록하거나, 아니면 알려야 하는 손님들 (선택). 둘 다 안 하면 실패다.
+//   attention_ok        알려도 되고 안 알려도 되는 손님들 (선택). 여기에도 없는 손님에게 알림이 붙으면 군말로 센다.
 //   blocked             그대로 마감하면 막혀야 하는 이유 (선택)
 //   steps               여러 날에 걸친 흐름 (선택). 없으면 "전부 받기 → 읽기 → 마감"으로 돌린다.
 //
 // 정답 주문 하나의 모양
 //   label      사람이 알아볼 이름표. 가짜 AI의 답에서는 reason 칸에 들어가고, 흐름 시험에서 줄을 가리킬 때 쓴다.
 //   name, phone, address, ship   읽기가 끝난 줄에 들어 있어야 하는 값 (보낸 번호와 주소록으로 채운 뒤의 값)
-//   items      [{ n: 이름(여러 표기 가능), q: 수량, note: 손질 요청 }]. 빈 목록이면 품목 칸이 비어 있어야 한다.
+//   items      [{ n: 이름(여러 표기 가능), q: 수량, note: 손질 요청이나 크기, u: 맞는 단위들 }]. 빈 목록이면 품목 칸이 비어 있어야 한다.
+//              이름은 정확히 맞아야 한다(tests/lib/score.js). u는 적혀 있을 때만 보고, 단위를 안 적어도 되면 ""를 넣는다.
 //   boxes      박스 수. 적혀 있을 때만 채점한다.
 //   or         이것도 맞는 값으로 치는 다른 값들 (칸별)
-//   must_flag  확인 표시가 꼭 붙어야 하는 칸들. 'any'는 어느 칸이든 하나.
-//   optional   주문으로 읽혀도 되고 안 읽혀도 되는 애매한 것 (안 나와도 누락으로 치지 않는다)
+//   must_flag  확인 표시가 꼭 붙어야 하는 칸들(name, phone, address, items, ship). 표시 이름(maybe_sent 같은 것)을 적으면 바로 그 표시가 있어야 한다.
+//              프로그램이 늘 붙이는 표시(보낸 번호로 채움, 이음 자리 주소 확인 등)가 있는 칸도 여기에 적는다. 안 적으면 흐름 시험이 알려 준다.
+//   optional   주문으로 읽혀도 되고 안 읽혀도 되는 애매한 것 (안 나와도 누락으로 치지 않는다). 주문이 빠져도 되는 길을 여는 것이라 아껴 쓴다.
 //   ai         가짜 AI의 답이 줄의 값과 달라야 하는 칸 (예: 전화번호는 AI가 비워 두고 프로그램이 채운다)
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -73,7 +77,7 @@ const byDigits = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, 
 function defaultSteps(c) {
   const steps = [
     { do: 'receive', ids: c.messages.map((m) => m.id) },
-    { do: 'read', at: `${c.today}T17:00:00`, expect: c.expect || {}, attention: c.attention || [] },
+    { do: 'read', at: `${c.today}T17:00:00`, expect: c.expect || {}, attention: c.attention || [], attention_ok: c.attention_ok || [], attention_or_order: c.attention_or_order || [] },
   ];
   if (c.blocked) steps.push({ do: 'close', at: `${c.today}T17:05:00`, blocked: c.blocked });
   else steps.push({ do: 'close', at: `${c.today}T17:05:00`, auto: true });
@@ -83,6 +87,7 @@ function defaultSteps(c) {
 // 시험 상황 하나를 돌린다.
 //   opts.realAI  진짜 AI를 부르는 함수(선택). 주면 읽을 때마다 진짜 AI에게도 물어 따로 채점한다.
 //                흐름 자체는 정답(가짜 AI의 답)으로 이어 간다. 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다.
+//                셋째 인자로 { ideal, idealWithOptional }(정답 그대로의 답)을 같이 넘긴다. 채점 장치 자체를 시험할 때 쓴다.
 // 돌려주는 값: { problems(흐름에서 어긋난 것들), reads(읽기마다의 채점), state }
 export async function runCase(c, opts = {}) {
   const state = newShop({ products: c.products || '' });
@@ -126,21 +131,34 @@ export async function runCase(c, opts = {}) {
       const now = timeOfCase(step.at);
       const expect = byDigits(step.expect === 'case' ? c.expect : step.expect); // "case"라고 적으면 파일 맨 위의 정답을 쓴다
       const fake = byDigits(step.ai);
-      const attention = (step.attention || []).map(digitsOf);
+      // 알림 정답: must(꼭 알림), or_order(주문 줄이 없으면 알림), ok(어느 쪽이든), no(알리면 군말)
+      const attn = { must: (step.attention || []).map(digitsOf), orOrder: (step.attention_or_order || []).map(digitsOf), ok: (step.attention_ok || []).map(digitsOf) };
+      const attnOf = (key) => (attn.must.includes(key) ? 'must' : attn.orOrder.includes(key) ? 'or_order' : attn.ok.includes(key) ? 'ok' : 'no');
       const seen = []; // 이번에 읽힌 손님들
       const ai = async (payload, thread) => {
         const key = thread.key;
         const want = expect[key] || [];
         // 가짜 답을 따로 적어 둔 손님은 '잘못 읽는 AI'를 흉내 낸 것이다. 정답이 같이 적혀 있을 때만 채점한다.
-        const rec = { step: n, from: key, expected: want, wantAttention: attention.includes(key), scored: key in expect || !(key in fake) };
+        const rec = { step: n, from: key, expected: want, wantAttention: attnOf(key), scored: key in expect || !(key in fake) };
         seen.push(rec);
+        // 정답 그대로의 답 (애매한 주문을 뺀 것과 넣은 것). 알림은 꼭 알려야 할 때만 적는다.
+        const idealOf = (list) => asResponse({
+          orders: list.map(idealOrder), summary: '',
+          attention: rec.wantAttention === 'must' || (rec.wantAttention === 'or_order' && list.length === 0) ? '사장이 봐야 할 내용이 있음' : '',
+        });
         // 진짜 AI에게도 물어본다 (채점용). 결과는 흐름에 쓰지 않는다.
         if (opts.realAI && rec.scored) {
           try {
-            const data = await opts.realAI(payload, thread);
+            const data = await opts.realAI(payload, thread, { ideal: idealOf(want.filter((e) => !e.optional)), idealWithOptional: idealOf(want) });
             const answer = extractResult(data);
             const rows = rowsOfAnswer(state, thread, answer, now);
-            rec.real = { answer, rows, score: scoreRead(want, rows), usage: data.usage || null, model: data.model || '', attention: !!answer.attention };
+            const told = !!answer.attention;
+            rec.real = {
+              answer, rows, score: scoreRead(want, rows), usage: data.usage || null, model: data.model || '', attention: told,
+              // 꼭 알려야 하는데 안 알렸는지, 알릴 것이 없는데 알렸는지
+              attnMissed: (rec.wantAttention === 'must' && !told) || (rec.wantAttention === 'or_order' && !told && rows.length === 0),
+              attnNoise: rec.wantAttention === 'no' && told,
+            };
           } catch (e) {
             rec.real = { error: (e && e.message) || String(e), code: (e && e.code) || '', score: scoreRead(want, []) };
           }
@@ -149,7 +167,8 @@ export async function runCase(c, opts = {}) {
         const scripted = fake[key];
         if (scripted === 'error') throw new ReadError('api', '시험용 오류: AI가 답하지 못함');
         const orders = (scripted || want.filter((e) => !e.optional)).map(idealOrder);
-        return asResponse({ orders, summary: '', attention: attention.includes(key) ? '사장이 봐야 할 내용이 있음' : '' });
+        const tell = rec.wantAttention === 'must' || (rec.wantAttention === 'or_order' && orders.length === 0);
+        return asResponse({ orders, summary: '', attention: tell ? '사장이 봐야 할 내용이 있음' : '' });
       };
       await readAll(state, now, ai);
       // 정답 그대로 답했을 때 흐름이 정답과 같은 줄을 만드는지 본다 (정답과 프로그램이 서로 어긋나지 않는지)
@@ -161,7 +180,14 @@ export async function runCase(c, opts = {}) {
         const score = scoreRead(want, rows);
         rec.fake = { rows, score };
         problems.push(...problemsOf(score, `${n}단계 읽기 ${formatPhone(rec.from)}`));
-        for (const pair of score.pairs) for (const [f, d] of Object.entries(pair.detail)) if (d.startsWith('틀림(표시 있음)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸 ${d}`);
+        for (const pair of score.pairs) {
+          for (const [f, d] of Object.entries(pair.detail)) {
+            if (d.startsWith('틀림(표시 있음)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸 ${d}`);
+            // 정답대로 답했는데도 표시가 붙는 칸은 프로그램이 늘 표시하는 칸이다. 정답의 must_flag에 적어 두어야
+            // 진짜 AI를 채점할 때 '쓸데없는 표시'로 잘못 세지 않는다.
+            if (d.startsWith('맞음(쓸데없는 표시)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸에 프로그램이 표시를 붙이는데 정답의 must_flag에 없음`);
+          }
+        }
       }
       // 정답에 적어 둔 손님인데 읽히지 않았으면 자료가 잘못된 것이다
       for (const key of Object.keys(expect)) if (!seen.some((r) => r.from === key)) problems.push(`${n}단계 읽기: ${formatPhone(key)}의 새 문자가 없어 읽히지 않음`);

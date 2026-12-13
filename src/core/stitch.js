@@ -123,16 +123,20 @@ function joined(parts, unsure) {
   };
 }
 
-// 이어 붙인 자리 둘레의 글자 (빈칸을 뺀 앞 4글자와 뒤 4글자).
-// 이 글자가 주소 칸에 들어 있으면 이음 자리가 주소에 걸린 것이라, 주소에 확인 표시를 붙인다.
-// (업체나 통신사가 조각 끝의 빈칸을 떼고 보냈다면 "12 301호"가 "12301호"로 붙을 수 있다)
+// 이어 붙인 자리에 걸친 글자 (빈칸을 뺀 뒤, 앞 조각의 끝 2글자 + 뒷조각의 첫 1글자, 그리고 끝 1글자 + 첫 2글자).
+// 이 글자가 주소 칸에 들어 있으면 이음 자리가 주소 안에 있는 것이라, 주소에 확인 표시를 붙인다.
+// (업체나 통신사가 조각 끝의 빈칸을 떼고 보냈다면 "12 301호"가 "12301호"로 붙을 수 있다.
+//  손님이 따로 보낸 두 통이 잘못 붙었을 때도 "…로 15" + "2층이에요"가 "152층"이 된다)
+// 세 글자만 보는 까닭: 이음 자리가 주소의 맨 앞이나 맨 끝 가까이에 있어도 잡으려는 것이다.
+// 길게 보면 "…아파트 3" + "01호입니다"처럼 주소가 이음 자리 바로 뒤에서 끝날 때 놓친다.
 export function seamKeys(msg) {
   const keys = [];
   if (!msg.joined) return keys;
   for (let i = 0; i < msg.parts.length - 1; i++) {
-    const a = msg.parts[i].body.replace(/\s/g, '').slice(-4);
-    const b = msg.parts[i + 1].body.replace(/\s/g, '').slice(0, 4);
-    if (a && b) keys.push(a + b);
+    const a = [...msg.parts[i].body.replace(/\s/g, '')];
+    const b = [...msg.parts[i + 1].body.replace(/\s/g, '')];
+    if (a.length >= 2 && b.length >= 1) keys.push(a.slice(-2).join('') + b[0]);
+    if (a.length >= 1 && b.length >= 2) keys.push(a[a.length - 1] + b.slice(0, 2).join(''));
   }
   return keys;
 }

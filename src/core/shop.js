@@ -141,15 +141,7 @@ export function applyRead(state, thread, answer, now, sig) {
   }
 
   // 3. 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다. 말없이 지우지 않는다.
-  //    같은 읽기에서 함께 나온 줄끼리는 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
-  const others = state.rows.filter((x) => !x.exported && x.status !== 'drop');
-  const sentLately = state.rows.filter((x) => x.exported && x.exportedOn >= addDays(today, -1));
-  for (const r of added) {
-    const like = others.find((x) => maybeSame(x, r, today));
-    if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
-    // 어제나 오늘 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
-    else if (sentLately.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
-  }
+  markOverlaps(state, added, today, []);
 
   // 4. 이 손님에게 예전 마감에서 넘어온 줄(맡아 둔 주문)이 있으면 '새 문자 있음'을 붙인다.
   //    새 문자가 취소나 변경일 수 있어서다. AI가 어떻게 읽었든 상관없이 붙인다.
@@ -163,15 +155,34 @@ export function applyRead(state, thread, answer, now, sig) {
   return added;
 }
 
+// 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다.
+// 같은 읽기에서 함께 나온 줄끼리는 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
+//   skip  견주지 않을 줄들 (이번 읽기로 바뀌어 없어질 줄)
+function markOverlaps(state, added, today, skip) {
+  const others = state.rows.filter((x) => !x.exported && x.status !== 'drop' && !skip.includes(x));
+  const sentLately = state.rows.filter((x) => x.exported && x.exportedOn >= addDays(today, -1));
+  for (const r of added) {
+    const like = others.find((x) => maybeSame(x, r, today));
+    if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
+    // 어제나 오늘 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
+    else if (sentLately.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
+  }
+}
+
 // 읽기 결과가 어떤 줄이 되는지만 본다. 가게 자료는 건드리지 않는다.
-// 진짜 AI의 답을 채점할 때 쓴다 (보낸 번호 채우기와 주소록 채우기까지 끝난 줄을 정답과 견준다).
+// 진짜 AI의 답을 채점할 때 쓴다. 보낸 번호 채우기, 주소록 채우기, 겹친 주문 표시까지 끝난 줄을 정답과 견준다.
+// (겹친 주문 표시까지 붙여야 '다시 보낸 문자가 주문으로 읽혔을 때 마감이 막히는지'를 진짜 AI의 답으로도 잴 수 있다)
 export function rowsOfAnswer(state, thread, answer, now) {
   const today = dayOf(now);
-  return answer.orders.map((o) => {
+  const rows = answer.orders.map((o) => {
     const r = rowFromAI(thread, o, today);
     applyMemory(state, r);
     return r;
   });
+  // 이 손님의 마감 전 문자에서 지난번에 읽어 둔, 사람이 손대지 않은 줄은 이번 읽기로 바뀔 줄이라 견주지 않는다
+  const replaced = state.rows.filter((r) => r.source === 'ai' && r.threadKey === thread.key && r.open && !r.exported && !r.touched);
+  markOverlaps(state, rows, today, replaced);
+  return rows;
 }
 
 /* ---------- 단골 주소록 ---------- */

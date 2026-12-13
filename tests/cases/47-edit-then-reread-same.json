@@ -81,7 +81,10 @@
           }
         ]
       },
-      "skip_fake_check": true
+      "skip_fake_check": true,
+      "attention_ok": [
+        "010-0000-4701"
+      ]
     },
     {
       "do": "check",

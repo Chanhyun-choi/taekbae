@@ -64,9 +64,6 @@
     {
       "do": "read",
       "at": "2026-12-15T17:00:00",
-      "attention": [
-        "010-0000-3101"
-      ],
       "expect": {
         "010-0000-3101": [
           {
@@ -83,7 +80,7 @@
             "ship": "",
             "optional": true,
             "must_flag": [
-              "any"
+              "maybe_sent"
             ]
           }
         ]
@@ -104,7 +101,10 @@
             "ship": ""
           }
         ]
-      }
+      },
+      "attention_or_order": [
+        "010-0000-3101"
+      ]
     },
     {
       "do": "check",

@@ -92,10 +92,35 @@ test('본문의 빈칸과 줄바꿈은 손대지 않는다', () => {
   assert.equal(out[0].body, `${head}301호\n입니다`);
 });
 
-test('이음 자리 둘레의 글자를 돌려준다 (주소에 걸렸는지 볼 때 쓴다)', () => {
+test('이음 자리에 걸친 글자를 돌려준다 (주소에 걸렸는지 볼 때 쓴다)', () => {
   const [m] = stitch([sms('a', 0, `${'가'.repeat(40)} 다라로 12`), sms('b', 1, '301호 입니다')]);
-  assert.deepEqual(seamKeys(m), ['라로12301호']); // 빈칸을 뺀 앞 4글자 + 뒤 4글자
+  assert.deepEqual(seamKeys(m), ['123', '230']); // 빈칸을 뺀 끝 2글자 + 첫 1글자, 끝 1글자 + 첫 2글자
   assert.deepEqual(seamKeys(stitch([sms('z', 100, '혼자 온 문자')])[0]), []);
+});
+
+test('이음 자리가 주소의 맨 끝이나 맨 앞 가까이에 있어도 걸친 글자가 주소에 들어 있다', () => {
+  const inAddr = (head, tail, addr) => seamKeys(stitch([sms('a', 0, head), sms('b', 1, tail)])[0]).some((k) => addr.replace(/\s/g, '').includes(k));
+  const pad = '가'.repeat(40);
+  // 주소가 이음 자리 바로 뒤에서 끝난다 ("…아파트 3" + "01호입니다")
+  assert.equal(inAddr(`${pad} 무지개아파트 3`, '01호입니다', '무지개아파트 301호'), true);
+  // 주소가 이음 자리 바로 앞에서 시작한다 ("…주소는 서" + "울시 …")
+  assert.equal(inAddr(`${pad} 주소는 서`, '울시 가나구 다라로 12', '서울시 가나구 다라로 12'), true);
+  // 주소가 이음 자리에서 한 글자 뒤에 끝난다 ("…다라로 1" + "2 갈치 2박스")
+  assert.equal(inAddr(`${pad} 서울시 가나구 다라로 1`, '2 갈치 2박스', '서울시 가나구 다라로 12'), true);
+  // 이음 자리가 주소 밖이면 걸리지 않는다
+  assert.equal(inAddr(`${pad} 서울시 가나구 다라로 12 갈치 2박스 입금자는 한`, '미숙입니다', '서울시 가나구 다라로 12'), false);
+});
+
+test('알려진 약점: 40글자가 넘는 한 줄 문자 뒤 10초 안에 온 짧은 문자는 한 통으로 붙는다', () => {
+  // 손님이 따로 보낸 두 통이지만, 앞 문자가 꽉 찬 길이라 쪼개진 문자와 가릴 수 없다.
+  // 조각 원본을 보고 길이 기준을 맞출 때까지는 이렇게 둔다 (못 이어서 주소가 갈리는 쪽이 더 나쁘다).
+  // 원문 조각은 그대로 남아 화면에서 볼 수 있고, 이음 자리가 주소에 걸리면 주소에 확인 표시가 붙는다.
+  const first = '갈치 1박스 주문해요 받는분 은정순 010-0000-0001 주소 경주시 너더로 7길 15';
+  const [m, ...rest] = stitch([sms('a', 0, first), sms('b', 4, '2층이에요')]);
+  assert.equal(rest.length, 0);
+  assert.equal(m.body, `${first}2층이에요`);
+  assert.deepEqual(m.parts.map((p) => p.body), [first, '2층이에요']);
+  assert.ok(seamKeys(m).some((k) => '경주시너더로7길152층'.includes(k)), '"152층"으로 읽히면 주소에 표시가 붙는다');
 });
 
 test('한 통뿐이면 그대로 돌려준다', () => {

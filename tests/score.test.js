@@ -34,6 +34,47 @@ test('품목 견주기: 여러 표기, 손질 요청, 순서', () => {
   assert.equal(itemsMatch([{ n: '갈치', q: 3, note: '토막' }], '갈치 3(2토막)'), true, '괄호 안의 숫자는 수량이 아니다');
 });
 
+test('품목 견주기: 이름이 들어 있기만 해서는 안 되고, 이름으로 시작해 수량과 단위만 남아야 한다', () => {
+  assert.equal(itemsMatch([{ n: '대하', q: 2 }], '특대하 2'), false, '특대하는 대하가 아니다');
+  assert.equal(itemsMatch([{ n: '갈치', q: 2 }], '손질갈치 2'), false, '손질갈치는 갈치가 아니다 (손질이 정답에 없으면)');
+  assert.equal(itemsMatch([{ n: '갈치', q: 2 }], '갈치젓 2'), false, '이름 뒤에 다른 글자가 붙으면 다른 품목');
+  assert.equal(itemsMatch([{ n: '갈치', q: 1 }], '갈치젓'), false);
+  assert.equal(itemsMatch([{ n: '갈치', q: 2 }], '갈치 2마리'), true);
+  assert.equal(itemsMatch([{ n: '갈치', q: 2 }], '갈치 2 박스'), true);
+});
+
+test('품목 견주기: 손질 요청은 괄호 안이든 이름 앞뒤든 있기만 하면 된다', () => {
+  const e = [{ n: '고등어', q: 3, note: '손질' }];
+  assert.equal(itemsMatch(e, '손질 고등어 3'), true);
+  assert.equal(itemsMatch(e, '고등어 3(손질)'), true);
+  assert.equal(itemsMatch(e, '고등어 손질 3'), true);
+  assert.equal(itemsMatch(e, '고등어 3'), false, '손질이 빠지면 틀림');
+});
+
+test('품목 견주기: 크기와 수량이 섞인 품목, 소수 수량', () => {
+  // "갈치 10미 2박스"에서 수량은 2다. 10이 아니다.
+  const e = [{ n: '갈치', q: 2, note: '10미' }];
+  assert.equal(itemsMatch(e, '갈치 10미 2박스'), true);
+  assert.equal(itemsMatch(e, '갈치 2박스(10미)'), true);
+  assert.equal(itemsMatch(e, '갈치 2(10미)'), true);
+  assert.equal(itemsMatch(e, '갈치 10미'), false, '2박스가 빠짐');
+  assert.equal(itemsMatch(e, '갈치 10'), false, '크기를 수량으로 읽음');
+  assert.equal(itemsMatch(e, '갈치 2'), false, '크기가 빠짐');
+  assert.equal(itemsMatch([{ n: '굴', q: 2.5 }], '굴 2.5kg'), true);
+  assert.equal(itemsMatch([{ n: '굴', q: 2.5 }], '굴 2.5 키로'), true);
+  assert.equal(itemsMatch([{ n: '굴', q: 2.5 }], '굴 25kg'), false);
+  assert.equal(itemsMatch([{ n: '굴', q: 2.5 }], '굴 2kg'), false);
+});
+
+test('품목 견주기: 단위는 정답에 적혀 있을 때만 본다', () => {
+  const e = [{ n: '꽃게', q: 3, u: ['키로', 'kg', ''] }];
+  assert.equal(itemsMatch(e, '꽃게 3키로'), true);
+  assert.equal(itemsMatch(e, '꽃게 3KG'), true);
+  assert.equal(itemsMatch(e, '꽃게 3'), true, '목록에 빈 글자가 있으면 단위를 안 적어도 된다');
+  assert.equal(itemsMatch(e, '꽃게 3박스'), false, '키로를 박스로 바꾸면 틀림');
+  assert.equal(itemsMatch([{ n: '꽃게', q: 3, u: ['키로'] }], '꽃게 3'), false);
+});
+
 test('품목 견주기: 정답이 빈 목록이면 품목 칸이 비어 있어야 한다', () => {
   assert.equal(itemsMatch([], ''), true);
   assert.equal(itemsMatch([], '갈치 1'), false, '지어낸 품목은 틀림');
@@ -41,6 +82,7 @@ test('품목 견주기: 정답이 빈 목록이면 품목 칸이 비어 있어�
 
 test('정답 품목을 글자로 바꾼다', () => {
   assert.equal(itemsText([{ n: '갈치', q: 3, note: '토막' }, { n: ['전복', '활전복'], q: 1 }, { n: '굴' }]), '갈치 3(토막), 전복 1, 굴 1');
+  assert.equal(itemsText([{ n: '꽃게', q: 3, u: ['키로', 'kg', ''] }, { n: '굴', q: 2.5, u: 'kg' }]), '꽃게 3키로, 굴 2.5kg');
 });
 
 test('정답대로 읽힌 줄은 통과한다', () => {
@@ -100,10 +142,36 @@ test('꼭 붙어야 할 표시가 없으면 값이 맞아도 실패', () => {
   assert.equal(scoreRead([must], [row({ marks: ['phone_from_sender'] })]).pass, true);
 });
 
-test("must_flag의 'any'는 어느 칸이든 표시가 하나는 있어야 한다는 뜻", () => {
-  const must = { ...E, must_flag: ['any'] };
+test('must_flag에 표시 이름을 적으면 바로 그 표시가 붙어 있어야 한다', () => {
+  // 다시 보낸 문자가 주문으로 읽혔다면, 마감을 막는 '이미 내보낸 주문일 수 있음'이 붙어 있어야 두 번 나가지 않는다
+  const must = { ...E, must_flag: ['maybe_sent'] };
   assert.equal(scoreRead([must], [row()]).pass, false);
+  assert.equal(scoreRead([must], [row({ marks: ['check'] })]).pass, false, '다른 표시로는 채워지지 않는다');
   assert.equal(scoreRead([must], [row({ marks: ['maybe_sent'] })]).pass, true);
+});
+
+test('프로그램이 붙인 줄 표시는 틀린 칸을 넘어가 주지 않는다', () => {
+  // 조각 순서 확인, 이미 받아 둔 주문, 이미 내보낸 주문 표시는 칸의 값을 봐 달라는 표시가 아니다
+  for (const mark of ['stitch_unsure', 'maybe_same', 'maybe_sent']) {
+    const s = scoreRead([E], [row({ items: '갈치 5', marks: [mark] })]);
+    assert.equal(s.pass, false, mark);
+    assert.equal(s.wrongUnflagged, 1, mark);
+  }
+  // AI가 줄 전체에 붙인 '확인 필요'는 어느 칸이든 봐 달라는 뜻이라 넘어간다 (전체 상한으로 따로 센다)
+  const s = scoreRead([E], [row({ items: '갈치 5', marks: ['check'] })]);
+  assert.equal(s.pass, true);
+  assert.equal(s.wrongFlagged, 1);
+});
+
+test('주소, 이름, 품목이 하나도 안 맞는 줄은 표시가 있어도 그 주문으로 보지 않는다', () => {
+  const s = scoreRead([E], [row({ name: '김철수', address: '부산시 마바구 사아로 34', items: '전복 1', marks: ['check'] })]);
+  assert.equal(s.pass, false);
+  assert.deepEqual(s.missing, ['홍길순 갈치']);
+  assert.equal(s.extra.length, 1);
+  // 전부 비워 둔 줄도 마찬가지다 (빈칸은 표시가 붙지만, 주문을 읽어 낸 것이 아니다)
+  const blank = scoreRead([E], [row({ name: '', address: '', items: '' })]);
+  assert.equal(blank.pass, false);
+  assert.deepEqual(blank.missing, ['홍길순 갈치']);
 });
 
 test('빈칸은 그 자체로 표시가 붙은 칸이다', () => {
@@ -143,4 +211,8 @@ test('맞는 칸에 붙은 표시는 쓸데없는 표시로 센다 (실패는 �
   const s = scoreRead([E], [row({ marks: ['addr_unclear'] })]);
   assert.equal(s.pass, true);
   assert.equal(s.needless, 1);
+  // 정답이 표시를 요구한 칸의 표시는 쓸데없는 표시가 아니다
+  assert.equal(scoreRead([{ ...E, must_flag: ['address'] }], [row({ marks: ['addr_unclear'] })]).needless, 0);
+  // 줄 전체에 붙인 '확인 필요'는 맞는 칸 전부에 쓸데없는 표시로 센다
+  assert.equal(scoreRead([E], [row({ marks: ['check'] })]).needless, 5);
 });

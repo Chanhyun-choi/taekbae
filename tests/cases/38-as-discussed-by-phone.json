@@ -1,7 +1,7 @@
 {
   "id": "38-as-discussed-by-phone",
   "title": "\"아까 통화한 대로 보내주세요\"",
-  "why": "주문 내용이 문자에 하나도 없다. 줄을 만들더라도 전부 빈칸이어야 하고, 사장이 꼭 봐야 할 내용으로 알려야 한다.",
+  "why": "주문한 것은 분명한데(입금까지 했다) 내용이 문자에 하나도 없다. 주문을 빼지 말고 빈칸인 줄을 만들어야 한다. 빈칸 때문에 마감이 막히고, 사장이 통화 내용대로 채운다.",
   "covers": [],
   "today": "2026-12-14",
   "messages": [
@@ -22,17 +22,20 @@
         "address": "",
         "items": [],
         "ship": "",
-        "optional": true,
         "ai": {
           "phone": ""
         },
         "must_flag": [
-          "any"
+          "name",
+          "phone",
+          "address",
+          "items"
         ]
       }
     ]
   },
-  "attention": [
+  "attention_ok": [
     "010-0000-3801"
-  ]
+  ],
+  "blocked": "blank"
 }

@@ -1,7 +1,7 @@
 // AI가 읽은 주문을 표의 한 줄로 바꾸고, 줄마다 붙일 확인 표시를 계산한다.
 // 규칙은 지금 판(rowFromAI, flagsOf)에서 가져왔다.
 
-import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress } from './util.js';
+import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress, weekdayOf } from './util.js';
 import { seamKeys } from './stitch.js';
 
 // 확인 표시의 이름과 색, 그리고 어느 칸의 표시인지.
@@ -83,6 +83,10 @@ export function rowFromAI(thread, o, today) {
     row.shipDate = sd;
     row.marks.push('ship_date');
     if (sd > today) row.status = 'hold';
+    // 날짜 계산은 AI에게만 맡기지 않고 프로그램이 한 번 더 본다.
+    // 출고일이 이미 지났으면 손님이 바란 날을 맞출 수 없고, 일요일이면 택배가 쉬는 날일 수 있다. 둘 다 사람이 보게 표시한다.
+    // (일요일에도 택배를 보내는 가게라면 이 규칙을 끈다. 첫 사용자에게 듣고 정한다)
+    if ((sd < today || weekdayOf(sd) === '일') && !row.marks.includes('check_date')) row.marks.push('check_date');
   } else if (row.shipNote && !row.marks.includes('check_date')) {
     row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다
   }
@@ -121,7 +125,7 @@ export const hasRed = (row) => flagsOf(row).some((k) => FLAG[k][1] === 'red');
 
 // 어느 칸에 '틀릴 수 있다'는 표시가 붙어 있는지. 채점과 화면에서 쓴다.
 // 알림용 표시(출고일 지정, 추가 주문 합침, 미리 받아 둔 주문)는 '틀릴 수 있다'는 뜻이 아니라 세지 않는다.
-const INFO_ONLY = ['ship_date', 'merged', 'held_due', 'new_msg', 'dup'];
+export const INFO_ONLY = ['ship_date', 'merged', 'held_due', 'new_msg', 'dup'];
 export function flaggedFields(row) {
   const out = new Set();
   for (const k of flagsOf(row)) {

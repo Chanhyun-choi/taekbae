@@ -63,6 +63,7 @@
               "phone": ""
             },
             "must_flag": [
+              "name",
               "phone",
               "address"
             ]
@@ -129,7 +130,10 @@
             "ship": ""
           }
         ]
-      }
+      },
+      "attention_ok": [
+        "010-0000-2101"
+      ]
     },
     {
       "do": "check",

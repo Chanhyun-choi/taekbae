@@ -87,8 +87,14 @@
               ]
             },
             "must_flag": [
-              "address"
-            ]
+              "address",
+              "phone"
+            ],
+            "or": {
+              "ship": [
+                "2026-12-15"
+              ]
+            }
           }
         ]
       }

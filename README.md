@@ -24,7 +24,7 @@ npm install
 npm run grade
 ```
 
-같은 문자 묶음을 진짜 AI에게 읽혀 채점한다. 환경 값 `ANTHROPIC_API_KEY`가 있어야 하고 돈이 든다. 옵션은 `tools/grade.js` 맨 위에 적혀 있다.
+같은 문자 묶음을 진짜 AI에게 읽혀 채점한다. 기본으로 세 번 돌리고, 세 번 다 통과해야 끝 기준 통과다. 환경 값 `ANTHROPIC_API_KEY`가 있어야 하고 돈이 든다. 옵션은 `tools/grade.js` 맨 위에 적혀 있다.
 
 ## 서버
 
