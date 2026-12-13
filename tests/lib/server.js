@@ -170,6 +170,15 @@ export async function startServer() {
       await server.settle();
       return { res, params };
     };
+    // 주문 화면에서 손님 문자 묶음의 단추(넘기기 skip, 다시 읽기 reread, 봤어요 seen)를 누른다.
+    // 화면을 열어 그 단추에 실려 있는 값(손님 이름표와, 화면이 보여 준 문자의 이름표)을 그대로 보낸다.
+    // 화면에 그 단추가 없으면 손님 이름표만 보낸다 (단추 없이 요청만 보낸 경우를 흉내 낸다).
+    shop.pressThread = async (act, key, browser = shop.browser) => {
+      const page = await (await browser.get('/orders')).text();
+      const form = page.split('<form ').find((f) => f.startsWith(`method="post" action="/orders/thread/${act}"`) && f.includes(`name="key" value="${key}"`));
+      const fields = form ? Object.fromEntries([...form.split('</form>')[0].matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])) : { key };
+      return browser.post(`/orders/thread/${act}`, fields);
+    };
     // 이 가게에 쌓인 문자 (DB를 직접 본다)
     shop.stored = async () => (await proxy.env.DB.prepare('SELECT * FROM messages WHERE shop_id = ? ORDER BY at, rowid').bind(shop.id).all()).results;
     return shop;

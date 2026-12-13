@@ -116,7 +116,7 @@ test('글을 읽지 못하면 먼저 볼 것에 남는다. 다시 읽거나, 글
   assert.ok(manual.includes('갈치 2박스 보내주세요') && manual.includes(`name="key" value="${key}"`));
   // 다시 읽기
   ai();
-  const reread = await shop.browser.post('/orders/thread/reread', { key });
+  const reread = await shop.pressThread('reread', key);
   assert.match(reread.headers.get('Location'), /n=read&r=1&f=0/);
   html = await page(shop);
   assert.ok(cards(html).some((c) => c.includes('이순자') && c.includes('갈치 2')));
@@ -127,18 +127,30 @@ test('글을 읽지 못하면 먼저 볼 것에 남는다. 다시 읽거나, 글
   ai({ pasted: new Error('읽기 거절') });
   await other.browser.post('/orders/paste', { text: '저번이랑 같게 하나 더요' });
   const otherKey = section(await page(other), 'first').match(/name="key" value="(p[a-z0-9]+)"/)[1];
-  assert.equal((await other.browser.post('/orders/thread/skip', { key: otherKey })).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await other.pressThread('skip', otherKey)).headers.get('Location'), '/orders?n=skipped');
   assert.equal((await page(other)).includes('읽지 못한 문자 1명'), false);
 });
 
-test('빈 글은 받지 않고, 긴 글은 정해 둔 길이까지만 받는다', opts, async () => {
+test('빈 글은 받지 않는다. 너무 긴 글은 잘라서 받지 않고, 아무것도 넣지 않았다고 알린다', opts, async () => {
   const shop = await server.makeShop();
   ai();
   assert.equal((await shop.browser.post('/orders/paste', { text: '   \n  ' })).headers.get('Location'), '/orders?n=pasteempty');
   assert.equal((await shop.browser.post('/orders/paste', {})).headers.get('Location'), '/orders?n=pasteempty');
   assert.equal((await shop.stored()).length, 0);
-  await shop.browser.post('/orders/paste', { text: '갈치 '.repeat(1500) });
+  // 정해 둔 길이(4000자)까지는 그대로 받는다
+  await shop.browser.post('/orders/paste', { text: '가'.repeat(4000) });
   assert.equal((await shop.stored())[0].body.length, 4000);
+  // 그보다 길면 잘라서 받지 않는다. 자르면 뒤쪽의 주문이 말없이 빠진다.
+  const long = await shop.browser.post('/orders/paste', { text: `${'갈치 2 김영희 서울시 가나구 다라로 12\n'.repeat(200)}맨 끝 주문: 전복 1 박철수 부산시 마바구 사아로 7` });
+  assert.equal(long.headers.get('Location'), '/orders?n=pastelong');
+  assert.equal((await shop.stored()).length, 1, '긴 글은 한 글자도 넣지 않는다');
+  assert.equal(server.aiCalls.length, 1, '넣지 않은 글은 AI에게 보내지도 않는다');
+  const page = await (await shop.browser.get('/orders?n=pastelong')).text();
+  assert.ok(page.includes('붙여 넣은 글이 너무 길어요. 한 번에 4,000자까지 넣을 수 있어요. 아무것도 넣지 않았어요.'));
+  // 붙여 넣는 칸이 브라우저에서 글을 잘라 버리지 않는다 (maxlength가 있으면 붙여 넣을 때 말없이 잘린다)
+  const form = await (await shop.browser.get('/orders/new')).text();
+  assert.match(form, /<textarea name="text" rows="7" required>/);
+  assert.ok(form.includes('한 번에 4,000자까지 넣을 수 있어요'));
   // 터무니없이 긴 글은 아무것도 하지 않고 그렇다고 알린다
   const huge = await shop.browser.post('/orders/paste', { text: '가'.repeat(30000) });
   assert.equal(huge.status, 413);
@@ -168,7 +180,7 @@ test('붙여 넣은 글은 다른 가게에 보이지 않는다. 로그인 없�
   assert.equal((await b.stored()).length, 0);
   // 다른 가게가 그 글의 이름표를 알아도 건드릴 수 없다
   const key = (await a.stored())[0].from_no;
-  assert.equal((await b.browser.post('/orders/thread/skip', { key })).headers.get('Location'), '/orders?n=gone');
+  assert.equal((await b.pressThread('skip', key)).headers.get('Location'), '/orders?n=gone');
   assert.equal((await page(b, `/orders/new?from=${key}`)).includes('갈치 2박스'), false);
   // 로그인 없이, 다른 사이트에서
   assert.equal((await server.browser().post('/orders/paste', { text: '몰래 넣는 글' })).status, 401);

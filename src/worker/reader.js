@@ -27,11 +27,15 @@ export const autoRetry = (now) => (thread, last) => !last || !last.failed || ((l
 // 예약 실행이 읽을 것이 있는 가게를 질의 한 번으로 찾는다. 기다린 지 오래된 가게부터 돌려준다.
 // (가게마다 자료를 꺼내 확인하면 가게 수만큼 질의가 든다. 무료 요금제는 요청 하나에 DB 질의가 50번까지다)
 // 읽을 것: 마감 전 문자 가운데 그 손님의 읽기 기록이 없거나, 읽은 뒤에 온 문자거나, 실패했는데 다시 물을 차례인 것.
+// (붙여 넣은 글과 캡처는 넣는 그 요청에서 바로 읽혀서 받은 시각과 읽은 시각이 같다. 같은 시각이면 읽은 것으로 친다.
+//  문자는 같은 시각이어도 읽을 것으로 친다. 읽은 바로 그 순간에 도착한 문자를 놓치지 않으려는 것이다)
 export async function shopsToRead(env, now) {
   const rows = (await env.DB.prepare(
     `SELECT m.shop_id, MIN(m.received_at) AS first FROM messages m
      LEFT JOIN reads r ON r.shop_id = m.shop_id AND r.thread_key = m.from_no
-     WHERE m.settled = 0 AND (r.thread_key IS NULL OR r.at <= m.received_at OR (r.failed <> '' AND r.tries < ? AND r.at <= ?))
+     WHERE m.settled = 0 AND (r.thread_key IS NULL
+       OR r.at < m.received_at OR (r.at = m.received_at AND m.source NOT IN ('paste', 'shot'))
+       OR (r.failed <> '' AND r.tries < ? AND r.at <= ?))
      GROUP BY m.shop_id ORDER BY first`,
   ).bind(AUTO_TRIES, now - AUTO_WAIT_MS).all()).results;
   return rows.map((r) => r.shop_id);
@@ -54,12 +58,12 @@ function aiOf(env, shop) {
 //   only      읽을 손님을 고르는 함수 (예약 실행은 autoRetry를 넣는다. 화면에서 누른 읽기는 넣지 않아 전부 다시 읽는다)
 //   have      방금 올린 캡처 사진들 (문자 id → 사진들). 올린 바로 뒤에 읽을 때 R2에서 다시 꺼내지 않게 넘긴다.
 // 돌려주는 값: { asked(AI에게 물은 손님 수), read(읽은 손님 수), failed(못 읽은 손님 수), stale(그사이 새 문자가 와서 버린 답),
-//               left(아직 안 읽은 손님 수), nokey(AI 키가 없음), badkey(AI 키가 거절됨) }
+//               rows(새로 생긴 주문 줄 수), left(아직 안 읽은 손님 수), nokey(AI 키가 없음), badkey(AI 키가 거절됨) }
 export async function readPending(env, shopId, now, { limit = 12, parallel = 5, only, have } = {}) {
   const loaded = await loadShop(env, shopId, now);
   if (!loaded) return null;
   const waiting = pendingThreads(loaded.state).length;
-  const none = { asked: 0, read: 0, failed: 0, stale: 0 };
+  const none = { asked: 0, read: 0, failed: 0, stale: 0, rows: 0 };
   if (!waiting) return { ...none, left: 0 };
   const ai = aiOf(env, loaded.shop);
   // 키가 없으면 읽지 않고 그대로 둔다. '읽지 못한 문자'로 적어 버리면 키를 넣은 뒤에도 실패 표시가 남는다.
@@ -75,7 +79,7 @@ export async function readPending(env, shopId, now, { limit = 12, parallel = 5, 
   // 2. 그때의 자료를 새로 꺼내 반영한다. 묻는 사이에 새 문자가 온 손님의 답은 버려지고 다음에 다시 읽힌다.
   const done = await mutate(env, shopId, now, (state) => {
     const res = applyAnswers(state, usable, now);
-    return { read: res.read, failed: res.failed, stale: res.stale, left: pendingSplit(state).unread.length };
+    return { read: res.read, failed: res.failed, stale: res.stale, rows: res.added.length, left: pendingSplit(state).unread.length };
   });
   return done ? { asked: answers.length, ...done.out, ...(badkey ? { badkey: true } : {}) } : null;
 }

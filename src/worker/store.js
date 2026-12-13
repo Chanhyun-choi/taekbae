@@ -17,7 +17,7 @@ import { addDays, dayOf } from '../core/util.js';
 const ROWS_PER_STMT = 50; // 주문 줄을 한 번에 몇 개씩 묶어 싣는지
 
 // 가게의 주문 자료를 DB에서 꺼내 규칙이 쓰는 모양(state)으로 만든다. 가게가 없으면 null.
-// 질의 여섯 개를 한 묶음으로 보낸다. 한 순간의 모습이 꺼내지고, DB 질의도 한 번으로 센다.
+// 질의 일곱 개를 한 묶음으로 보낸다. 한 순간의 모습이 꺼내지고, DB 질의도 한 번으로 센다.
 export async function loadShop(env, shopId, now) {
   const today = dayOf(now);
   const res = await env.DB.batch([
@@ -34,6 +34,11 @@ export async function loadShop(env, shopId, now) {
     env.DB.prepare(`SELECT cust_key, entries FROM book WHERE shop_id = ? AND (
       cust_key IN (SELECT from_no FROM messages WHERE shop_id = ? AND settled = 0)
       OR cust_key IN (SELECT json_extract(data, '$.custKey') FROM orders WHERE shop_id = ? AND exported = 0))`).bind(shopId, shopId, shopId),
+    // 그제보다 앞서 내보낸 줄의 간추린 모습. 붙여 넣은 글이나 올린 캡처가 마감 전일 때만 꺼낸다(그럴 때가 아니면 빈 답이다).
+    // 그런 글에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉬워서, 보관 중인 내보낸 줄 전체와 견준다.
+    env.DB.prepare(`SELECT json_extract(data, '$.items') AS items, json_extract(data, '$.phone') AS phone, json_extract(data, '$.address') AS address
+      FROM orders WHERE shop_id = ? AND exported = 1 AND exported_on < ?
+      AND EXISTS (SELECT 1 FROM messages WHERE shop_id = ? AND settled = 0 AND source IN ('paste', 'shot'))`).bind(shopId, addDays(today, -1), shopId),
   ]);
   const shop = res[0].results[0];
   if (!shop) return null;
@@ -56,6 +61,7 @@ export async function loadShop(env, shopId, now) {
     if (r.tries) state.reads[r.thread_key].tries = r.tries;
   }
   for (const b of res[5].results) state.book[b.cust_key] = JSON.parse(b.entries);
+  state.sentOld = res[6].results.map((r) => ({ items: r.items || '', phone: r.phone || '', address: r.address || '' }));
   state.nextRowId = shop.next_row_id;
   state.readNo = shop.read_no;
   state.closeNo = shop.close_no;

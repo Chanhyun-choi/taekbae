@@ -74,7 +74,7 @@ test('읽지 못한 문자를 보면서 주문을 넣으면, 그 문자 카드�
   assert.ok(page.includes('읽지 못한 문자 1명'));
 
   // 다 넣었어요
-  assert.equal((await shop.browser.post('/orders/thread/skip', { key: keyB })).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
   page = await shop.page();
   assert.equal(section(page, 'first').includes(B.Body), false);
   assert.equal(page.includes('주문이 없다고 읽은 문자'), false, '주문을 넣은 문자는 주문 없는 문자로 가지 않는다');
@@ -100,7 +100,7 @@ test('아직 안 읽은 문자를 보면서 넣어도 같다. "다 넣었어요"
   assert.equal(res.headers.get('Location'), `/orders?n=addedopen#t${keyB}`);
   const card = cardOf(section(await page(), 'first'), B.Body);
   assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
-  assert.equal((await shop.browser.post('/orders/thread/skip', { key: keyB })).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
   assert.match(await page(), /대한통운 파일 만들기 \(1건\)/);
   assert.equal(server.aiCalls.length, 0);
 });
@@ -117,6 +117,7 @@ test('꼭 봐야 할 문자는 "봤어요"를 누를 때까지 남는다. 파일
   const shop = await shopWith([A, Q], { [keyA]: answer([order()]), [keyQ]: answer([], { attention: '받은 꽃게가 녹았다고 해요' }) });
   let page = await shop.page();
   assert.ok(cardOf(section(page, 'first'), Q.Body).includes('꼭 봐 주세요: 받은 꽃게가 녹았다고 해요'));
+  assert.ok(cardOf(section(page, 'first'), Q.Body).includes('action="/orders/thread/seen"'), '봤어요 단추가 있다');
   // 파일 만들기 칸에서도 한 번 더 알린다. 파일을 막지는 않는다.
   assert.ok(section(page, 'close').includes('사장님이 봐야 할 문자 1건'));
   assert.equal((await shop.close()).headers.get('Location'), '/orders/done/1?new=1');
@@ -126,15 +127,16 @@ test('꼭 봐야 할 문자는 "봤어요"를 누를 때까지 남는다. 파일
   let card = cardOf(section(page, 'first'), Q.Body);
   assert.ok(card.includes('꼭 봐 주세요: 받은 꽃게가 녹았다고 해요'), '파일을 만들었다고 답이 필요한 문자가 사라지면 안 된다');
   assert.ok(card.includes('지난 문자') && card.includes('href="sms:01000000103"'));
+  assert.ok(card.includes('action="/orders/thread/seen"'), '파일을 만든 뒤에도 봤어요 단추가 있다');
   assert.match(page, /먼저 볼 것 <b>1<\/b>/);
 
   // 다른 가게가 같은 번호로 눌러도 이 가게의 알림은 그대로다
   const other = await shopWith([{ ...A, MessageId: 'wa9' }], { [keyA]: answer([order()]) });
-  assert.equal((await other.browser.post('/orders/thread/seen', { key: keyQ })).headers.get('Location'), '/orders?n=gone');
+  assert.equal((await other.pressThread('seen', keyQ)).headers.get('Location'), '/orders?n=gone');
   assert.ok((await shop.page()).includes('꼭 봐 주세요'));
 
   // 봤어요
-  assert.equal((await shop.browser.post('/orders/thread/seen', { key: keyQ })).headers.get('Location'), '/orders?n=seen');
+  assert.equal((await shop.pressThread('seen', keyQ)).headers.get('Location'), '/orders?n=seen');
   page = await shop.page();
   assert.equal(page.includes('꼭 봐 주세요'), false);
   assert.equal(page.includes('먼저 볼 것'), false);
@@ -157,14 +159,14 @@ test('꼭 봐야 할 문자의 손님이 새 문자를 보내면 옛 알림은 �
 
 test('파일을 만들기 전에 "봤어요"를 누른 문자는 주문이 없다고 읽은 문자로 내려간다 (원문은 계속 보인다)', opts, async () => {
   const shop = await shopWith([Q], { [keyQ]: answer([], { attention: '받은 꽃게가 녹았다고 해요' }) });
-  assert.equal((await shop.browser.post('/orders/thread/seen', { key: keyQ })).headers.get('Location'), '/orders?n=seen');
+  assert.equal((await shop.pressThread('seen', keyQ)).headers.get('Location'), '/orders?n=seen');
   const page = await shop.page();
   assert.equal(page.includes('꼭 봐 주세요'), false);
   assert.ok(section(page, 'noorder').includes(Q.Body));
   // 파일 만들기 칸은 주문이 없다고 읽은 문자를 한 번 보라고 알린다
   assert.ok(section(page, 'close').includes('주문이 없다고 읽은 문자'));
   // 알릴 것이 없는 문자에 눌러도 아무 일도 없다
-  assert.equal((await shop.browser.post('/orders/thread/seen', { key: keyQ })).headers.get('Location'), '/orders?n=gone');
+  assert.equal((await shop.pressThread('seen', keyQ)).headers.get('Location'), '/orders?n=gone');
 });
 
 /* ---------- 확인 표시의 까닭 ---------- */
@@ -181,7 +183,7 @@ test('나뉘어 온 자리가 주소 안에 있으면 그 자리를 보여 준�
   assert.ok(card.includes('주소 확인 필요') && card.includes('주소가 맞아요'));
   // 어디를 봐야 하는지: 나뉜 자리의 앞뒤 글자를 보여 준다
   assert.ok(card.includes('나뉜 자리가 주소 안에 있어요'), '주소 확인 표시의 까닭이 적혀 있지 않다');
-  assert.ok(card.includes('마바로 12') && card.includes('3번길 45'));
+  assert.match(card, /마바로 12(&quot;|") 다음이 (&quot;|")3번길 45 하늘아…/, '나뉜 자리의 앞 글과 뒤 글을 차례로 보여 준다');
   assert.ok(card.includes('읽은 방법: 긴 문자 한 통으로 읽음'));
   // 맞다고 확인하면 표시도, 까닭도, 읽은 방법도 거둔다 (아직 덜 된 줄처럼 보이지 않게)
   await shop.browser.post('/orders/1/ok', { mark: 'addr_unclear' });
@@ -253,6 +255,10 @@ test('문자함: 이어 붙인 문자가 있으면 건수 옆에 알리고, 지�
   let page = await text(await shop.browser.get('/'));
   assert.match(page, /받은 문자 3건 \(길어서 나뉘어 온 문자는 이어 붙여서 2통으로 보여요\)/);
   assert.ok(page.includes('빠진 문자가 없는지 통신 업체와 맞춰 본 때: 아직 맞춰 보지 않았어요'));
+  // 붙여 넣은 글은 받은 문자가 아니다. 글이 하나 들어와도 이어 붙인 알림의 통 수는 그대로다.
+  aiBy({});
+  await shop.browser.post('/orders/paste', { text: '카톡 주문: 대하 1키로 최가을 대전시 가나구 다라로 9' });
+  assert.match(await text(await shop.browser.get('/')), /받은 문자 3건 \(길어서 나뉘어 온 문자는 이어 붙여서 2통으로 보여요\)/);
   // 이어 붙인 문자가 없으면 건수만 적는다
   const plain = await server.makeShop();
   await plain.hook({ Body: '입금했습니다', Timestamp: at(30) });

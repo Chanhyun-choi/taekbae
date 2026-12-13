@@ -9,6 +9,19 @@ export const clean = (v) => (v == null ? '' : String(v)).trim();
 // 숫자만 남긴다 (전화번호를 견줄 때 쓴다)
 export const digitsOf = (v) => clean(v).replace(/\D/g, '');
 
+// 긴 글을 가리키는 짧은 이름표. 글이 한 글자라도 다르면 값이 달라진다.
+// 화면이 보여 준 것을 단추에 실어 보냈다가, 누른 순간의 것과 같은지 견주는 데 쓴다. 비밀 값을 만드는 데는 쓰지 않는다.
+export function tagOf(text) {
+  const t = String(text);
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+
 /* ---------- 전화번호 ---------- */
 
 // 통신 업체가 보내는 번호(+821000000001)를 우리가 쓰는 숫자(01000000001)로 바꾼다
@@ -60,6 +73,13 @@ export const dayOf = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
 export const timeOf = (ms) => new Date(ms + KST).toISOString().slice(11, 16);
 // 날짜 글자(YYYY-MM-DD)의 요일
 export const weekdayOf = (day) => WEEK[new Date(`${day}T00:00:00Z`).getUTCDay()];
+// 달력에 있는 날짜인지 (2027-02-30이나 2026-13-45 같은 것을 거른다. 모양만 보면 이런 날짜가 그대로 지나간다)
+export function isRealDay(day) {
+  const d = clean(day);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const ms = Date.parse(`${d}T00:00:00Z`);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === d;
+}
 // 날짜 글자에 며칠을 더한다
 export const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 // AI와 사람에게 보여 줄 시각: 2026-12-14(월) 10:02

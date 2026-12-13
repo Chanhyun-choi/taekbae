@@ -1,7 +1,7 @@
 // AI가 읽은 주문을 표의 한 줄로 바꾸고, 줄마다 붙일 확인 표시를 계산한다.
 // 규칙은 지금 판(rowFromAI, flagsOf)에서 가져왔다.
 
-import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress, weekdayOf } from './util.js';
+import { clean, digitsOf, formatPhone, isValidPhone, looksLikeAddress, weekdayOf, isRealDay } from './util.js';
 import { seamKeys } from './stitch.js';
 
 // 확인 표시의 이름과 색, 그리고 어느 칸의 표시인지.
@@ -25,6 +25,8 @@ export const FLAG = {
   dup: ['중복 가능', 'yellow', '*'],
   maybe_same: ['이미 받아 둔 주문일 수 있음', 'red', '*'],
   maybe_sent: ['이미 내보낸 주문일 수 있음', 'red', '*'],
+  // 사장이 뺀 주문과 비슷한 줄이 다시 읽혀 나왔다. 뺀 주문이 표시 없이 되살아나지 않게 한다.
+  maybe_dropped: ['뺀 주문과 비슷함', 'red', '*'],
   stitch_unsure: ['문자 조각 순서 확인 필요', 'red', '*'],
   new_msg: ['이 손님의 새 문자 있음', 'yellow', '*'],
   ship_date: ['출고일 지정', 'blue', 'ship'],
@@ -33,13 +35,13 @@ export const FLAG = {
 };
 
 // 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
-export const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'stitch_unsure', 'new_msg'];
+export const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure', 'new_msg'];
 // 프로그램만 붙일 수 있는 표시. AI 답에 들어 있어도 받지 않는다.
-const PROGRAM_ONLY = ['maybe_same', 'maybe_sent', 'held_due', 'stitch_unsure', 'new_msg', 'phone_from_sender', 'addr_from_memory', 'ship_date'];
+const PROGRAM_ONLY = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'held_due', 'stitch_unsure', 'new_msg', 'phone_from_sender', 'addr_from_memory', 'ship_date'];
 // 칸의 모양을 보고 프로그램이 붙이지만, 사람이 '이대로 맞다'고 확인하면 거둘 수 있는 표시
 export const CONFIRMABLE = ['addr_short', 'phone_invalid'];
 // 남아 있으면 내보내기를 막는 표시 (같은 주문이 두 번 나가거나 뒤섞인 글로 나가는 것을 막는다)
-export const BLOCKING = ['maybe_same', 'maybe_sent', 'stitch_unsure'];
+export const BLOCKING = ['maybe_same', 'maybe_sent', 'maybe_dropped', 'stitch_unsure'];
 
 // 처음 읽힌 그대로의 값을 한 줄 글자로 만든다.
 // 사람이 칸을 고친 뒤에 같은 문자를 다시 읽어도, 이 값이 같으면 같은 주문으로 알아본다.
@@ -53,6 +55,7 @@ export function newRow(extra) {
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, exportedOn: '',
     dup: false, maybeOf: 0,
+    droppedOf: 0,    // '뺀 주문과 비슷함'이 가리키는 뺀 줄의 번호
     orig: '',        // 처음 읽힌 그대로의 값
     readNo: 0,       // 몇 번째 읽기에서 나온 줄인지
     open: false,     // 이 줄을 만든 문자가 아직 마감 전인지 (마감 전이면 같은 문자를 다시 읽을 수 있다)
@@ -68,10 +71,12 @@ export function newRow(extra) {
 //   today   오늘 날짜 YYYY-MM-DD (한국 날짜)
 export function rowFromAI(thread, o, today) {
   const row = newRow({ threadKey: thread.key, custKey: isValidPhone(thread.phone) ? digitsOf(thread.phone) : '', source: 'ai' });
-  row.items = clean(o.items);
-  row.name = clean(o.recipient_name);
+  // 품목과 이름에 줄바꿈이 섞여 오면 한 칸으로 줄인다 (엑셀 칸 안에서 줄이 갈리지 않게)
+  row.items = clean(o.items).replace(/\s*\n\s*/g, ' ');
+  row.name = clean(o.recipient_name).replace(/\s*\n\s*/g, ' ');
   row.address = clean(o.address).replace(/\s*\n\s*/g, ' ');
-  row.boxes = Math.max(1, parseInt(o.box_count, 10) || 1);
+  // 박스 수는 1부터 99까지만 받는다 (사람이 고치는 칸과 같은 범위. AI가 엉뚱하게 큰 수를 적어도 그대로 나가지 않게)
+  row.boxes = Math.min(99, Math.max(1, parseInt(o.box_count, 10) || 1));
   row.nickname = clean(o.nickname);
   row.shipNote = clean(o.ship_note);
   row.reason = clean(o.reason);
@@ -83,7 +88,8 @@ export function rowFromAI(thread, o, today) {
   else if (isValidPhone(thread.phone)) { row.phone = formatPhone(thread.phone); row.marks.push('phone_from_sender'); }
   // 출고일이 지정된 주문: 날짜가 오늘보다 뒤면 그날까지 맡아 둔다 (코드 안에서는 이 상태를 hold라고 부른다)
   const sd = clean(o.ship_date);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(sd)) {
+  // 달력에 있는 날짜만 받는다. 2월 30일 같은 없는 날짜는 출고일로 쓰지 않고 사람이 보게 표시한다.
+  if (isRealDay(sd)) {
     row.shipDate = sd;
     row.marks.push('ship_date');
     if (sd > today) row.status = 'hold';
@@ -91,8 +97,8 @@ export function rowFromAI(thread, o, today) {
     // 출고일이 이미 지났으면 손님이 바란 날을 맞출 수 없고, 일요일이면 택배가 쉬는 날일 수 있다. 둘 다 사람이 보게 표시한다.
     // (일요일에도 택배를 보내는 가게라면 이 규칙을 끈다. 첫 사용자에게 듣고 정한다)
     if ((sd < today || weekdayOf(sd) === '일') && !row.marks.includes('check_date')) row.marks.push('check_date');
-  } else if (row.shipNote && !row.marks.includes('check_date')) {
-    row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다
+  } else if ((sd || row.shipNote) && !row.marks.includes('check_date')) {
+    row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다 (AI가 적은 날짜가 달력에 없는 날인 것도 같다)
   }
   // 쪼개져 온 문자를 이어 붙인 자리가 주소에 걸리면 주소에 확인 표시를 붙인다 (이음 자리에서 빈칸이 빠졌을 수 있다)
   const addr = row.address.replace(/\s/g, '');
@@ -146,4 +152,6 @@ export const hasBlank = (r) => !clean(r.items) || !clean(r.name) || !clean(r.pho
 
 // 대한통운 접수 파일의 한 줄 (엑셀 만들기는 4단계에서 붙인다. 여기서는 칸의 값만 정한다)
 export const EXPORT_HEADERS = ['품목명', '받는분성명', '받는분전화번호', '받는분주소(전체, 분할)', '박스수량'];
-export const exportLine = (r) => [clean(r.items), clean(r.name), formatPhone(r.phone), clean(r.address).replace(/\s+/g, ' '), Number(r.boxes) || 1];
+// 칸 안의 줄바꿈과 겹친 빈칸은 한 칸으로 줄인다 (엑셀 칸 안에서 줄이 갈리면 접수 사이트가 다르게 읽을 수 있다)
+const oneLine = (v) => clean(v).replace(/\s+/g, ' ');
+export const exportLine = (r) => [oneLine(r.items), oneLine(r.name), formatPhone(r.phone), oneLine(r.address), Number(r.boxes) || 1];

@@ -174,7 +174,7 @@ test('읽지 못한 캡처는 먼저 볼 것에 남고, 다시 읽히거나 사�
   assert.ok(manual.includes('<h2>올린 캡처</h2>') && manual.includes(`src="/m/${stored.id}/0"`) && manual.includes(`name="key" value="${stored.from_no}"`));
   // 다시 읽기: 이번에는 사진을 보관소에서 꺼내 AI에게 보낸다
   ai();
-  const again = await shop.browser.post('/orders/thread/reread', { key: stored.from_no });
+  const again = await shop.pressThread('reread', stored.from_no);
   assert.match(again.headers.get('Location'), /^\/orders\?n=read&r=1&f=0/);
   assert.deepEqual(imagesIn(server.aiCalls[0].payload).map((i) => [i.source.media_type, i.source.data]), [['image/png', Buffer.from(a).toString('base64')]]);
   assert.equal((await orderRows(shop)).length, 1);
@@ -182,7 +182,7 @@ test('읽지 못한 캡처는 먼저 볼 것에 남고, 다시 읽히거나 사�
   ai({ shots: new Error('시험용 오류') });
   await upload(shop.browser, [pic(22)]);
   const second = (await shop.stored()).find((m) => m.id !== stored.id);
-  assert.equal((await shop.browser.post('/orders/thread/skip', { key: second.from_no })).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', second.from_no)).headers.get('Location'), '/orders?n=skipped');
   html = await page(shop);
   assert.equal(html.includes('올린 캡처를 읽지 못했어요'), false);
   assert.ok((await page(shop, '/')).includes(`/m/${second.id}/0`));
@@ -196,7 +196,7 @@ test('보관소에서 사진이 사라진 캡처는 주문 없음으로 넘어�
   // 두 장 가운데 한 장만 사라져도 같다 (남은 한 장만 읽히면 주문이 빠질 수 있다)
   await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 1));
   ai({ shots: answer([]) });
-  await shop.browser.post('/orders/thread/reread', { key: stored.from_no });
+  await shop.pressThread('reread', stored.from_no);
   assert.equal(server.aiCalls.length, 0); // 사진 없이 AI에게 묻지 않는다
   const html = await page(shop);
   assert.ok(html.includes('올린 캡처를 읽지 못했어요') && html.includes('캡처를 다시 올려 주세요'));
@@ -213,7 +213,7 @@ test('올린 캡처는 다른 가게에 보이지 않는다. 로그인 없이, �
   // 다른 가게는 사진 주소와 이름표를 알아도 볼 수도 건드릴 수도 없다
   assert.equal((await b.browser.get(`/m/${stored.id}/0`)).status, 404);
   for (const path of ['/', '/orders']) assert.equal((await page(b, path)).includes(stored.id), false);
-  assert.equal((await b.browser.post('/orders/thread/skip', { key: stored.from_no })).headers.get('Location'), '/orders?n=gone');
+  assert.equal((await b.pressThread('skip', stored.from_no)).headers.get('Location'), '/orders?n=gone');
   assert.equal((await page(b, `/orders/new?from=${stored.from_no}`)).includes(stored.id), false);
   // 로그인 없이 사진을 열 수 없다
   assert.notEqual((await server.browser().get(`/m/${stored.id}/0`)).status, 200);

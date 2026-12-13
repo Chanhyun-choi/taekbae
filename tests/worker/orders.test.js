@@ -194,7 +194,7 @@ test('화면에서 보지 않은 줄은 파일로 나가지 않는다', opts, as
   const res = await shop.browser.post('/orders/close', form);
   assert.equal(res.headers.get('Location'), '/orders?b=changed');
   assert.equal((await exportsOf(shop)).length, 0);
-  assert.match(await text(await shop.browser.get('/orders?b=changed')), /파일을 만들지 않았어요\. 그사이 주문 목록이 바뀌었어요/);
+  assert.match(await text(await shop.browser.get('/orders?b=changed')), /파일을 만들지 않았어요\. 그사이 새 문자가 왔거나 주문 목록이 바뀌었어요/);
   // 다른 기기에서 줄을 고친 경우도 같다
   const form2 = closeForm(await shop.page());
   await other.post('/orders/1/edit', { items: '갈치 5' });
@@ -233,12 +233,15 @@ test('읽지 못한 문자가 있으면 마감이 막힌다. 다시 읽거나, �
   assert.ok(page.includes('읽지 못한 문자 1명'));
   assert.equal(page.includes('name="seen"'), false, '막혀 있을 때는 마감 단추가 눌리지 않는다');
   // 단추를 거치지 않고 요청을 보내도 서버가 막는다
-  const forced = await shop.browser.post('/orders/close', { at: '0', seen: (await import('../../src/worker/orders.js')).seenOf((await orderRows(shop)).map((r) => r.data)) });
+  // (화면이 실어 주는 이름표를 그대로 지어내서 보낸다)
+  const { seenOf } = await import('../../src/worker/orders.js');
+  const { loadShop } = await import('../../src/worker/store.js');
+  const forced = await shop.browser.post('/orders/close', { at: '0', seen: seenOf((await loadShop(server.env, shop.id, Date.now())).state) });
   assert.equal(forced.headers.get('Location'), '/orders?b=failed#close');
   assert.equal((await exportsOf(shop)).length, 0);
   // 다시 읽기: 이번에는 읽힌다
   aiBy({ [keyB]: answer([orderB]) });
-  const again = await shop.browser.post('/orders/thread/reread', { key: keyB });
+  const again = await shop.pressThread('reread', keyB);
   assert.equal(again.headers.get('Location'), '/orders?n=read&r=1&f=0&l=0');
   assert.deepEqual(server.aiCalls.map((c) => c.key), [keyB], '다시 읽기는 그 손님만 읽는다');
   page = await shop.page();
@@ -246,7 +249,7 @@ test('읽지 못한 문자가 있으면 마감이 막힌다. 다시 읽거나, �
 
   // 넘기기: 끝내 못 읽는 문자는 사장이 직접 보고 넘긴다
   const shop2 = await shopWith([A, B], { [keyA]: answer([order()]), [keyB]: new Error('거절') });
-  assert.equal((await shop2.browser.post('/orders/thread/skip', { key: keyB })).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop2.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
   page = await shop2.page();
   assert.match(page, /대한통운 파일 만들기 \(1건\)/);
   assert.ok(section(page, 'noorder').includes(B.Body), '넘긴 문자도 원문은 계속 보인다');
@@ -432,7 +435,7 @@ test('AI 키가 없거나 틀리면 문자를 읽지 못한 것으로 굳히지 
     assert.ok(page.includes('아직 안 읽은 새 문자 1명'));
     // 사장이 직접 보고 주문을 넣은 뒤 넘기면 나간다
     await shop.browser.post('/orders/new', { key: keyA, items: '갈치 2', name: '김영희', phone: '010-0000-0101', address: '서울시 가나구 다라로 12 301호' });
-    await shop.browser.post('/orders/thread/skip', { key: keyA });
+    await shop.pressThread('skip', keyA);
     page = await text(await shop.browser.get('/orders'));
     assert.match(page, /대한통운 파일 만들기 \(1건\)/);
   } finally {

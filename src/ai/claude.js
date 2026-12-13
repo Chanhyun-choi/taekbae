@@ -46,7 +46,13 @@ export function makeClaude({ model, effort = 'medium', apiKey, baseURL = 'https:
       if (e instanceof Anthropic.NotFoundError) throw new ReadError('auth', `모델 이름이 맞지 않아요 (${model}).`);
       if (e instanceof Anthropic.RateLimitError) throw new ReadError('retry', '요청이 잠깐 밀렸어요. 조금 뒤에 다시 읽어 주세요.');
       if (e instanceof Anthropic.APIConnectionError) throw new ReadError('network', 'AI에 연결하지 못했어요.');
-      if (e instanceof Anthropic.APIError) throw new ReadError('api', `요청이 거절됐어요 (${e.status}). ${e.message}`);
+      // AI 쪽이 잠깐 고장 났거나 너무 바쁜 것(500번대)은 문자의 잘못이 아니다. 조금 뒤에 다시 읽으면 된다.
+      if (e instanceof Anthropic.APIError && e.status >= 500) throw new ReadError('retry', 'AI가 잠깐 답하지 못했어요. 조금 뒤에 다시 읽어 주세요.');
+      // 그 밖의 거절. AI가 보낸 영어 설명은 화면에 내지 않고 번호만 적는다 (자세한 것은 서버 기록으로 남긴다. 손님 글은 들어 있지 않다)
+      if (e instanceof Anthropic.APIError) {
+        console.log(`AI 요청이 거절됨 (${e.status}): ${String(e.message || '').slice(0, 200)}`);
+        throw new ReadError('api', `AI가 이 요청을 받지 않았어요 (오류 번호 ${e.status}). 계속되면 관리자에게 알려 주세요.`);
+      }
       throw e;
     }
   };

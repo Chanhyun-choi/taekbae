@@ -15,8 +15,10 @@ export const itemWords = (v) => clean(v)
 
 // 두 품목이 비슷한지: 한쪽이 비었거나, 한쪽이 다른 쪽에 들어 있거나, 글자가 4분의 3 넘게 겹치면 비슷하다고 본다.
 // 글자 순서가 달라도 같은 물건으로 본다.
-export function likeItems(a, b) {
-  const x = itemWords(a), y = itemWords(b);
+export const likeItems = (a, b) => likeText(itemWords(a), itemWords(b));
+
+// 두 글이 비슷한지: 한쪽이 비었거나, 한쪽이 다른 쪽에 들어 있거나, 짧은 쪽 글자의 4분의 3 넘게가 긴 쪽에 있으면 비슷하다고 본다.
+function likeText(x, y) {
   if (!x || !y || x.includes(y) || y.includes(x)) return true;
   const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
   const pool = [...longer];
@@ -51,3 +53,9 @@ export function maybeSent(x, r) {
   return likeItems(x.items, r.items)
     && ((pd.length >= 9 && digitsOf(x.phone) === pd) || (ad.length >= 8 && addrKey(x.address) === ad));
 }
+
+// 새로 읽힌 줄 r이 사장이 뺀 줄 x를 다시 읽은 것일 수 있는지: 같은 주문 판정에 더해 주소도 비슷해야 한다.
+// (한 손님이 두 곳으로 보낸 주문 가운데 한 곳을 뺐을 때, 남은 곳의 줄까지 걸리지 않게 주소를 같이 본다)
+// 뺀 줄은 지금 주소와 처음 읽힌 주소 둘 다와 견준다.
+export const maybeDropped = (x, r, today) => maybeSame(x, r, today)
+  && (likeText(addrKey(x.address), addrKey(r.address)) || likeText(addrKey(String(x.orig || '').split('|')[1] || ''), addrKey(r.address)));

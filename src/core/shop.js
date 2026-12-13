@@ -10,11 +10,11 @@
 // 주문 줄의 한살이
 //   오늘 보낼 줄(today) / 맡아 둔 줄(hold: 출고일이 뒤이거나 사장이 보류함) / 뺀 줄(drop) → 내보내면 exported
 
-import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays, isPasted } from './util.js';
+import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays, isPasted, tagOf } from './util.js';
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
 import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
-import { maybeSame, maybeSent } from './dedupe.js';
+import { maybeSame, maybeSent, maybeDropped } from './dedupe.js';
 
 /* ---------- 가게 자료 ---------- */
 
@@ -27,6 +27,9 @@ export function newShop(cfg) {
     rows: [],      // 주문 줄
     book: {},      // 단골 주소록: 보낸 번호 → [{ name, phone, address, date }] (최근 것부터, 많아야 3개)
     reads: {},     // 손님별 마지막 읽기: { sig(읽은 새 문자들의 이름표), failed(실패 이유), summary, attention }
+    // 그제보다 앞서 내보낸 줄의 간추린 모습({ items, phone, address }). 서버가 필요할 때만 따로 꺼내 채운다.
+    // 붙여 넣은 글과 캡처에서 나온 줄을 견줄 때만 쓴다 (메모리에서 돌 때는 rows에 다 들어 있어 비어 있다).
+    sentOld: [],
     seq: 0, nextRowId: 1, readNo: 0, closeNo: 0,
   };
 }
@@ -101,6 +104,10 @@ export function threadsOf(state) {
 // 손님의 새 문자들을 가리키는 이름표. 새 문자가 더 오면 이 값이 달라져서 다시 읽게 된다.
 export const sigOf = (thread) => thread.msgs.filter((m) => m.isNew).flatMap((m) => m.ids).join(',');
 
+// 화면이 손님 문자 묶음에 대해 보여 준 것의 이름표: 마감 전 문자들과, 읽은 기록에 적힌 '꼭 봐야 할 내용'.
+// 넘기기와 봤어요 단추에 실어 보냈다가, 누른 순간의 것과 다르면(그사이 새 문자가 왔거나 다시 읽혔으면) 하지 않는다.
+export const shownTag = (state, thread) => tagOf(`${sigOf(thread)}|${(state.reads[thread.key] || {}).attention || ''}`);
+
 // 읽어야 할 손님들: 새 문자가 있는데 아직 안 읽었거나, 읽은 뒤에 새 문자가 더 왔거나, 지난번 읽기가 실패한 경우
 export function pendingThreads(state) {
   return threadsOf(state).filter((t) => {
@@ -135,7 +142,10 @@ export function pendingSplit(state) {
 // 돌려주는 값: 손님마다 { key, sig, answer } 또는 { key, sig, error, code(실패한 까닭의 종류) }
 // 한 손님의 읽기가 실패해도 나머지는 계속 읽는다.
 export async function askAll(state, now, ai, opts = {}) {
-  const threads = pendingThreads(state).filter((t) => !opts.only || opts.only(t, state.reads[t.key])).slice(0, opts.limit || Infinity);
+  // 지난번에 읽다 실패한 손님은 뒤로 돌린다. 계속 실패하는 손님이 앞자리를 차지해서 새 문자가 한도 밖으로 밀리지 않게.
+  const failedNow = (t) => { const last = state.reads[t.key]; return last && last.failed && last.sig === sigOf(t) ? 1 : 0; };
+  const threads = pendingThreads(state).filter((t) => !opts.only || opts.only(t, state.reads[t.key]))
+    .sort((a, b) => failedNow(a) - failedNow(b)).slice(0, opts.limit || Infinity);
   const out = new Array(threads.length);
   let next = 0;
   const worker = async () => {
@@ -174,9 +184,11 @@ export function applyAnswers(state, results, now) {
       state.reads[res.key] = { sig: res.sig, failed: '', summary: res.answer.summary, attention: res.answer.attention, at: now };
       out.read += 1;
     } else {
-      // 같은 문자를 읽다 실패한 횟수를 센다 (예약 실행은 몇 번 실패하면 그만 묻고 사람에게 맡긴다)
-      const tries = (last && last.sig === res.sig ? last.tries || 0 : 0) + 1;
-      state.reads[res.key] = { sig: res.sig, failed: res.error || '알 수 없는 오류', summary: '', attention: '', at: now, tries };
+      // 같은 문자를 읽다 실패한 횟수를 센다 (예약 실행은 몇 번 실패하면 그만 묻고 사람에게 맡긴다).
+      // 문자의 잘못이 아닌 실패(연결이 끊김, 요청이 밀림, AI 쪽 고장)는 세지 않는다. AI가 돌아오면 예약 실행이 알아서 다시 읽게.
+      const transient = res.code === 'network' || res.code === 'retry';
+      const tries = (last && last.sig === res.sig ? last.tries || 0 : 0) + (transient ? 0 : 1);
+      state.reads[res.key] = { sig: res.sig, failed: res.error || '알 수 없는 오류', summary: '', attention: '', at: now, ...(tries ? { tries } : {}) };
       out.failed += 1;
     }
   }
@@ -212,6 +224,7 @@ export function applyRead(state, thread, answer, now, sig) {
     r.id = state.nextRowId++;
     r.readNo = readNo;
     r.open = true;
+    r.seenSig = sig; // 이 줄이 어느 문자까지 보고 읽힌 것인지. 사람이 손댄 뒤에 새 문자가 오면 아래 4번에서 알린다.
     applyMemory(state, r);
     // 사람에게 처음 보인 값을 적어 둔다. 내보낼 때 견줘서 '사람이 고친 칸'을 센다.
     r.first = { items: r.items, name: r.name, phone: r.phone, address: r.address, shipDate: r.shipDate };
@@ -219,12 +232,14 @@ export function applyRead(state, thread, answer, now, sig) {
   }
 
   // 3. 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다. 말없이 지우지 않는다.
-  markOverlaps(state, added, today, []);
+  //    붙여 넣은 글과 캡처에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉬워서, 내보낸 줄을 넓게 견준다.
+  markOverlaps(state, added, today, [], { wide: thread.pasted });
 
-  // 4. 이 손님에게 예전 마감에서 넘어온 줄(맡아 둔 주문)이 있으면 '새 문자 있음'을 붙인다.
+  // 4. 이 손님의 줄 가운데 이번 읽기에서 새로 나온 것이 아닌 줄에는, 그 줄이 본 문자보다 새 문자가 왔으면 '새 문자 있음'을 붙인다.
+  //    예전 마감에서 넘어온 줄(맡아 둔 주문), 사람이 손대서 그대로 둔 줄, 문자를 보고 손으로 넣은 줄이 여기에 든다.
   //    새 문자가 취소나 변경일 수 있어서다. AI가 어떻게 읽었든 상관없이 붙인다.
   for (const x of state.rows) {
-    if (x.exported || x.status === 'drop' || x.open || x.threadKey !== thread.key || x.seenSig === sig) continue;
+    if (x.exported || x.status === 'drop' || x.threadKey !== thread.key || x.seenSig === sig) continue;
     x.seenSig = sig;
     if (!x.marks.includes('new_msg')) x.marks.push('new_msg');
   }
@@ -235,15 +250,22 @@ export function applyRead(state, thread, answer, now, sig) {
 
 // 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다.
 // 같은 읽기에서 함께 나온 줄끼리는 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
-//   skip  견주지 않을 줄들 (이번 읽기로 바뀌어 없어질 줄)
-function markOverlaps(state, added, today, skip) {
+//   skip     견주지 않을 줄들 (이번 읽기로 바뀌어 없어질 줄)
+//   wide     내보낸 줄을 어제와 오늘 것만이 아니라 보관 중인 것 전부와 견줄지 (붙여 넣은 글과 캡처에서 나온 줄)
+//   dropped  이번 마감에서 사장이 뺀 줄과도 견줄지 (다시 읽어서 나온 줄일 때)
+function markOverlaps(state, added, today, skip, { wide = false, dropped = true } = {}) {
   const others = state.rows.filter((x) => !x.exported && x.status !== 'drop' && !skip.includes(x));
-  const sentLately = state.rows.filter((x) => x.exported && x.exportedOn >= addDays(today, -1));
+  const sent = state.rows.filter((x) => x.exported && (wide || x.exportedOn >= addDays(today, -1)));
+  if (wide) sent.push(...(state.sentOld || []));
+  const gone = dropped ? state.rows.filter((x) => !x.exported && x.status === 'drop' && !x.closedOn && !skip.includes(x)) : [];
   for (const r of added) {
     const like = others.find((x) => maybeSame(x, r, today));
-    if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
-    // 어제나 오늘 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
-    else if (sentLately.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
+    if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; continue; }
+    // 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다 (문자는 어제와 오늘 내보낸 것과 견준다)
+    if (sent.some((x) => maybeSent(x, r))) { r.marks.push('maybe_sent'); continue; }
+    // 사장이 뺀 주문과 비슷하다. 뺀 주문이 글자만 조금 달리 읽혀 표시 없이 되살아나지 않게 한다.
+    const was = gone.find((x) => maybeDropped(x, r, today));
+    if (was) { r.marks.push('maybe_dropped'); r.droppedOf = was.id; }
   }
 }
 
@@ -259,7 +281,7 @@ export function rowsOfAnswer(state, thread, answer, now) {
   });
   // 이 손님의 마감 전 문자에서 지난번에 읽어 둔, 사람이 손대지 않은 줄은 이번 읽기로 바뀔 줄이라 견주지 않는다
   const replaced = state.rows.filter((r) => r.source === 'ai' && r.threadKey === thread.key && r.open && !r.exported && !r.touched);
-  markOverlaps(state, rows, today, replaced);
+  markOverlaps(state, rows, today, replaced, { wide: thread.pasted });
   return rows;
 }
 
@@ -326,6 +348,17 @@ function rememberAddresses(state, rows, today) {
 /* ---------- 줄끼리 견줘야 아는 표시 ---------- */
 
 export function crossMarks(state) {
+  // '뺀 주문과 비슷함'은 그 줄이 뺀 채로 있을 때만 뜻이 있다.
+  // 뺀 줄을 되살렸으면 '이미 받아 둔 주문일 수 있음'으로 바꾸고, 되살려서 내보냈으면 '이미 내보낸 주문일 수 있음'으로 바꾼다.
+  for (const r of state.rows) {
+    if (!r.droppedOf || !r.marks.includes('maybe_dropped')) continue;
+    const twin = state.rows.find((x) => x.id === r.droppedOf);
+    if (twin && twin.status === 'drop' && !twin.exported) continue;
+    r.marks = r.marks.filter((m) => m !== 'maybe_dropped');
+    r.droppedOf = 0;
+    if (twin && twin.exported) { if (!r.marks.includes('maybe_sent')) r.marks.push('maybe_sent'); }
+    else if (twin && !r.marks.includes('maybe_same')) { r.marks.push('maybe_same'); r.maybeOf = twin.id; }
+  }
   // '이미 받아 둔 주문일 수 있음'은 겹친다던 상대 줄이 남아 있을 때만 뜻이 있다.
   // 상대가 빠졌으면 표시를 거두고, 상대가 내보내졌으면 '이미 내보낸 주문일 수 있음'으로 바꾼다.
   for (const r of state.rows) {
@@ -367,7 +400,7 @@ export function editRow(state, id, patch, now) {
     // 칸의 모양이 이상해도 맞다고 확인해 둔 것은, 칸을 다시 고치면 처음부터 다시 본다
     r.ok = (r.ok || []).filter((m) => !(FIELD_OKS[k] || []).includes(m));
   }
-  if ('boxes' in patch) r.boxes = Math.max(1, parseInt(patch.boxes, 10) || 1);
+  if ('boxes' in patch) r.boxes = Math.min(99, Math.max(1, parseInt(patch.boxes, 10) || 1));
   // 출고일을 바꾸면 그날까지 맡아 두거나, 오늘 것으로 되돌린다
   if ('shipDate' in patch && r.status !== 'drop') r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
   r.touched = true;
@@ -412,6 +445,7 @@ export function dismissMark(state, id, mark) {
   if (!r || !r.marks.includes(mark)) return false;
   r.marks = r.marks.filter((m) => m !== mark);
   if (mark === 'maybe_same') r.maybeOf = 0;
+  if (mark === 'maybe_dropped') r.droppedOf = 0;
   r.touched = true;
   return true;
 }
@@ -421,21 +455,31 @@ export function dismissMark(state, id, mark) {
 export function restoreRow(state, id, now) {
   const r = rowById(state, id);
   if (!r || (r.status !== 'drop' && r.status !== 'hold')) return false;
+  const wasDrop = r.status === 'drop';
   r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
   r.closedOn = '';
   r.touched = true;
   crossMarks(state);
+  // 겹친다던 줄을 빼면 상대 줄의 표시가 거둬진다. 그 줄을 되살리면 둘 다 표시 없이 남아 같은 주문이 두 번 나갈 수 있다.
+  // 그래서 뺐던 줄을 되살릴 때는 다시 견줘서, 비슷한 줄이 있고 어느 쪽에도 표시가 없으면 이 줄에 표시를 붙인다.
+  if (wasDrop && !r.marks.some((m) => m === 'maybe_same' || m === 'maybe_sent')
+    && !state.rows.some((x) => x.maybeOf === r.id && x.marks.includes('maybe_same') && !x.exported && x.status !== 'drop')) {
+    markOverlaps(state, [r], dayOf(now), [r], { dropped: false });
+  }
   return true;
 }
 
 // 넘기기: AI가 읽지 못했거나 아직 읽지 않은 손님의 문자를 사장이 직접 보고 넘긴다. 주문이 있으면 사장이 손으로 넣는다.
 // 읽지 못한 문자가 남아 있으면 마감이 막히는데, AI가 계속 거절하는 문자 하나나 AI가 멈춘 날 때문에 영영 막히지 않게 하는 길이다.
 // 지금 와 있는 문자까지만 넘긴다. 그 뒤에 새 문자가 오면 다시 읽는다. 이미 읽힌 손님은 넘길 것이 없다.
-export function skipThread(state, key, now) {
+//   shown  화면이 보여 준 것의 이름표(shownTag). 주면, 누른 순간의 것과 다를 때 넘기지 않고 'changed'를 돌려준다.
+//          (화면을 연 뒤에 온 문자는 사람이 보지 않은 문자다. 그것까지 넘기면 그 문자의 주문이 빠진다)
+export function skipThread(state, key, now, shown) {
   const thread = threadsOf(state).find((t) => t.key === key);
   const sig = thread ? sigOf(thread) : '';
   const last = state.reads[key];
   if (!sig || (last && last.sig === sig && !last.failed)) return false;
+  if (shown !== undefined && shown !== shownTag(state, thread)) return 'changed';
   state.reads[key] = { sig, failed: '', summary: '사람이 직접 확인함', attention: '', at: now };
   return true;
 }
@@ -443,9 +487,15 @@ export function skipThread(state, key, now) {
 // 봤어요: AI가 '사장이 꼭 봐야 한다'고 적어 둔 내용을 사람이 봤다고 누르면 그 알림만 거둔다.
 // 읽은 기록은 그대로라 다시 읽을 손님이 되지 않는다. 그 손님의 새 문자가 오면 새로 읽으면서 알림도 새로 정해진다.
 // 문자는 건드리지 않는다. 원문은 문자함에 그대로 남는다.
-export function seenThread(state, key) {
+//   shown  화면이 보여 준 것의 이름표(shownTag). 주면, 누른 순간의 것과 다를 때(그사이 새 문자가 왔거나 알림이 바뀌었으면)
+//          거두지 않고 'changed'를 돌려준다.
+export function seenThread(state, key, shown) {
   const last = state.reads[key];
   if (!last || last.failed || !last.attention) return false;
+  if (shown !== undefined) {
+    const thread = threadsOf(state).find((t) => t.key === key);
+    if (!thread || shown !== shownTag(state, thread)) return 'changed';
+  }
   last.attention = '';
   return true;
 }
@@ -473,7 +523,7 @@ export function addRow(state, fields, now) {
   }
   for (const k of ['items', 'name', 'address', 'shipDate']) r[k] = clean(fields[k]);
   r.phone = formatPhone(fields.phone);
-  r.boxes = Math.max(1, parseInt(fields.boxes, 10) || 1);
+  r.boxes = Math.min(99, Math.max(1, parseInt(fields.boxes, 10) || 1));
   if (r.shipDate && r.shipDate > today) r.status = 'hold';
   // 손으로 넣은 줄도 받아 둔 주문이나 내보낸 주문과 겹치는지 본다
   const like = state.rows.find((x) => !x.exported && x.status !== 'drop' && maybeSame(x, r, today));

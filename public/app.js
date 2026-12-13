@@ -118,9 +118,15 @@ if (auto) {
 }
 
 // 접어 둔 칸(주문이 없다고 읽은 문자 같은 것)으로 가는 링크를 누르면 그 칸을 펼친다
+// 가리키는 것이 접어 둔 칸 안에 들어 있어도(그 칸 안의 문자 하나나 주문 하나) 바깥 칸을 펼치고 그 자리로 간다
 function openTarget() {
   const el = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
-  if (el && el.tagName === 'DETAILS') el.open = true;
+  let opened = false;
+  for (let box = el; box; box = box.parentElement) {
+    if (box.tagName === 'DETAILS' && !box.open) { box.open = true; opened = true; }
+  }
+  // 접혀 있을 때는 브라우저가 그 자리로 가지 못했다. 펼친 뒤에 다시 간다.
+  if (opened && el !== null && el.tagName !== 'DETAILS') el.scrollIntoView();
 }
 window.addEventListener('hashchange', openTarget);
 openTarget();
