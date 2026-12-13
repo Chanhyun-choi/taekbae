@@ -99,6 +99,13 @@ const ANSWER_GUIDE = `
 {"orders":[{"recipient_name":"","recipient_phone":"","address":"","items":"","box_count":1,"nickname":"","ship_date":"","ship_note":"","flags":[],"reason":""}],"summary":"","attention":""}
 flags에 넣을 수 있는 값: ${FLAG_ENUM.join(', ')}. 새 주문이 없으면 orders는 빈 배열.`;
 
+// 사장이 붙여 넣은 글을 읽힐 때 덧붙이는 안내
+export const PASTE_NOTE = `아래 글은 손님이 주문 번호로 보낸 문자가 아니다. 사장이 카카오톡 같은 다른 대화에서 복사해 붙여 넣은 글이다.
+- 한 손님의 대화일 수도 있고, 여러 손님의 주문이 이어져 있을 수도 있다. 받는 주소마다 주문을 따로 기록한다.
+- 대화에 사장(가게)의 말, 보낸 사람 이름, 시각이 섞여 있을 수 있다. 사장의 말은 단서로만 쓰고 주문으로 기록하지 않는다.
+- 보낸 번호를 알 수 없다. 받는 사람 전화번호가 글에 없으면 빈 문자열로 둔다.
+- 글이 중간에 끊겼거나 누구의 주문인지 가릴 수 없으면 그 칸의 확인 표시를 넣는다.`;
+
 // 손님 한 명의 문자들을 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
 // thread.msgs의 문자마다 isNew(이번에 읽을 새 문자인지)가 붙어 있어야 한다.
 export function threadToText(thread, now) {
@@ -106,7 +113,7 @@ export function threadToText(thread, now) {
   const old = thread.msgs.filter((m) => !m.isNew && m.at >= oldLimit).slice(-MAX_OLD_MSGS);
   const fresh = thread.msgs.filter((m) => m.isNew);
   const line = (m) => {
-    const who = m.dir === 'out' ? '가게' : '손님';
+    const who = m.type === 'paste' ? '붙여 넣은 글' : (m.dir === 'out' ? '가게' : '손님');
     const photo = m.media && m.media.length ? `[사진 ${m.media.length}장]` : '';
     // 긴 문자와 사진 문자에는 제목이 붙어 오기도 한다. 본문의 첫머리를 그대로 딴 제목이 아니면 같이 보여 준다.
     const squash = (v) => clean(v).replace(/\s/g, '');
@@ -126,6 +133,7 @@ export function buildPayload(thread, ctx) {
     `오늘 날짜: ${today}(${weekdayOf(today)})`,
     `손님 번호: ${thread.phone ? formatPhone(thread.phone) : '알 수 없음'}`,
   ];
+  if (thread.pasted) head.push(PASTE_NOTE);
   const text = `${head.join('\n')}\n\n문자:\n${threadToText(thread, ctx.now)}`;
   const products = clean(ctx.products);
   // 사진이 있으면 글 뒤에 번호를 붙여 차례로 넣는다

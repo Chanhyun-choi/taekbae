@@ -50,8 +50,10 @@ export function receive(state, msg) {
   const id = clean(msg && msg.id);
   if (!id || !Number.isFinite(Number(msg.at))) return false;
   if (state.messages.some((m) => m.id === id)) return false;
+  const type = clean(msg.type).toLowerCase() || 'sms';
   state.messages.push({
-    id, from: localDigits(msg.from), to: localDigits(msg.to), type: clean(msg.type).toLowerCase() || 'sms',
+    // 붙여 넣은 글(type이 paste)의 from은 번호가 아니라 그 글의 이름표다. 숫자만 남기지 않고 그대로 둔다.
+    id, from: type === 'paste' ? clean(msg.from) : localDigits(msg.from), to: localDigits(msg.to), type,
     subject: msg.subject || '', body: msg.body == null ? '' : String(msg.body), // 원문은 빈칸 하나도 손대지 않는다
     media: Array.isArray(msg.media) ? msg.media : [],
     at: Number(msg.at), seq: ++state.seq, settled: 0, settledOn: '',
@@ -59,16 +61,37 @@ export function receive(state, msg) {
   return true;
 }
 
+// 사장이 붙여 넣은 글(카카오톡 주문 등)을 문자처럼 받아 둔다. 그 뒤는 손님 문자와 똑같이 흐른다(읽기, 미리보기, 마감, 지우기).
+// 글의 이름표는 날짜와 글 내용으로 만든다. 그래서 같은 날 같은 글을 두 번 넣어도 한 번만 들어간다(단추를 두 번 누른 경우).
+// 돌려주는 값: { id, key } 또는 이미 들어 있는 글이면 null
+export function pasteIdOf(text, now) {
+  const src = `${dayOf(now)}\n${clean(text).replace(/\s+/g, ' ')}`;
+  let a = 0x811c9dc5, b = 0x1b873593;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b ^ c, 2246822519) + 0x9e3779b9;
+  }
+  const tag = `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${src.length.toString(36)}`;
+  return { id: `paste-${tag}`, key: `p${tag}` };
+}
+export function receivePaste(state, text, now) {
+  const { id, key } = pasteIdOf(text, now);
+  return receive(state, { id, from: key, to: '', type: 'paste', body: String(text), media: [], at: now }) ? { id, key } : null;
+}
+
 /* ---------- 손님별로 묶기 ---------- */
 
 // 받은 문자를 조각을 이은 뒤 손님(보낸 번호)별로 묶는다.
 // 문자마다 isNew가 붙는다: 조각 가운데 하나라도 마감 전이면 새 문자다.
+// 사장이 붙여 넣은 글(카카오톡 주문 등)은 글 하나가 묶음 하나다. 보낸 번호가 없어서 phone은 비고 pasted가 붙는다.
 export function threadsOf(state) {
   const byId = new Map(state.messages.map((m) => [m.id, m]));
   const threads = new Map();
   for (const s of stitch(state.messages, state.cfg.stitch)) {
     const isNew = s.ids.some((id) => !byId.get(id).settled);
-    if (!threads.has(s.from)) threads.set(s.from, { key: s.from, phone: s.from, msgs: [] });
+    const pasted = s.type === 'paste';
+    if (!threads.has(s.from)) threads.set(s.from, { key: s.from, phone: pasted ? '' : s.from, pasted, msgs: [] });
     threads.get(s.from).msgs.push(Object.assign(s, { isNew, dir: 'in' }));
   }
   return [...threads.values()];

@@ -8,7 +8,7 @@
 //   POST /orders/read           아직 안 읽은 문자를 지금 읽는다
 //   POST /orders/close          마감: 오늘 보낼 줄을 내보내고 대한통운 파일을 만든다. 사람이 눌렀을 때만.
 //   GET  /orders/done/번호       마감 결과 화면       GET /orders/file/번호   대한통운 파일(.xlsx)
-//   GET·POST /orders/new        주문 직접 넣기
+//   GET·POST /orders/new        주문 직접 넣기       POST /orders/paste   카카오톡 같은 곳의 주문 글을 붙여 넣어 읽히기
 //   GET·POST /orders/번호/edit   줄 고치기
 //   POST /orders/번호/hold·drop·restore·today·ok      보류, 빼기, 되살리기, 오늘 보내기, 표시 확인
 //   POST /orders/thread/skip·reread                    손님 문자를 읽히지 않고 넘기기, 다시 읽기
@@ -16,9 +16,10 @@
 import { html, redirect, notFound, formOf } from './http.js';
 import { mutate, loadShop } from './store.js';
 import { readPending, hasAI } from './reader.js';
-import { ordersPage, orderFormPage, donePage } from './orderpages.js';
+import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js';
+import { storeMessages } from './db.js';
 import { messagePage } from './pages.js';
-import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf } from '../core/shop.js';
+import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf, pasteIdOf } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
 import { exportXlsx, exportFileName, XLSX_TYPE } from '../core/xlsx.js';
 import { clean, dayOf, digitsOf } from '../core/util.js';
@@ -29,6 +30,9 @@ const READ_NOW = { limit: 12, parallel: 5 };
 const LIMITS = { items: 300, name: 60, phone: 30, address: 300 };
 // 방금 한 마감으로 보는 시간. 이 안에 같은 화면에서 마감을 또 누르면 단추를 두 번 누른 것으로 본다.
 const JUST_CLOSED_MS = 10 * 60 * 1000;
+
+// 폼에 실려 온 손님 묶음의 이름표: 손님 번호(숫자)이거나, 붙여 넣은 글의 이름표(p로 시작하는 짧은 글자)
+const keyOf = (v) => (/^p[a-z0-9]{6,40}$/.test(clean(v)) ? clean(v) : digitsOf(v));
 
 /* ---------- 화면에 보일 모습 만들기 ---------- */
 
@@ -206,21 +210,36 @@ export async function handleOrders(request, env, url, session, now) {
     if (!post) {
       const loaded = await loadShop(env, shopId, now);
       if (!loaded) return notFound();
-      const key = digitsOf(url.searchParams.get('from') || '');
+      const key = keyOf(url.searchParams.get('from') || '');
       const thread = key ? threadsOf(loaded.state).find((t) => t.key === key) || null : null;
       return html(orderFormPage({ row: null, thread, today: dayOf(now) }));
     }
     const form = await formOf(request);
     const fields = patchOf(form, { boxes: 0 });
     if (!clean(fields.items) && !clean(fields.name) && !clean(fields.address)) return back('?n=empty');
-    const done = await mutate(env, shopId, now, (state) => addRow(state, { ...fields, threadKey: digitsOf(form.key || '') }, now).id);
+    const done = await mutate(env, shopId, now, (state) => addRow(state, { ...fields, threadKey: keyOf(form.key || '') }, now).id);
     return done ? back('?n=added', `#r${done.out}`) : notFound();
+  }
+
+  // 카카오톡 같은 곳에서 받은 주문 글을 붙여 넣는다. 글은 문자처럼 쌓아 두고(원문이 남는다) 바로 읽힌다.
+  // 읽지 못해도 글은 '먼저 볼 것'에 남아서, 다시 읽히거나 글을 보면서 손으로 넣을 수 있다.
+  if (path === '/orders/paste' && post) {
+    const text = String((await formOf(request, 60000)).text || '').replace(/\r\n?/g, '\n').trim().slice(0, PASTE_MAX);
+    if (!text) return back('?n=pasteempty');
+    const { id, key } = pasteIdOf(text, now);
+    // 같은 날 같은 글은 한 번만 들어간다 (단추를 두 번 눌렀거나 같은 글을 또 붙여 넣은 경우)
+    const stored = await storeMessages(env, shopId, [{ id, from: key, to: '', type: 'paste', body: text, media: [], at: now, source: 'paste' }], now);
+    if (!stored.length) return back('?n=pastedup');
+    const res = await readPending(env, shopId, now, { limit: 1, only: (t) => t.key === key });
+    if (!res) return notFound();
+    if (res.nokey || res.badkey) return back(readNote(res), '#first');
+    return res.read ? back('?n=pasted') : back('?n=pastefail', '#first');
   }
 
   // 손님 문자를 읽히지 않고 넘기기, 다시 읽기
   const th = path.match(/^\/orders\/thread\/(skip|reread)$/);
   if (th && post) {
-    const key = digitsOf((await formOf(request)).key || '');
+    const key = keyOf((await formOf(request)).key || '');
     const done = await mutate(env, shopId, now, (state) => (th[1] === 'skip' ? skipThread(state, key, now) : rereadThread(state, key, now)));
     if (!done) return notFound();
     if (!done.out) return back('?n=gone');

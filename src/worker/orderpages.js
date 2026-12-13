@@ -1,9 +1,12 @@
 // 주문 화면: 주문 정리(미리보기), 주문 고치기·직접 넣기, 마감 결과.
 // 화면에 넣는 모든 글은 esc()를 거친다. 손님 문자는 원문 그대로 보여 준다.
 
-import { layout, esc, clock, dayLabel, dayOfMs, topBar, messageBody, contactButtons, whoLabel } from './pages.js';
+import { layout, esc, clock, dayLabel, dayOfMs, topBar, messageBody, contactButtons, threadLabel } from './pages.js';
 import { FLAG, flagsOf, hasRed, CONFIRMABLE } from '../core/rows.js';
 import { clean, formatPhone } from '../core/util.js';
+
+// 한 번에 붙여 넣을 수 있는 글자 수
+export const PASTE_MAX = 4000;
 
 /* ---------- 알림 글 ---------- */
 
@@ -13,6 +16,10 @@ function noticeOf(q) {
   const num = (k) => Math.max(0, parseInt(q.get(k), 10) || 0);
   if (n === 'saved') return '고친 내용을 저장했어요.';
   if (n === 'added') return '주문을 넣었어요.';
+  if (n === 'pasted') return '붙여 넣은 글을 읽었어요. 아래에서 주문을 확인해 주세요.';
+  if (n === 'pastefail') return '붙여 넣은 글을 읽지 못했어요. 글은 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 글을 보면서 주문을 직접 넣어 주세요.';
+  if (n === 'pastedup') return '같은 글이 오늘 이미 들어와 있어요. 다시 넣지 않았어요.';
+  if (n === 'pasteempty') return '붙여 넣은 글이 없어요.';
   if (n === 'empty') return '품목, 이름, 주소 가운데 하나는 적어 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return '넘겼어요. 주문이 있었다면 주문 직접 넣기로 넣어 주세요.';
@@ -75,7 +82,7 @@ function threadMessages(thread) {
 function sourceOf(row, view, open) {
   const thread = view.threads.get(row.threadKey);
   if (!thread) return row.source === 'manual' ? '<p class="hint">손으로 넣은 주문이에요.</p>' : '';
-  return `<details class="src"${open ? ' open' : ''}><summary>손님 문자 보기 (${esc(whoLabel(thread.phone))})</summary>
+  return `<details class="src"${open ? ' open' : ''}><summary>${thread.pasted ? '붙여 넣은 글 보기' : `손님 문자 보기 (${esc(threadLabel(thread))})`}</summary>
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
 </details>`;
@@ -84,7 +91,7 @@ ${contactButtons(thread.phone)}
 // 손님 문자 묶음 하나 (읽지 못한 문자, 꼭 봐야 할 문자, 주문이 없다고 읽은 문자에 쓴다)
 function threadBox(thread, head, buttons) {
   return `<article class="order">
-<p class="who"><b>${esc(whoLabel(thread.phone))}</b></p>
+<p class="who"><b>${esc(threadLabel(thread))}</b></p>
 ${head}
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
@@ -134,7 +141,7 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
 
   // 1. 먼저 볼 것: 읽지 못한 문자, 아직 안 읽은 문자, 사장이 꼭 봐야 할 문자
   const failed = view.failed.map(({ thread, why }) => threadBox(thread,
-    `<p class="notice">이 손님의 문자를 읽지 못했어요. ${esc(why)}</p>`,
+    `<p class="notice">${thread.pasted ? '붙여 넣은 글을' : '이 손님의 문자를'} 읽지 못했어요. ${esc(why)}</p>`,
     `${threadForm('reread', thread.key, '다시 읽기', '')}${newLink(thread.key)}${threadForm('skip', thread.key, '직접 봤어요, 넘기기')}`)).join('\n');
   const unread = view.unread.length ? `<div class="box">
 <p><b>아직 안 읽은 새 문자가 손님 ${view.unread.length}명에게서 와 있어요.</b></p>
@@ -218,7 +225,7 @@ ${view.fix.length ? `<a class="warn" href="#fix">확인할 주문 <b>${view.fix.
 ${view.held.length ? `<a href="#held">맡아 둔 주문 <b>${view.held.length}</b>건</a>` : ''}
 <a href="#close">파일 만들기로</a>
 </p>
-<p class="row"><a class="btn small" href="/orders/new">주문 직접 넣기</a><a class="btn small" href="/orders">새로 고침</a></p>
+<p class="row"><a class="btn small" href="/orders/new">카카오톡 주문 넣기</a><a class="btn small" href="/orders">새로 고침</a></p>
 <main>
 ${first}
 ${fix}
@@ -239,7 +246,7 @@ ${closeBody}
 // row가 있으면 고치기, 없으면 직접 넣기. thread는 그 손님의 문자(있을 때).
 export function orderFormPage({ row, thread, today }) {
   const r = row || { items: '', name: '', phone: thread ? formatPhone(thread.phone) : '', address: '', boxes: 1, shipDate: '' };
-  const title = row ? '주문 고치기' : '주문 직접 넣기';
+  const title = row ? '주문 고치기' : (thread ? '주문 직접 넣기' : '문자가 아닌 주문 넣기');
   const action = row ? `/orders/${row.id}/edit` : '/orders/new';
   const backTo = row ? `/orders#r${row.id}` : '/orders';
   // 칸마다 붙은 표시를 칸 옆에 알려 준다
@@ -247,10 +254,20 @@ export function orderFormPage({ row, thread, today }) {
   const note = (field) => flags.filter((k) => FLAG[k][2] === field && FLAG[k][1] !== 'blue').map((k) => `<span class="mark ${FLAG[k][1]}">${esc(FLAG[k][0])}</span>`).join('');
   const whole = flags.filter((k) => FLAG[k][2] === '*').map((k) => `<span class="mark ${FLAG[k][1]}">${esc(FLAG[k][0])}</span>`).join('');
   return layout(title, `<div class="top"><h1>${title}</h1><a class="btn small" href="${backTo}">돌아가기</a></div>
-${thread ? `<section class="box"><h2>손님 문자 (${esc(whoLabel(thread.phone))})</h2>
+${thread ? `<section class="box"><h2>${thread.pasted ? '붙여 넣은 글' : `손님 문자 (${esc(threadLabel(thread))})`}</h2>
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
 </section>` : ''}
+${!row && !thread ? `<section class="box">
+<h2>글 붙여 넣기</h2>
+<p class="hint">카카오톡 같은 곳에서 받은 주문 글을 복사해서 아래에 붙여 넣으세요. AI가 읽어서 주문으로 정리해요. 정리된 주문은 파일을 만들기 전에 확인할 수 있어요.</p>
+<form method="post" action="/orders/paste" class="form" data-wait="읽는 중이에요…">
+<label>붙여 넣을 글<textarea name="text" rows="7" maxlength="${PASTE_MAX}" required></textarea></label>
+<div class="row"><button class="btn" type="submit">읽어서 주문으로 만들기</button></div>
+</form>
+</section>
+<h2>직접 적기</h2>
+<p class="hint">전화로 받은 주문처럼 붙여 넣을 글이 없으면 아래 칸에 직접 적어 주세요.</p>` : ''}
 <section class="box">
 ${whole ? `<div class="marks">${whole}</div>` : ''}
 ${row && row.reason ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}

@@ -24,5 +24,7 @@ export async function inboxOf(env, shopId, day) {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const items = stitch(rows.map((r) => ({ id: r.id, from: r.from_no, at: r.at, seq: r.seq, type: r.type, subject: r.subject, body: r.body, media: mediaOf(r.id) })))
     .map((m) => ({ ...m, type: byId.get(m.id).type, settled: m.ids.every((id) => byId.get(id).settled > 0) }));
-  return { items, count: rows.length, older: { n: old.n || 0, day: old.n ? dayOf(old.first) : '' } };
+  // 붙여 넣은 글은 통신 업체가 준 문자가 아니라서 받은 문자 건수에 넣지 않는다 (건수는 업체 목록과 맞아야 한다)
+  const pasted = rows.filter((r) => r.type === 'paste').length;
+  return { items, count: rows.length - pasted, pasted, older: { n: old.n || 0, day: old.n ? dayOf(old.first) : '' } };
 }

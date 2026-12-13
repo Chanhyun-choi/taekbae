@@ -55,6 +55,8 @@ export function topBar(shop, here) {
 
 // 손님 번호를 화면에 보일 모양으로. 번호가 없으면 '번호 없음'.
 export const whoLabel = (from) => (digitsOf(from) ? formatPhone(from) : '번호 없음');
+// 손님 문자 묶음의 이름: 번호, 또는 사장이 붙여 넣은 글이면 그렇다고 적는다
+export const threadLabel = (thread) => (thread.pasted ? '붙여 넣은 글' : whoLabel(thread.phone));
 
 // 문자 한 통의 내용: 제목, 본문, 사진, 나뉘어 온 조각. m은 조각을 이은 뒤의 문자다.
 export function messageBody(m) {
@@ -93,10 +95,12 @@ export function contactButtons(from) {
 
 // 문자 한 통
 function messageCard(m) {
+  // 사장이 붙여 넣은 글은 보낸 번호가 없다. 번호 자리에 그렇다고 적고 단추는 달지 않는다.
+  const pasted = m.type === 'paste';
   return `<article class="msg">
-<header><span class="phone">${esc(whoLabel(m.from))}</span><time>${m.settled ? '<span class="tag">정리 끝</span> ' : ''}${esc(clock(m.at))}</time></header>
+<header><span class="phone">${pasted ? '붙여 넣은 글' : esc(whoLabel(m.from))}</span><time>${m.settled ? '<span class="tag">정리 끝</span> ' : ''}${esc(clock(m.at))}</time></header>
 ${messageBody(m)}
-${contactButtons(m.from)}
+${pasted ? '' : contactButtons(m.from)}
 </article>`;
 }
 
@@ -111,7 +115,7 @@ function healthNotice(shop, now) {
 
 // 문자함. items는 그날의 문자(이은 뒤), count는 그날 받은 문자 건수(잇기 전)다.
 // older는 아직 정리하지 않은 지난 문자 { n(건수), day(가장 오래된 날) }다. 오늘 화면에서만 알린다.
-export function inboxPage({ shop, day, today, items, count, older, now }) {
+export function inboxPage({ shop, day, today, items, count, pasted, older, now }) {
   const isToday = day === today;
   const empty = isToday ? '오늘은 아직 온 문자가 없어요.' : '이날은 온 문자가 없어요.';
   const olderNote = isToday && older && older.n
@@ -123,7 +127,7 @@ ${healthNotice(shop, now)}${olderNote}
 <strong>${esc(dayLabel(day))}${isToday ? ' (오늘)' : ''}</strong>
 ${isToday ? '<span class="btn small off">다음날</span>' : `<a class="btn small" href="/?day=${addDays(day, 1)}">다음날</a>`}
 </nav>
-<p class="count">받은 문자 ${count}건${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
+<p class="count">받은 문자 ${count}건${pasted ? ` · 붙여 넣은 글 ${pasted}건` : ''}${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
 <main${isToday ? ' data-live' : ''}>
 ${items.length ? items.map(messageCard).join('\n') : `<p class="empty">${empty}</p>`}
 </main>

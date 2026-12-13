@@ -4,9 +4,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread } from '../src/core/shop.js';
+import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread, receivePaste, threadsOf } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
-import { threadToText } from '../src/core/read.js';
+import { threadToText, buildPayload } from '../src/core/read.js';
 
 const at = (s) => Date.parse(`${s}+09:00`);
 const NOON = at('2026-12-14T12:00:00');
@@ -291,4 +291,47 @@ test('같은 문자를 읽다 실패한 횟수를 센다. 새 문자가 오면 �
   // 예약 실행의 only: 실패가 쌓인 손님은 건너뛰게 할 수 있다
   const asked = await askAll(shop, EVENING, ai, { only: (t, last) => !(last && last.failed && last.tries >= 1) });
   assert.equal(asked.length, 0);
+});
+
+/* ---------- 붙여 넣은 글 ---------- */
+
+test('붙여 넣은 글은 글 하나가 손님 묶음 하나다. 보낸 번호가 없어서 번호를 채우지 않는다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  const talk = '이순자 오후 2:31\n전복 1키로 보내주세요\n대전시 가나구 다라로 9';
+  const got = receivePaste(shop, talk, NOON);
+  assert.match(got.key, /^p[a-z0-9]+$/);
+  const thread = threadsOf(shop).find((t) => t.key === got.key);
+  assert.deepEqual([thread.pasted, thread.phone, thread.msgs.length, thread.msgs[0].body], [true, '', 1, talk]);
+  // AI에게는 붙여 넣은 글이라고 알리고, 그 글만 보낸다
+  const payload = JSON.stringify(buildPayload(thread, { now: NOON }));
+  assert.ok(payload.includes('복사해 붙여 넣은 글') && payload.includes('손님 번호: 알 수 없음') && payload.includes('붙여 넣은 글:'));
+  assert.equal(payload.includes('김영희'), false);
+  // 손님 문자를 읽힐 때는 그 안내가 붙지 않는다
+  const smsThread = threadsOf(shop).find((t) => t.key === '01000000001');
+  assert.equal(JSON.stringify(buildPayload(smsThread, { now: NOON })).includes('복사해 붙여 넣은 글'), false);
+  // 읽으면 줄이 생긴다. 번호는 글에 없으면 빈칸이다 (지어내지 않는다)
+  const { ai } = fakeAI({ '01000000001': [order()], [got.key]: [order({ recipient_name: '이순자', recipient_phone: '', address: '대전시 가나구 다라로 9', items: '전복 1' })] });
+  await readAll(shop, NOON, ai);
+  const row = shop.rows.find((r) => r.name === '이순자');
+  assert.deepEqual([row.phone, row.custKey, row.threadKey, row.marks.includes('phone_from_sender')], ['', '', got.key, false]);
+  assert.equal(closeOut(shop, EVENING).reason, 'blank', '번호가 빈 줄은 나가지 않는다');
+  editRow(shop, row.id, { phone: '010-0000-0302' }, EVENING);
+  const res = closeOut(shop, EVENING);
+  assert.equal(res.ok, true);
+  assert.equal(res.lines.length, 2);
+  assert.ok(shop.messages.every((m) => m.settled === 1), '붙여 넣은 글도 마감하면 끝난 글이 된다');
+});
+
+test('같은 날 같은 글을 또 붙여 넣으면 받지 않는다. 다른 날이나 다른 글은 받는다', () => {
+  const shop = newShop();
+  const talk = '갈치 2박스 대전시 가나구 다라로 9 이순자';
+  assert.ok(receivePaste(shop, talk, NOON));
+  assert.equal(receivePaste(shop, talk, EVENING), null);
+  assert.equal(receivePaste(shop, `  ${talk.replace(/ /g, '  ')}\n`, EVENING), null, '빈칸 모양만 다른 글은 같은 글이다');
+  assert.ok(receivePaste(shop, `${talk} 한 박스 더`, EVENING));
+  assert.ok(receivePaste(shop, talk, at('2026-12-15T09:00:00')), '다음 날 같은 주문은 새 글이다');
+  assert.equal(shop.messages.length, 3);
+  // 글마다 묶음이 따로다 (서로 이어 붙이지 않는다)
+  assert.equal(threadsOf(shop).filter((t) => t.pasted).length, 3);
 });

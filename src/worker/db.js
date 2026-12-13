@@ -196,11 +196,15 @@ export async function storeMessages(env, shopId, list, now) {
       const id = text(m.id).trim();
       if (!id || !Number.isFinite(m.at)) continue;
       const urls = (Array.isArray(m.media) ? m.media : []).map(text).filter(Boolean);
+      // 사장이 붙여 넣은 글은 우리 서버만 만든다(source가 paste). 그 글의 from은 번호가 아니라 이름표라 그대로 둔다.
+      // 업체가 보낸 문자가 종류를 paste라고 적어 와도 붙여 넣은 글로 치지 않는다.
+      const pasted = m.source === 'paste';
+      const kind = (text(m.type) || 'sms').toLowerCase();
       heads.push({ at: stmts.length, id, media: urls.length });
       stmts.push(env.DB.prepare(
         `INSERT INTO messages (shop_id, id, from_no, to_no, type, subject, body, num_media, at, received_at, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (shop_id, id) DO NOTHING`,
-      ).bind(shopId, id, localDigits(text(m.from)), localDigits(text(m.to)), (text(m.type) || 'sms').toLowerCase(), text(m.subject), text(m.body), urls.length, m.at, now, text(m.source) || 'hook'));
+      ).bind(shopId, id, pasted ? text(m.from).trim() : localDigits(text(m.from)), localDigits(text(m.to)), pasted ? 'paste' : (kind === 'paste' ? 'sms' : kind), text(m.subject), text(m.body), urls.length, m.at, now, text(m.source) || 'hook'));
       urls.forEach((url, i) => stmts.push(env.DB.prepare(
         'INSERT INTO media (shop_id, message_id, idx, url) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
       ).bind(shopId, id, i, url)));
