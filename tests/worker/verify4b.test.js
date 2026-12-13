@@ -103,12 +103,12 @@ test('번호의 뒤 여덟 자리가 같은 다른 손님의 기록은 그 번�
   const entry = (phone, address) => JSON.stringify([{ name: '김영희', phone, address, date: TODAY }]);
   await server.rawDb.prepare('INSERT INTO book (shop_id, cust_key, entries, last_date) VALUES (?, ?, ?, ?), (?, ?, ?, ?)')
     .bind(shop.id, '01000000201', entry('010-0000-0201', '서울시 가나구 다라로 12 301호'), TODAY,
-      shop.id, '01100000201', entry('011-0000-0201', '부산시 마바구 사아로 7'), TODAY).run();
+      shop.id, '07000000201', entry('070-0000-0201', '부산시 마바구 사아로 7'), TODAY).run();
   const html = await (await shop.browser.post('/settings/book-find', { phone: '010-0000-0201' })).text();
   assert.match(noticeOf(html), /주소 1개를 찾았어요/);
   assert.equal(html.includes('사아로 7'), false);
   await shop.browser.post('/settings/book-drop', { phone: '010-0000-0201' });
-  assert.deepEqual(Object.keys(await book(shop)), ['01100000201']);
+  assert.deepEqual(Object.keys(await book(shop)), ['07000000201']);
 });
 
 /* ---------- 사라진 캡처 되살리기 ---------- */
