@@ -2,6 +2,7 @@
 // 비밀 값은 여기에 적지 않는다. Cloudflare 화면의 Variables and Secrets에 넣는다.
 //   ADMIN_TOKEN  관리자 화면에 들어갈 때 넣는 암호 (24자 이상)
 //   SECRET_KEY   가게의 통신 업체 키를 잠가 두는 열쇠 (32자 이상, 한 번 정하면 바꾸지 않는다)
+//   ANTHROPIC_API_KEY  손님 문자를 주문으로 읽는 AI의 키 (없으면 문자는 쌓이지만 주문으로 읽지 못한다)
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	// Cloudflare 화면의 Worker 이름과 같아야 한다
@@ -20,7 +21,7 @@
 	"r2_buckets": [
 		{ "binding": "MEDIA", "bucket_name": "taekbae-media" }
 	],
-	// 예약 실행: 10분마다 빠진 문자를 맞춰 보고, 못 받은 사진을 다시 받고, 기한 지난 자료를 지운다
+	// 예약 실행: 10분마다 빠진 문자를 맞춰 보고, 못 받은 사진을 다시 받고, 새 문자를 미리 읽는다. 한 시간에 한 번은 기한 지난 자료를 지운다
 	"triggers": { "crons": ["*/10 * * * *"] },
 	// 서버 기록(로그)을 Cloudflare 화면에서 볼 수 있게 한다. 기록에는 손님 문자와 번호를 남기지 않는다.
 	"observability": { "enabled": true }
