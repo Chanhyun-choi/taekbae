@@ -227,15 +227,18 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   const retryable = view.failed.filter((f) => !f.manual).length;
   const retryAll = retryable >= 2 && hasKey ? `<div class="box"><p><b>읽지 못한 문자가 손님 ${retryable}명 있어요.</b> AI가 잠깐 멈췄던 것이면 다시 읽으면 돼요.</p>
 <form method="post" action="/orders/read" data-wait="읽는 중이에요…"><button class="btn wide" type="submit">읽지 못한 문자 모두 다시 읽기</button></form></div>` : '';
-  const unread = view.unread.length ? `<div class="box">
-<p><b>아직 안 읽은 새 문자가 손님 ${view.unread.length}명에게서 와 있어요.</b></p>
+  // 아직 안 읽은 문자 가운데 사장이 보면서 이미 주문을 넣어 둔 것은 따로 꺼내 보여 준다 ('지금 읽기'는 그런 문자를 건너뛴다)
+  const unreadEntered = view.unread.filter((t) => view.manualOf(t.key));
+  const unreadPlain = view.unread.filter((t) => !view.manualOf(t.key));
+  const unread = `${unreadEntered.map((thread) => threadBox(thread, entered(thread, view.manualOf(thread.key)), enteredButtons(thread))).join('\n')}
+${unreadPlain.length ? `<div class="box">
+<p><b>아직 안 읽은 새 문자가 손님 ${unreadPlain.length}명에게서 와 있어요.</b></p>
 ${hasKey ? '<form method="post" action="/orders/read" data-wait="읽는 중이에요…"><button class="btn wide" type="submit">지금 읽기</button></form>'
     : '<p class="notice">서버에 AI 키가 없어 문자를 읽을 수 없어요. 관리자에게 알려 주세요. 그동안은 문자를 직접 보고 주문을 넣을 수 있어요.</p>'}
 <details${hasKey ? '' : ' open'}><summary>안 읽은 문자 직접 보기</summary>
-${view.unread.map((thread) => (view.manualOf(thread.key) ? threadBox(thread, entered(thread, view.manualOf(thread.key)), enteredButtons(thread))
-    : threadBox(thread, '', `${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`))).join('\n')}
+${unreadPlain.map((thread) => threadBox(thread, '', `${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`)).join('\n')}
 </details>
-</div>` : '';
+</div>` : ''}`;
   // 꼭 봐야 할 문자는 '봤어요'를 누를 때까지 남는다. 파일을 만든 뒤에도 남는다.
   const attention = view.attention.map(({ thread, text, old }) => threadBox(thread,
     `<p class="notice">꼭 봐 주세요: ${esc(text)}</p>

@@ -330,6 +330,33 @@ test('읽지 못한 문자 모두 다시 읽기를 누르면 한 번에 읽힌�
   assert.equal(page.includes('읽지 못한 문자 모두 다시 읽기'), false);
 });
 
+test('문자를 보면서 주문을 넣어 둔 손님은 한꺼번에 읽을 때 건너뛴다 (같은 주문이 두 번 생기지 않는다)', opts, async () => {
+  await server.rawDb.prepare('DELETE FROM messages').run();
+  const shop = await server.makeShop();
+  server.outHandler = async () => Response.json({ data: [] });
+  await shop.hook(A);
+  await shop.hook(B);
+  aiBy({ [keyA]: answer([order()]), [keyB]: answer([orderB]) });
+  // 사장이 둘째 손님의 문자를 직접 보면서 주문을 넣었다. 아직 '다 넣었어요'는 누르지 않았다.
+  await shop.browser.post('/orders/new', { key: keyB, items: '전복 1', name: '박철수', phone: '010-0000-0102', address: '부산시 마바구 사아로 7' });
+  let page = await text(await shop.browser.get('/orders'));
+  assert.ok(page.includes('아직 안 읽은 새 문자가 손님 1명'), '손으로 넣어 둔 손님은 읽을 손님 수에 넣지 않는다');
+  // 지금 읽기: 첫 손님만 읽는다. 남은 손님이 있다고 알리지 않는다.
+  assert.equal(loc(await shop.browser.post('/orders/read')), '/orders?n=read&r=1&f=0&l=0#first');
+  assert.deepEqual(server.aiCalls.map((c) => c.key), [keyA]);
+  // 예약 실행도 건너뛴다
+  await tick(server.env, Date.now() + 10 * 60000);
+  assert.deepEqual(server.aiCalls.map((c) => c.key), [keyA]);
+  page = await text(await shop.browser.get('/orders'));
+  assert.equal(page.includes('아직 안 읽은 새 문자가 손님'), false);
+  const card = cardOf(section(page, 'first'), B.Body);
+  assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
+  assert.equal(page.includes('name="seen"'), false, '사람이 다 넣었다고 하기 전에는 파일이 막혀 있다');
+  assert.deepEqual((await orderRows(shop)).map((r) => r.data.items), ['전복 1', '갈치 2'], '둘째 손님의 주문이 두 벌이 되지 않는다');
+  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped');
+  assert.match(await text(await shop.browser.get('/orders')), /대한통운 파일 만들기 \(2건\)/);
+});
+
 test('이미 읽은 손님이 새 문자를 보내면 다음 예약 실행이 미리 다시 읽는다', opts, async () => {
   await server.rawDb.prepare('DELETE FROM messages').run();
   const shop = await server.makeShop();

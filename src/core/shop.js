@@ -118,6 +118,15 @@ export function pendingThreads(state) {
   });
 }
 
+// 사장이 손님의 지금 문자를 보면서 손으로 주문을 넣어 둔 손님들 (뺀 줄은 치지 않는다).
+// 이런 손님의 문자는 사장이 '다 넣었어요'를 누르기 전에는 한꺼번에 읽을 때 건너뛴다. AI가 다시 읽으면 같은 주문이 두 번 생긴다.
+export function enteredKeys(state) {
+  const sigs = new Map(threadsOf(state).map((t) => [t.key, sigOf(t)]));
+  return new Set(state.rows
+    .filter((r) => r.source === 'manual' && !r.exported && r.status !== 'drop' && r.seenSig && r.seenSig === sigs.get(r.threadKey))
+    .map((r) => r.threadKey));
+}
+
 // 읽어야 할 손님을 둘로 가른다: 읽다가 실패한 손님(failed)과 아직 안 읽은 손님(unread)
 export function pendingSplit(state) {
   const failed = [], unread = [];

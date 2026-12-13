@@ -190,7 +190,8 @@ export async function handleOrders(request, env, url, session, now) {
 
   // 아직 안 읽은 문자를 지금 읽는다
   if (path === '/orders/read' && post) {
-    const res = await readPending(env, shopId, now, READ_NOW);
+    // 사장이 문자를 보면서 이미 주문을 넣어 둔 손님은 건너뛴다 (다시 읽히면 같은 주문이 두 번 생긴다)
+    const res = await readPending(env, shopId, now, { ...READ_NOW, skipEntered: true });
     return res ? back(readNote(res), '#first') : notFound();
   }
 

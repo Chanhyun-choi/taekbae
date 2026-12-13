@@ -91,7 +91,7 @@ export async function tick(env, now) {
     const room = Math.floor((OUT_BUDGET - used) / READ_COST);
     if (room < 1) break;
     try {
-      const res = await readPending(env, shopId, now, { limit: Math.min(room, 10), parallel: 4, only: autoRetry(now) });
+      const res = await readPending(env, shopId, now, { limit: Math.min(room, 10), parallel: 4, only: autoRetry(now), skipEntered: true });
       if (res) used += READ_COST * (res.asked || 0);
     } catch (e) {
       console.log(`예약 실행: 가게 ${shopId.slice(0, 6)} 읽기 오류 (${String((e && e.message) || e).slice(0, 80)})`);
