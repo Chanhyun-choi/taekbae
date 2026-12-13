@@ -191,7 +191,7 @@ function providerForm(action, shop, hookUrl) {
 // 전화번호로 찾은 손님 한 명의 주소들과, 그 번호의 주소를 지우는 단추.
 // 주소마다 이름, 받는 분 번호, 주소, 기억한 날을 보여 준다. 다른 손님이 이 번호로 보낸 주소에는 누가 보낸 것인지 적는다.
 function foundBox(found, shop) {
-  const items = found.list.map((e) => `<li><b>${esc(e.name || '이름 없음')}</b> ${esc(e.phone)}<br>${esc(e.address)}<br><span class="hint">${e.date ? `기억한 날 ${esc(e.date)}` : '기억한 날 모름 (지난 엑셀에서 읽음)'}${e.via ? ` · ${esc(e.via)} 손님이 이 번호로 보낸 주소` : ''}</span></li>`).join('\n');
+  const items = found.list.map((e) => `<li><b>${esc(e.name || '이름 없음')}</b> ${esc(e.phone)}<br>${esc(e.address)}<br><span class="hint">${e.date ? `기억한 날 ${esc(e.date)}` : '기억한 날 모름 (지난 엑셀에서 읽음)'}</span>${e.via ? `<br><span class="hint">${esc(e.via)} 손님이 이 번호로 보낸 주소</span>` : ''}</li>`).join('\n');
   return `<section class="box found">
 <h2>${esc(found.phone)} 번호로 기억한 주소</h2>
 <ul>
