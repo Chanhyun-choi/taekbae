@@ -353,3 +353,132 @@ test('주소록을 나중에 채웠을 때: 이미 읽어 둔 빈 주소 줄에 
   await shop.browser.post(`/orders/${row.id}/fill`, { address: YOUNG[3] });
   assert.equal((await orderRows(shop))[0].address, YOUNG[3]);
 });
+
+/* ---------- 손님 한 명의 주소 찾기, 지우기 (12-14) ---------- */
+// 손님이 자기 정보를 보여 달라, 지워 달라고 할 때 사장이 설정 화면에서 쓰는 길이다.
+
+// 주소록에 줄을 바로 넣는다 (마감을 거쳐 쌓인 것과 같은 모양)
+const putBook = (shop, key, entries, last = TODAY) => server.rawDb.prepare('INSERT INTO book (shop_id, cust_key, entries, last_date) VALUES (?, ?, ?, ?)')
+  .bind(shop.id, key, JSON.stringify(entries), last).run();
+const entry = (name, phone, address, date = TODAY) => ({ name, phone, address, date });
+// 설정 화면에서 찾은 손님의 주소가 보이는 칸
+const foundOf = (html) => { const m = /<section class="box found">([\s\S]*?)<\/section>/.exec(html); return m ? m[1] : ''; };
+const find = async (shop, phone) => (await shop.browser.post('/settings/book-find', { phone })).text();
+const drop = async (shop, phone) => noticeOf(await (await shop.browser.post('/settings/book-drop', { phone })).text());
+const HOME = '서울시 가나구 다라로 12 301호';
+const WORK = '서울시 가나구 마바로 7 2층';
+const GIFT = '부산시 사아구 자차로 88 카타빌라 201호';
+// 김영희: 자기 번호로 주문한 주소 둘. 이순자가 김영희에게 보낸 주소 하나(선물). 박민수는 상관없는 손님인데 주소에 같은 숫자가 들어 있다.
+const fillThree = async (shop) => {
+  await putBook(shop, '01000000201', [entry('김영희', '010-0000-0201', HOME), { ...entry('김영희', '010-0000-0201', WORK, addDays(TODAY, -40)), undated: true }]);
+  await putBook(shop, '01000000302', [entry('김영희', '010-0000-0201', GIFT), entry('이순자', '010-0000-0302', SOON[3])]);
+  await putBook(shop, '01000000403', [entry('박민수', '010-0000-0403', '경기도 가나시 다라로 01000000201')]);
+};
+
+test('전화번호로 손님 한 명을 찾는다: 그 번호로 주문한 주소와, 다른 손님이 그 번호로 보낸 주소가 보인다', opts, async () => {
+  const shop = await server.makeShop();
+  await fillThree(shop);
+  const settings = await (await shop.browser.get('/settings')).text();
+  assert.ok(settings.includes('action="/settings/book-find"') && settings.includes('name="phone"'));
+  assert.equal(foundOf(settings), '');
+  // 번호를 어떤 모양으로 적어도 같은 손님을 찾는다
+  for (const typed of ['010-0000-0201', '01000000201', '+821000000201', '010 0000 0201']) {
+    const html = await find(shop, typed);
+    assert.ok(noticeOf(html).includes('010-0000-0201 번호로 기억한 주소 3개를 찾았어요'), typed);
+    const box = foundOf(html);
+    assert.ok(box.includes(HOME) && box.includes(WORK) && box.includes(GIFT), typed);
+    // 다른 손님의 주소는 보이지 않는다. 주소에 같은 숫자가 든 손님도 걸리지 않는다
+    assert.ok(!box.includes(SOON[3]) && !box.includes('박민수'), typed);
+    assert.equal((box.match(/<li>/g) || []).length, 3);
+    // 누가 보낸 주소인지, 날짜를 모르는 주소인지 적혀 있다
+    assert.ok(box.includes('010-0000-0302 손님이 이 번호로 보낸 주소'));
+    assert.equal((box.match(/손님이 이 번호로 보낸 주소/g) || []).length, 1);
+    assert.ok(box.includes(`기억한 날 ${TODAY}`) && box.includes('기억한 날 모름'));
+    assert.equal((box.match(/기억한 날 모름/g) || []).length, 1);
+    // 지우는 단추가 그 번호를 싣고 있다
+    assert.ok(box.includes('action="/settings/book-drop"') && box.includes('name="phone" value="010-0000-0201"') && box.includes('이 주소 3개 지우기'));
+  }
+  // 찾기만 해서는 아무것도 바뀌지 않는다
+  assert.deepEqual(Object.keys(await book(shop)), ['01000000201', '01000000302', '01000000403']);
+  // 다른 손님이 보낸 주소만 있는 번호도 찾는다. 그 손님의 기록에서는 자기 주소만 보인다
+  const soon = foundOf(await find(shop, '010-0000-0302'));
+  assert.ok(soon.includes(SOON[3]) && soon.includes(GIFT) && !soon.includes(HOME));
+  assert.ok(!soon.includes('손님이 이 번호로 보낸 주소'));
+  // 자기 집으로는 받은 적 없이 남에게만 보낸 손님: 주문한 번호로도, 받는 분 번호로도 찾아진다
+  await putBook(shop, '01000000706', [entry('최가을', '010-0000-0807', '인천시 가나구 다라로 9')]);
+  const sender = foundOf(await find(shop, '010-0000-0706'));
+  assert.ok(sender.includes('인천시 가나구 다라로 9') && !sender.includes('손님이 이 번호로 보낸 주소'));
+  assert.ok(foundOf(await find(shop, '010-0000-0807')).includes('010-0000-0706 손님이 이 번호로 보낸 주소'));
+});
+
+test('손님 한 명의 주소를 지운다: 그 번호의 기록은 통째로, 다른 손님의 기록에서는 그 번호로 보낸 주소만', opts, async () => {
+  const shop = await server.makeShop();
+  await fillThree(shop);
+  // 다른 손님의 기록에 김영희에게 보낸 주소 하나만 있는 경우: 그 줄은 통째로 사라진다
+  await putBook(shop, '01000000504', [entry('김영희', '010-0000-0201', GIFT)]);
+  // 주소가 빈 주문 줄에 지난번 주소를 채워 둔 것은 지운 뒤에도 그대로다
+  ai();
+  await shop.hook({ MessageId: 'k1', From: '+821000000403', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const before = await orderRows(shop);
+  assert.equal(before[0].address, '경기도 가나시 다라로 01000000201');
+
+  const revOf = async () => (await server.rawDb.prepare('SELECT rev FROM shops WHERE id = ?').bind(shop.id).first()).rev;
+  const rev = await revOf();
+  assert.ok((await drop(shop, '010 0000 0201')).includes('010-0000-0201 번호로 기억한 주소 4개를 지웠어요'));
+  // 주문 자료와 같은 문을 지났다: 가게의 판 번호가 바뀌어서, 같은 순간에 마감하던 요청은 처음부터 다시 한다
+  assert.notEqual(await revOf(), rev);
+  assert.deepEqual(await book(shop), {
+    '01000000302': { entries: [entry('이순자', '010-0000-0302', SOON[3])], last: TODAY },
+    '01000000403': { entries: [entry('박민수', '010-0000-0403', '경기도 가나시 다라로 01000000201')], last: TODAY },
+  });
+  assert.deepEqual(await orderRows(shop), before);
+  // 지운 뒤에는 찾아도 없고, 또 지워도 달라지지 않는다
+  const again = await find(shop, '010-0000-0201');
+  assert.ok(noticeOf(again).includes('010-0000-0201 번호로 기억한 주소가 없어요'));
+  assert.equal(foundOf(again), '');
+  const rev2 = await revOf();
+  assert.ok((await drop(shop, '010-0000-0201')).includes('주소록은 바뀌지 않았어요'));
+  assert.equal(await revOf(), rev2);
+  assert.equal(Object.keys(await book(shop)).length, 2);
+  assert.ok((await (await shop.browser.get('/settings')).text()).includes('지금 기억한 손님은 2명이에요'));
+  // 지운 손님이 다시 주문하면 주소가 채워지지 않는다 (기억이 없다)
+  await shop.hook({ MessageId: 'k2', From: '+821000000201', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  assert.equal((await orderRows(shop)).find((r) => r.custKey === '01000000201').address, '');
+});
+
+test('손님 찾기와 지우기는 자기 가게 것만 본다. 로그인 없이, 다른 사이트에서는 안 된다. 이상한 번호는 받지 않는다', opts, async () => {
+  const a = await server.makeShop();
+  const b = await server.makeShop();
+  await fillThree(a);
+  await putBook(b, '01000000201', [entry('김영희', '010-0000-0201', '대전시 가나구 다라로 5')]);
+  await putBook(b, '01000000302', [entry('김영희', '010-0000-0201', '대전시 가나구 마바로 6'), entry('이순자', '010-0000-0302', '대전시 가나구 사아로 7')]);
+  const bBefore = await book(b);
+  // A에서 찾으면 B의 주소는 보이지 않는다
+  const box = foundOf(await find(a, '010-0000-0201'));
+  assert.ok(box.includes(HOME) && !box.includes('대전시'));
+  // A에서 지워도 B의 것은 남는다
+  await drop(a, '010-0000-0201');
+  assert.deepEqual(await book(b), bBefore);
+  assert.deepEqual(Object.keys(await book(a)), ['01000000302', '01000000403']);
+  assert.ok(foundOf(await find(b, '010-0000-0201')).includes('대전시 가나구 다라로 5'));
+  // 로그인 없이, 다른 사이트에서
+  assert.equal((await server.browser().post('/settings/book-find', { phone: '010-0000-0201' })).status, 401);
+  assert.equal((await server.browser().post('/settings/book-drop', { phone: '010-0000-0201' })).status, 401);
+  assert.equal((await b.browser.post('/settings/book-find', { phone: '010-0000-0201' }, 'https://evil.example')).status, 403);
+  assert.equal((await b.browser.post('/settings/book-drop', { phone: '010-0000-0201' }, 'https://evil.example')).status, 403);
+  assert.deepEqual(await book(b), bBefore);
+  // 번호가 아닌 글, 빈 글, 자릿수가 모자란 번호: 찾지도 지우지도 않는다
+  for (const bad of ['', '김영희', '010-0000', '%', '0100000020']) {
+    const html = await find(b, bad);
+    assert.ok(noticeOf(html).includes('전화번호를 다시 확인해 주세요'), bad);
+    assert.equal(foundOf(html), '', bad);
+    assert.ok((await drop(b, bad)).includes('전화번호를 다시 확인해 주세요'), bad);
+  }
+  assert.deepEqual(await book(b), bBefore);
+  // 기억한 이름과 주소는 화면에 글자 그대로만 나온다
+  await putBook(b, '01000000605', [entry('<b>굵게</b>', '010-0000-0605', '서울시 가나구 <script>alert(1)</script> 3')]);
+  const odd = await find(b, '010-0000-0605');
+  assert.ok(!odd.includes('<script>alert(1)') && !odd.includes('<b>굵게</b>') && odd.includes('&lt;b&gt;굵게&lt;/b&gt;'));
+});

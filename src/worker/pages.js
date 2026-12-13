@@ -188,11 +188,30 @@ function providerForm(action, shop, hookUrl) {
 <p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code></p>`;
 }
 
+// 전화번호로 찾은 손님 한 명의 주소들과, 그 번호의 주소를 지우는 단추.
+// 주소마다 이름, 받는 분 번호, 주소, 기억한 날을 보여 준다. 다른 손님이 이 번호로 보낸 주소에는 누가 보낸 것인지 적는다.
+function foundBox(found, shop) {
+  const items = found.list.map((e) => `<li><b>${esc(e.name || '이름 없음')}</b> ${esc(e.phone)}<br>${esc(e.address)}<br><span class="hint">${e.date ? `기억한 날 ${esc(e.date)}` : '기억한 날 모름 (지난 엑셀에서 읽음)'}${e.via ? ` · ${esc(e.via)} 손님이 이 번호로 보낸 주소` : ''}</span></li>`).join('\n');
+  return `<section class="box found">
+<h2>${esc(found.phone)} 번호로 기억한 주소</h2>
+<ul>
+${items}
+</ul>
+<form method="post" action="/settings/book-drop" class="form">
+<input type="hidden" name="phone" value="${esc(found.phone)}">
+<div class="row"><button class="btn plain" type="submit">이 주소 ${esc(found.list.length)}개 지우기</button></div>
+</form>
+<p class="hint">지우면 되돌릴 수 없어요. 이미 주문에 채워 둔 주소는 그대로 남아요. 이 손님이 다시 주문하면 그때 보낸 주소는 다시 기억해요. 문자와 주문은 엑셀 파일을 만든 뒤 ${esc(shop.keep_days)}일이 지나면 저절로 지워져요.</p>
+</section>`;
+}
+
 //   bookCount   지금 주소록에 기억한 손님 수
 //   bookNotice  주소록을 채우거나 지운 뒤의 알림
-export function settingsPage({ shop, hookUrl, deviceLink, notice, bookCount = 0, bookNotice = '' }) {
+//   bookFound   전화번호로 찾은 손님 한 명의 주소들 { phone, list }. 알림 바로 아래에 보여 주고 지우는 단추를 둔다
+export function settingsPage({ shop, hookUrl, deviceLink, notice, bookCount = 0, bookNotice = '', bookFound = null }) {
   return layout('설정', `<div class="top"><h1>설정</h1><a class="btn small" href="/">문자함으로</a></div>
 ${notice || bookNotice ? `<p class="notice">${esc(notice || bookNotice)}</p>` : ''}
+${bookFound ? foundBox(bookFound, shop) : ''}
 <section class="box">
 <h2>다른 기기에서도 보기</h2>
 <p>폰과 PC에서 같은 문자함을 볼 수 있어요. 링크를 만들어 그 기기에서 열어 주세요. 링크는 10분 동안, 한 번만 쓸 수 있어요.</p>
@@ -214,6 +233,13 @@ ${providerForm('/settings/provider', shop, hookUrl)}
 <form method="post" action="/settings/book" enctype="multipart/form-data" class="form" data-wait="읽는 중이에요…">
 <label>엑셀 파일<input type="file" name="files" accept=".xlsx" multiple required></label>
 <div class="row"><button class="btn" type="submit">주소록에 넣기</button></div>
+</form>
+</details>
+<details><summary>손님 한 명의 주소 찾기·지우기</summary>
+<p class="hint">손님이 자기 정보를 보여 달라거나 지워 달라고 할 때 써요. 전화번호를 넣으면 그 번호로 기억한 주소를 보여 줘요. 지우는 것은 그다음에 골라요.</p>
+<form method="post" action="/settings/book-find" class="form">
+<label>손님 전화번호<input name="phone" inputmode="tel" autocomplete="off" required></label>
+<div class="row"><button class="btn" type="submit">찾기</button></div>
 </form>
 </details>
 <details><summary>주소록 모두 지우기</summary>

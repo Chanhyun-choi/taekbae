@@ -16,7 +16,7 @@ import { seal, randomToken } from './crypto.js';
 import { createSession, sessionOf, endSession, endAllSessions, createLoginCode, peekLoginCode, useLoginCode, adminTokenOk, sameOrigin, INVITE_MS, DEVICE_MS } from './auth.js';
 import { inboxPage, startPage, enterPage, settingsPage, adminLoginPage, adminPage, messagePage } from './pages.js';
 import { html, redirect, notFound, formOf, TooLong } from './http.js';
-import { importBook, clearBook, bookCountOf } from './bookimport.js';
+import { importBook, clearBook, bookCountOf, findInBook, dropFromBook } from './bookimport.js';
 import { inboxOf } from './inbox.js';
 import { handleOrders } from './orders.js';
 import { MODELS, DEFAULT_MODEL, hasAI } from './reader.js';
@@ -212,6 +212,9 @@ async function handleShop(request, env, url, session, now) {
       if ((await formOf(request)).sure !== '1') return view({ bookNotice: '"모두 지울게요"에 표시한 뒤 눌러 주세요. 주소록은 바뀌지 않았어요.' });
       return view({ bookNotice: await clearBook(env, shop, now) });
     }
+    // 손님 한 명: 전화번호로 찾아 보여 주고, 그 번호의 주소만 지운다 (손님이 자기 정보를 보여 달라, 지워 달라고 할 때)
+    if (path === '/settings/book-find') return view(await findInBook(env, shop, (await formOf(request)).phone));
+    if (path === '/settings/book-drop') return view({ bookNotice: await dropFromBook(env, shop, (await formOf(request)).phone, now) });
   }
   return notFound();
 }

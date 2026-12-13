@@ -12,7 +12,7 @@ import { bytesOf, TooLong } from './http.js';
 import { mutate } from './store.js';
 import { readXlsx, XlsxError } from '../core/xlsxread.js';
 import { collectBook, trimBook, mergeEntries, dateFromName } from '../core/book.js';
-import { addDays, clean, dayOf } from '../core/util.js';
+import { addDays, clean, dayOf, localDigits, formatPhone, isValidPhone } from '../core/util.js';
 
 export const MAX_BOOK_FILES = 20;                 // 한 번에 올리는 엑셀 수
 export const MAX_BOOK_BYTES = 6 * 1024 * 1024;    // 한 번에 올리는 엑셀을 모두 더한 크기
@@ -115,4 +115,71 @@ export async function clearBook(env, shop, now) {
     tx.also(env.DB.prepare('DELETE FROM book WHERE shop_id = ?').bind(shop.id));
   });
   return done ? '기억한 손님 주소를 모두 지웠어요.' : '가게를 찾지 못했어요.';
+}
+
+/* ---------- 손님 한 명 찾기, 지우기 ---------- */
+
+// 손님이 "내 정보를 보여 달라, 지워 달라"고 했을 때 쓰는 길이다. 전화번호 하나로 주소록에서 찾는다.
+// 찾는 곳은 둘이다.
+//   그 번호로 주문한 손님의 기록 (주소록의 열쇠가 그 번호다)
+//   다른 손님이 그 번호의 사람에게 보낸 주소 (선물처럼 받는 분이 따로인 주문. 기록 안의 받는 분 번호가 그 번호다)
+// 문자와 주문 줄은 건드리지 않는다. 그것들은 파일을 만든 뒤 보관 기간이 지나면 예약 실행이 지운다.
+
+const BAD_PHONE = '전화번호를 다시 확인해 주세요. 숫자로 적어 주세요. 주소록은 바뀌지 않았어요.';
+// 기록에 적힌 글에서 전화번호 사이에 끼는 글자를 뺀 모습. DB에서 번호가 든 줄을 추릴 때 쓴다.
+const SQUEEZED = "replace(replace(replace(replace(replace(entries, '-', ''), ' ', ''), '.', ''), '(', ''), ')', '')";
+
+// 주소록에서 이 번호가 걸린 줄을 꺼낸다. 반드시 가게 id로 거른다.
+// DB에서는 번호가 글자로 들어 있는 줄을 넉넉히 추리고(주소에 같은 숫자가 든 줄도 딸려 온다),
+// 정말 그 번호의 것인지는 여기서 받는 분 번호를 숫자만 남겨 견준다.
+//   own      이 번호로 주문한 손님의 기록인지
+//   entries  그 줄에 기억한 주소 전부
+//   mine     그 가운데 이 번호의 것 (own이면 전부)
+async function hitsOf(env, shopId, digits) {
+  const res = await env.DB.prepare(`SELECT cust_key, entries FROM book WHERE shop_id = ? AND (cust_key = ? OR ${SQUEEZED} LIKE ?) ORDER BY cust_key`)
+    .bind(shopId, digits, `%${digits}%`).all();
+  const hits = [];
+  for (const b of res.results) {
+    const entries = JSON.parse(b.entries);
+    const own = b.cust_key === digits;
+    const mine = own ? entries : entries.filter((e) => localDigits(e.phone) === digits);
+    if (mine.length) hits.push({ key: b.cust_key, own, entries, mine });
+  }
+  return hits;
+}
+
+// 찾기. 설정 화면에 넘길 것을 돌려준다: 알림 글(bookNotice)과, 찾았으면 보여 줄 주소들(bookFound).
+//   bookFound.phone  찾은 번호 (지우기 단추가 이 번호를 다시 보낸다)
+//   bookFound.list   주소 하나씩. via는 그 주소를 보낸 다른 손님의 번호다(이 번호로 주문한 기록이면 빈 글자).
+export async function findInBook(env, shop, phone) {
+  const digits = localDigits(phone);
+  if (!isValidPhone(digits)) return { bookNotice: BAD_PHONE };
+  const list = [];
+  for (const h of await hitsOf(env, shop.id, digits)) {
+    for (const e of h.mine) {
+      list.push({ name: clean(e.name), phone: clean(e.phone), address: clean(e.address), date: e.undated ? '' : clean(e.date), via: h.own ? '' : formatPhone(h.key) });
+    }
+  }
+  if (!list.length) return { bookNotice: `${formatPhone(digits)} 번호로 기억한 주소가 없어요.` };
+  return { bookNotice: `${formatPhone(digits)} 번호로 기억한 주소 ${list.length}개를 찾았어요.`, bookFound: { phone: formatPhone(digits), list } };
+}
+
+// 지우기. 이 번호로 주문한 손님의 기록은 통째로, 다른 손님의 기록에서는 이 번호로 보낸 주소만 지운다.
+// 주문 자료와 같은 문(mutate)을 지난다. 마감이 같은 손님의 주소를 적는 순간과 겹치면 처음부터 다시 한다.
+// 이미 주문 줄에 채워 둔 주소는 그대로 남는다.
+export async function dropFromBook(env, shop, phone, now) {
+  const digits = localDigits(phone);
+  if (!isValidPhone(digits)) return BAD_PHONE;
+  let n = 0;
+  const done = await mutate(env, shop.id, now, async (state, tx) => {
+    n = 0; // 다른 요청과 겹쳐 다시 할 때는 처음부터 센다
+    for (const h of await hitsOf(env, shop.id, digits)) {
+      n += h.mine.length;
+      const rest = h.entries.filter((e) => !h.mine.includes(e));
+      if (rest.length) tx.also(env.DB.prepare('UPDATE book SET entries = ? WHERE shop_id = ? AND cust_key = ?').bind(JSON.stringify(rest), shop.id, h.key));
+      else tx.also(env.DB.prepare('DELETE FROM book WHERE shop_id = ? AND cust_key = ?').bind(shop.id, h.key));
+    }
+  });
+  if (!done) return '가게를 찾지 못했어요.';
+  return n ? `${formatPhone(digits)} 번호로 기억한 주소 ${n}개를 지웠어요.` : `${formatPhone(digits)} 번호로 기억한 주소가 없어요. 주소록은 바뀌지 않았어요.`;
 }
