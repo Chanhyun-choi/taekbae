@@ -116,7 +116,79 @@ test('이름에 날짜가 없는 옛 파일을 올려도 기억하던 주소가 
   const now = (await book(other))['01000000201'];
   assert.deepEqual(now.entries.map((e) => e.address), [mine[1][3], olds[0][3], olds[1][3]]);
   assert.equal(now.last, days[1], '날짜를 모르는 주소가 손님의 마지막 주문 날짜를 오늘로 당기지 않는다');
-  assert.equal(now.entries.some((e) => 'undated' in e), false);
+  // 날짜를 모른다는 표시는 주소록에 남는다 (다음에 올린 날짜 있는 파일의 주소가 그 앞에 서게)
+  assert.deepEqual(now.entries.map((e) => !!e.undated), [false, true, true]);
+});
+
+test('날짜 없는 파일을 먼저 올리고 날짜 있는 파일을 나중에 올려도, 실제로 보낸 주소가 맨 앞에 선다 (12-14 세 번째 검증)', opts, async () => {
+  const line = (addr) => ['갈치 1', '김영희', '010-0000-0201', addr, 1];
+  const olds = [7, 8, 9].map((n) => `부산시 마바구 사아로 ${n}번지`);
+  const real = '서울시 가나구 다라로 12 301호';
+  const day = addDays(TODAY, -2);
+  const undated = () => file('택배접수_옛날.xlsx', xlsx(olds.map(line)));
+  const dated = () => file(`대한통운_${compact(day)}.xlsx`, xlsx([line(real)]));
+  const shop = await server.makeShop();
+  await upload(shop, [undated()]);
+  const notice = await upload(shop, [dated()]);
+  const got = (await book(shop))['01000000201'];
+  assert.deepEqual(got.entries.map((e) => e.address), [real, olds[0], olds[1]], '날짜를 아는 주소가 맨 앞이고, 날짜 모르는 주소 하나가 밀려났다');
+  assert.equal(got.last, day);
+  assert.ok(notice.includes('주소를 더한 손님은 1명'), notice);
+  // 올리는 순서를 바꿔도, 같이 올려도 같다
+  const other = await server.makeShop();
+  await upload(other, [dated()]);
+  await upload(other, [undated()]);
+  const both = await server.makeShop();
+  await upload(both, [undated(), dated()]);
+  assert.deepEqual((await book(other))['01000000201'].entries, got.entries);
+  assert.deepEqual((await book(both))['01000000201'].entries, got.entries);
+  // 날짜를 모르는 주소로 주문이 나가면 날짜를 아는 주소가 된다
+  ai();
+  server.ai = async () => answer([order({ recipient_name: '김영희', address: olds[1] })]);
+  await shop.hook({ MessageId: 'ud1', From: '+821000000201', Body: '갈치 2마리 사아로 8번지로 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const page = await (await shop.browser.get('/orders')).text();
+  const hidden = { at: (page.match(/name="at" value="([^"]*)"/) || [])[1], seen: (page.match(/name="seen" value="([^"]*)"/) || [])[1] };
+  assert.ok(((await shop.browser.post('/orders/close', hidden)).headers.get('Location') || '').startsWith('/orders/done/'), '파일이 만들어졌다');
+  const after = (await book(shop))['01000000201'].entries;
+  assert.deepEqual(after.map((e) => [e.address, !!e.undated]), [[olds[1], false], [real, false], [olds[0], true]]);
+});
+
+test('주소가 두 칸으로 나뉜 엑셀: 동호수까지 이어 붙인 주소가 기억된다. 이어 붙일 줄 모르는 표는 읽지 못한 파일로 알린다 (12-14 세 번째 검증)', opts, async () => {
+  const shop = await server.makeShop();
+  const day = compact(addDays(TODAY, -3));
+  await upload(shop, [file(`주문서_${day}.xlsx`, exportXlsx(['받는분', '전화번호', '주소1', '주소2'], [['김영희', '010-0000-0201', '서울시 가나구 다라로 12', '301호']], 0))]);
+  assert.deepEqual((await book(shop))['01000000201'].entries.map((e) => e.address), ['서울시 가나구 다라로 12 301호']);
+  // 그 단골이 품목만 보내면 동호수까지 든 주소가 채워진다
+  ai();
+  await shop.hook({ MessageId: 'sp1', From: '+821000000201', Body: '갈치 2마리 보내주세요' });
+  await shop.browser.post('/orders/read');
+  assert.equal((await orderRows(shop))[0].address, '서울시 가나구 다라로 12 301호');
+  // 시도, 시군구로 나뉜 표: 앞부분이 빠진 주소를 기억하지 않고 읽지 못한 파일로 알린다
+  const parts = await server.makeShop();
+  const notice = await upload(parts, [file(`주문서_${day}.xlsx`, exportXlsx(['받는분', '전화번호', '시도', '시군구', '도로명주소', '상세주소'], [['김영희', '010-0000-0201', '서울시', '가나구', '다라로 12', '301호']], 0))]);
+  assert.deepEqual(await book(parts), {});
+  assert.ok(notice.includes('읽지 못한 파일 1개'), notice);
+});
+
+test('받는 분의 주소 칸을 못 찾은 표, 제목을 못 알아본 표: 다른 사람의 주소나 다른 칸을 주소로 기억하지 않는다 (12-14 세 번째 검증)', opts, async () => {
+  const day = compact(addDays(TODAY, -3));
+  const shapes = [
+    // 받는 분의 주소 칸 제목을 모른다. 앞쪽의 '주소'는 보내는 사람의 것이다
+    [['이름', '전화', '주소', '받는분', '받는분전화', '보낼곳'], ['박민수', '010-0000-0306', '부산시 마바구 사아로 7', '김영희', '010-0000-0201', '서울시 가나구 다라로 12 301호']],
+    // 제목을 하나도 못 알아본다. 넷째 칸은 주소가 아니라 상품 이름이다
+    [['차례', '누구', '어디로 걸지', '무엇을', '어디로'], ['1', '김영희', '010-0000-0201', '제주 은갈치 2박스', '서울시 가나구 다라로 12 301호']],
+  ];
+  for (const [head, line] of shapes) {
+    const shop = await server.makeShop();
+    const notice = await upload(shop, [file(`주문서_${day}.xlsx`, exportXlsx(head, [line], 0))]);
+    assert.deepEqual(await book(shop), {}, head.join(' | '));
+    assert.ok(notice.includes('읽지 못한 파일 1개') && notice.includes('주소록은 바뀌지 않았어요'), notice);
+  }
+  // 전화 칸 제목이 '배송지 연락처'인 표: 전화번호가 주소로 기억되지 않는다
+  const shop = await server.makeShop();
+  await upload(shop, [file(`주문서_${day}.xlsx`, exportXlsx(['수령인', '배송지 연락처', '주소'], [['김영희', '010-0000-0201', '서울시 가나구 다라로 12 301호']], 0))]);
+  assert.deepEqual((await book(shop))['01000000201'].entries.map((e) => [e.name, e.address]), [['김영희', '서울시 가나구 다라로 12 301호']]);
 });
 
 test('쇼핑몰 주문서 모양의 엑셀: 받는 분 번호에 구매자 주소를 짝짓지 않는다 (12-14 검증)', opts, async () => {

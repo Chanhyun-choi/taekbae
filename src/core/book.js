@@ -18,65 +18,121 @@ export function phoneDigitsFromCell(v) {
 // 엑셀 한 장(줄들의 배열)에서 받는 분의 이름, 전화번호, 주소가 어느 칸인지 찾는다.
 // 제목 줄의 글자로 찾고, 제목 줄이 없으면 이 프로그램이 내보내는 순서(품목, 이름, 전화, 주소, 박스)로 본다.
 // 못 찾으면 null. 누구의 칸인지 가릴 수 없을 때도 null이다 (틀린 사람의 주소를 기억하느니 못 읽었다고 알린다).
+// 주소록에서 채운 주소는 노란 표시만 달고 파일로 나가므로, 애매하면 읽지 않는 쪽으로 기울인다.
 //
-// 지킬 것 (12-14 검증에서 찾은 것)
+// 지킬 것 (12-14의 검증 두 번에서 찾은 것)
 //   보내는 분, 구매자, 주문자의 칸은 고르지 않는다. 받는 분 전화에 구매자 주소가 짝지어지면 틀린 주소가 노란 표시만 달고 나간다.
 //   같은 종류의 칸이 여럿인데 제목만으로 못 가리면, 윗줄의 묶음 제목(보내는분 | 받는분)이나 왼쪽 칸의 제목으로 가린다.
+//   받는 분이라고 적힌 칸과 누구 것인지 안 적힌 칸이 같이 있는 표(이름 | 전화 | 주소 | 받는분 | 받는분전화)에서
+//   안 적힌 칸은 다른 사람의 것이다. 받는 분의 칸을 못 찾았다고 그 칸으로 대신하지 않는다.
 //   주소와 상세주소가 따로 있으면 이어 붙인다 (동과 호수가 빠진 주소를 기억하지 않게).
-const RECEIVER = /받는|받으시는|수취|수령|수하|고객|배송/;
-const SENDER = /보내는|보내시는|송하|발송|구매자|주문자|주문인|입금자|결제자|판매자/;
-const sideOf = (c) => (SENDER.test(c) ? 'send' : RECEIVER.test(c) ? 'recv' : '');
-const KIND = {
-  phone: (c) => /전화|연락처|휴대|핸드폰|모바일|HP|TEL/i.test(c),
-  addr: (c) => /주소|배송지/.test(c) && !/우편|메일|mail|상세|메모|메시지|요청/i.test(c),
-  detail: (c) => /상세/.test(c) && /주소|배송지/.test(c),
-  name: (c) => /성명|이름|받는분$|받는사람|수취인|수령인|수하인|고객명/.test(c),
-};
+//   주소가 우리가 이어 붙일 줄 모르는 모양으로 나뉘어 있으면(시도 | 시군구 | 도로명, 주소1 | 주소2 | 주소3) 읽지 않는다.
+//   칸 하나는 한 종류로만 본다. '배송지 연락처'는 전화 칸이지 주소 칸이 아니고, '수취인연락처'는 이름 칸이 아니다.
+
+// 누구의 칸인지: 보내는 쪽(가게, 주문한 사람, 반품 받는 곳)이면 'send', 받는 쪽이면 'recv', '고객'처럼 어느 쪽인지 표마다 다른 말이면 'amb'
+const OTHER = /보내는|보내시는|보내실|송하|송화|발송|발신|구매자|주문자|주문인|입금자|결제자|판매자|반품|회수|교환|출고지/;
+const RECV = /받는|받으시는|받으실|수취|수령|수하|수화|수신|도착|배송/;
+const sideOf = (c) => (OTHER.test(c) ? 'send' : RECV.test(c) ? 'recv' : /고객/.test(c) ? 'amb' : '');
+
+// 칸 제목이 무슨 칸인지. 하나만 고르고 앞의 것이 이긴다.
+//   phone 전화   addr 주소   detail 주소 뒤에 붙일 나머지 주소   part 우리가 이어 붙일 줄 모르는 주소 조각   name 이름
+const NOT_FIELD = /우편|메일|mail|메모|메시지|요청|비고|zip|postal/i;
+const PHONE = /전화|연락처|휴대|핸드폰|폰번호|모바일|H\.?P|TEL|PHONE|MOBILE/i;
+const ADDR = /주소|배송지|도착지|수령지|ADDR/i;
+const PART = /^(시도|시\/도|광역시도|시군구|시\/군\/구|구군|읍면동)$|(주소|ADDR(ESS)?)[3-9]$/i;
+const PRODUCT = /상품|품목|제품|물품|옵션|product|item/i;
+const PERSON = /성명|성함|이름|name|(받는분|받는사람|받는이|받으실분|받으시는분|수취인|수령인|수하인|수화인|수신인|수신자|고객|주문자|구매자|보내는분|보내는사람|보내시는분|보내실분|송하인|송화인|입금자)(명|님)?$/i;
+function kindOf(c) {
+  if (!c || NOT_FIELD.test(c)) return '';
+  if (PHONE.test(c)) return 'phone';
+  if (PART.test(c)) return 'part';
+  if (/^(상세|나머지|동호수|동\/호수)$/.test(c) || (ADDR.test(c) && /상세|나머지/.test(c)) || /(주소|ADDR(ESS)?)2$/i.test(c)) return 'detail';
+  if (ADDR.test(c)) return 'addr';
+  if (PERSON.test(c) && !PRODUCT.test(c)) return 'name';
+  return '';
+}
+// 칸의 값이 전화번호처럼 생겼는지
+const looksPhone = (v) => /^0?1\d{8,9}$|^0\d{8,10}$/.test(clean(v).replace(/\D/g, ''));
+// 전화번호만 적힌 칸인지 (제목 줄에는 이런 칸이 없다. '연락처(예: 010-0000-0000)' 같은 제목은 전화번호만 적힌 칸이 아니다)
+const isPhoneCell = (v) => looksPhone(v) && !clean(v).replace(/[\d\s+().-]/g, '');
+
 export function findBookColumns(rows) {
   const norm = (v) => clean(v).replace(/\s/g, '');
+  const filled = (r) => (r || []).some((c) => clean(c));
   let headerish = false; // 제목 줄처럼 생긴 줄이 있었는지 (있었는데 못 골랐으면 자리 순서로 넘겨짚지 않는다)
   for (let h = 0; h < Math.min(rows.length, 15); h++) {
     const cells = (rows[h] || []).map(norm);
-    if (!cells.some(KIND.phone) || !cells.some((c) => KIND.addr(c) || KIND.detail(c))) continue;
+    const kinds = cells.map(kindOf);
+    // 제목 줄: 전화 칸과 주소 칸이 서로 다른 칸에 있고, 전화번호가 적힌 칸은 없는 줄.
+    // (안내 글 한 칸에 '전화번호, 주소'가 같이 적힌 줄이나, 주소에 '전화 주세요'라고 적힌 주문 줄을 제목 줄로 보지 않는다)
+    if (!kinds.includes('phone') || !(kinds.includes('addr') || kinds.includes('detail')) || cells.some(isPhoneCell)) continue;
     headerish = true;
-    // 칸마다 누구의 칸인지: 제 글자에 적혀 있으면 그것, 아니면 둘레를 보고 짐작한 것(ctx)
-    const own = cells.map(sideOf);
-    // 윗줄이 묶음 제목이면(보내는분 | 받는분) 그 묶음을 오른쪽으로 이어서 본다. 없으면 같은 줄의 왼쪽 칸에서 이어 본다.
-    const above = h > 0 ? (rows[h - 1] || []).map(norm) : [];
-    const grouped = above.some((c) => sideOf(c));
+    const idx = cells.map((c, i) => i);
+    // 칸마다 누구의 칸인지: 제 글자에 적혀 있으면 그것(own). 우리가 아는 종류의 칸만 본다('배송메모'는 누구 칸인지 알려 주지 않는다).
+    let own = cells.map((c, i) => (kinds[i] ? sideOf(c) : ''));
+    // 윗줄이 묶음 제목이면(보내는분 | 받는분) 그 묶음을 오른쪽으로 이어서 본다. 사이에 빈 줄 하나는 건너뛴다.
+    // 묶음 제목은 짧은 낱말이고 한 줄에 둘 넘게 있다. 긴 안내 글이나 한 칸짜리 큰 제목('배송 목록')은 묶음 제목으로 보지 않는다.
+    const up = h > 0 && filled(rows[h - 1]) ? h - 1 : (h > 1 && filled(rows[h - 2]) ? h - 2 : -1);
+    const above = up >= 0 ? (rows[up] || []).map(norm) : [];
+    let aboveSide = above.map((c) => (c.length <= 12 ? sideOf(c) : ''));
+    const grouped = aboveSide.some(Boolean) && above.filter(Boolean).length >= 2;
+    if (!grouped) aboveSide = [];
+    // '고객'은 받는 분이라고 따로 적힌 칸이 있는 표에서는 주문한 사람이고, 없는 표에서는 받는 분이다
+    const strong = own.includes('recv') || aboveSide.includes('recv');
+    const settle = (x) => (x === 'amb' ? (strong ? 'send' : 'recv') : x);
+    own = own.map(settle);
+    aboveSide = aboveSide.map(settle);
+    // 제 글자에 안 적힌 칸은 둘레를 보고 짐작한다(ctx): 묶음 제목이 있으면 그것, 없으면 왼쪽에서 가장 가까운 '누구 칸인지 적힌 칸'.
+    // 누구 것인지 안 적힌 이름 칸(이름, 성명)이 나오면 거기서 새 사람의 칸이 시작되는 것으로 보고 이어 오던 것을 끊는다.
     const ctx = [];
     let carry = '';
-    for (let i = 0; i < cells.length; i++) {
-      if (grouped) { if (above[i]) carry = sideOf(above[i]); } else if (own[i]) carry = own[i];
+    for (const i of idx) {
+      if (grouped) { if (above[i]) carry = aboveSide[i]; } else if (own[i]) carry = own[i]; else if (kinds[i] === 'name') carry = '';
       ctx.push(own[i] || carry);
     }
-    // 한 종류의 칸을 고른다: 받는 분이라고 적힌 칸이 먼저다. 없으면 누구 것인지 안 적힌 칸인데,
-    // 그런 칸이 여럿이면 둘레를 보고 받는 분 쪽을 고르고, 보내는 쪽으로 보이는 칸은 뺀다.
-    const pick = (test) => {
-      const hits = cells.map((c, i) => i).filter((i) => test(cells[i]));
-      const marked = hits.find((i) => own[i] === 'recv');
-      if (marked !== undefined) return marked;
-      const plain = hits.filter((i) => !own[i]);
-      if (plain.length <= 1) return plain.length ? plain[0] : -1;
-      const near = plain.find((i) => ctx[i] === 'recv');
-      if (near !== undefined) return near;
-      const unknown = plain.find((i) => !ctx[i]);
-      return unknown !== undefined ? unknown : -1;
+    // 받는 분이라고 적힌(또는 그렇게 짐작되는) 칸과 누구 것인지 모르는 칸이 같은 종류로 같이 있으면, 두 사람이 적힌 표다.
+    // 그런 표에서 누구 것인지 모르는 칸은 받는 분의 것이 아니다.
+    const twoParty = ['name', 'phone'].some((k) => {
+      const hits = idx.filter((i) => kinds[i] === k);
+      return hits.some((i) => ctx[i] === 'recv') && hits.some((i) => !ctx[i]);
+    });
+    // 한 종류의 칸을 고른다: 받는 분이라고 적힌 칸, 둘레로 보아 받는 분 쪽인 칸, 누구 것인지 가릴 것이 없는 칸의 순서다.
+    // 보내는 쪽으로 보이는 칸은 고르지 않는다. 주소 칸이 여럿이면(도로명주소, 지번주소) 도로명주소를 먼저 고른다.
+    const first = (list, k) => {
+      const road = k === 'addr' ? list.find((i) => /도로명/.test(cells[i])) : undefined;
+      return road !== undefined ? road : list[0];
     };
-    const phone = pick(KIND.phone);
-    const addr = pick(KIND.addr);
+    const pick = (k) => {
+      const hits = idx.filter((i) => kinds[i] === k && own[i] !== 'send');
+      const marked = hits.filter((i) => own[i] === 'recv');
+      if (marked.length) return first(marked, k);
+      const near = hits.filter((i) => ctx[i] === 'recv');
+      if (near.length) return first(near, k);
+      const unknown = hits.filter((i) => !ctx[i]);
+      return unknown.length && !twoParty ? first(unknown, k) : -1;
+    };
+    const phone = pick('phone');
+    const addr = pick('addr');
     if (phone < 0 || addr < 0) continue;
-    const out = { head: h, phone, addr, name: pick(KIND.name) };
-    // 상세주소 칸: 고른 주소 칸의 오른쪽에 있고 보내는 쪽이 아닌 첫 칸
-    const detail = cells.findIndex((c, i) => i > addr && KIND.detail(c) && own[i] !== 'send' && ctx[i] !== 'send');
-    if (detail >= 0) out.detail = detail;
+    // 받는 분 쪽일 수 있는 주소 조각들 (보내는 쪽의 것과, 두 사람이 적힌 표에서 누구 것인지 모르는 것은 뺀다)
+    const mine = (k) => idx.filter((i) => kinds[i] === k && ctx[i] !== 'send' && !(twoParty && !ctx[i]));
+    // 이어 붙일 줄 모르는 조각이 있으면 읽지 않는다 (앞부분이 빠진 주소를 기억하게 된다)
+    if (mine('part').length) continue;
+    // 상세주소 칸: 받는 분이라고 적힌 칸, 아니면 고른 주소 칸에서 두 칸 안에 있는 칸. 하나로 정해지지 않으면 읽지 않는다.
+    const details = mine('detail');
+    let chosen = details.filter((i) => own[i] === 'recv');
+    if (!chosen.length) chosen = details.filter((i) => Math.abs(i - addr) <= 2);
+    if (details.length && chosen.length !== 1) continue;
+    const out = { head: h, phone, addr, name: pick('name') };
+    if (chosen.length) out.detail = chosen[0];
     return out;
   }
   if (headerish) return null;
-  // 제목 줄을 못 찾았을 때: 셋째 칸이 전화번호처럼 생겼으면 이 프로그램의 순서로 본다
-  const looksPhone = (v) => /^0?1\d{8,9}$|^0\d{8,10}$/.test(clean(v).replace(/\D/g, ''));
-  if (rows.some((r) => r && looksPhone(r[2]) && clean(r[3]).length >= 6)) return { head: -1, phone: 2, addr: 3, name: 1 };
-  return null;
+  // 제목 줄을 못 찾았을 때: 첫 줄(칸이 둘 넘게 찬 첫 줄)의 셋째 칸이 전화번호면 이 프로그램의 순서로 본다.
+  // 첫 줄이 그렇지 않으면 우리가 못 알아본 제목 줄이 있는 표다. 자리 순서로 넘겨짚지 않는다 (넷째 칸이 주소가 아닐 수 있다).
+  const start = rows.findIndex((r) => (r || []).filter((c) => clean(c)).length >= 2);
+  if (start < 0) return null;
+  return looksPhone(rows[start][2]) && clean(rows[start][3]).length >= 6 ? { head: start - 1, phone: 2, addr: 3, name: 1 } : null;
 }
 
 // 파일 이름에 적힌 날짜(대한통운_20261201.xlsx)를 YYYY-MM-DD로 꺼낸다. 없거나 달력에 없는 날이면 빈 글자.
@@ -116,11 +172,12 @@ export function collectBook(found, rows, date, undated = false) {
   return { rows: used, skipped };
 }
 
+// 주소 목록의 순서: 날짜를 아는 주소가 먼저(최근 것부터)이고, 날짜를 모르는 주소는 그 뒤에 넣은 순서대로 둔다.
+const byRecency = (a, b) => (a.undated ? 1 : 0) - (b.undated ? 1 : 0) || (a.undated ? 0 : String(b.date || '').localeCompare(String(a.date || '')));
+
 // 모은 주소를 손님마다 최근 것부터 BOOK_KEEP개만 남긴다. 날짜를 모르는 주소는 날짜를 아는 주소 뒤에 둔다.
 export function trimBook(found) {
-  for (const key of Object.keys(found)) {
-    found[key] = found[key].sort((a, b) => (a.undated ? 1 : 0) - (b.undated ? 1 : 0) || b.date.localeCompare(a.date)).slice(0, BOOK_KEEP);
-  }
+  for (const key of Object.keys(found)) found[key] = found[key].sort(byRecency).slice(0, BOOK_KEEP);
   return found;
 }
 
@@ -128,17 +185,17 @@ export function trimBook(found) {
 // 이미 기억한 주소는 그대로 두고 없는 주소만 더한 뒤, 최근 것부터 BOOK_KEEP개를 남긴다.
 // 날짜를 모르는 주소(이름에 날짜가 없는 파일에서 온 것)는 자리가 남을 때만 맨 뒤에 더한다.
 // 올린 날을 날짜로 적었을 뿐 언제 보낸 주소인지 모르므로, 실제로 보낸 주소를 밀어내거나 앞에 서면 안 된다 (12-14 검증에서 찾음).
+// 그 표시(undated)는 주소록에도 남긴다. 지우면 다음에 올린 날짜 있는 파일의 주소가 그 뒤로 밀리거나 들어가지 못한다
+// (올리는 순서에 따라 결과가 달라진다. 12-14 세 번째 검증에서 찾음). 그 주소로 주문이 나가면 날짜를 아는 주소가 된다(shop.js).
 // 바뀐 것이 없으면 null (DB에 다시 적지 않는다).
 export function mergeEntries(mine, incoming) {
-  const has = (list, e) => list.some((m) => squash(m.address) === squash(e.address));
-  const strip = ({ undated, ...rest }) => rest; // 날짜를 모른다는 표시는 주소록에 적지 않는다
-  const merged = (mine || []).slice();
-  for (const e of (incoming || []).filter((x) => !x.undated)) if (!has(merged, e)) merged.push(e);
-  merged.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')));
-  const out = merged.slice(0, BOOK_KEEP);
-  for (const e of (incoming || []).filter((x) => x.undated)) {
-    if (out.length >= BOOK_KEEP) break;
-    if (!has(out, e)) out.push(strip(e));
+  const merged = (mine || []).map((e) => ({ ...e }));
+  for (const e of incoming || []) {
+    const same = merged.find((m) => squash(m.address) === squash(e.address));
+    if (!same) merged.push(e);
+    // 날짜를 모르던 주소가 날짜 있는 파일에도 있으면 그 날짜를 안다
+    else if (same.undated && !e.undated) { same.date = e.date; delete same.undated; }
   }
+  const out = merged.sort(byRecency).slice(0, BOOK_KEEP);
   return JSON.stringify(out) === JSON.stringify(mine || []) ? null : out;
 }

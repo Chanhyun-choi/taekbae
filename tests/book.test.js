@@ -136,12 +136,12 @@ test('날짜를 모르는 주소(이름에 날짜가 없는 파일)는 기억하
   const full = [e('주소 하나 1번지', '2026-12-10'), e('주소 둘 2번지', '2026-12-05'), e('주소 셋 3번지', '2026-12-01')];
   // 올린 날(가장 최근 날짜)로 적혀 있어도, 3개가 차 있으면 들어가지 않는다
   assert.equal(mergeEntries(full, [e('옛 주소 9번지', '2026-12-14', true), e('옛 주소 8번지', '2026-12-14', true)]), null);
-  // 자리가 남으면 뒤에 더한다. 날짜가 가장 최근이어도 앞에 서지 않는다. 표시(undated)는 주소록에 적지 않는다.
+  // 자리가 남으면 뒤에 더한다. 날짜가 가장 최근이어도 앞에 서지 않는다. 표시(undated)는 주소록에도 남는다.
   const two = full.slice(0, 2);
   assert.deepEqual(mergeEntries(two, [e('옛 주소 9번지', '2026-12-14', true), e('옛 주소 8번지', '2026-12-14', true)]),
-    [...two, e('옛 주소 9번지', '2026-12-14')]);
+    [...two, e('옛 주소 9번지', '2026-12-14', true)]);
   // 처음 보는 손님은 그대로 들어간다
-  assert.deepEqual(mergeEntries(undefined, [e('옛 주소 9번지', '2026-12-14', true)]), [e('옛 주소 9번지', '2026-12-14')]);
+  assert.deepEqual(mergeEntries(undefined, [e('옛 주소 9번지', '2026-12-14', true)]), [e('옛 주소 9번지', '2026-12-14', true)]);
   // 이미 기억한 주소와 같은 주소는 더하지 않는다
   assert.equal(mergeEntries(two, [e('주소 둘  2번지', '2026-12-14', true)]), null);
   // 모을 때: 같은 주소가 날짜 없는 파일과 날짜 있는 파일에 다 있으면 날짜를 아는 쪽을 따른다
@@ -155,4 +155,119 @@ test('날짜를 모르는 주소(이름에 날짜가 없는 파일)는 기억하
   // 추릴 때: 날짜를 아는 주소가 먼저다
   const mix = { k: [e('옛 주소 9번지', '2026-12-14', true), e('주소 하나 1번지', '2026-11-01'), e('주소 둘 2번지', '2026-10-01'), e('주소 셋 3번지', '2026-09-01')] };
   assert.deepEqual(trimBook(mix).k.map((x) => x.address), ['주소 하나 1번지', '주소 둘 2번지', '주소 셋 3번지']);
+});
+
+/* ==========================================================================
+   세 번째 검증(12-14)에서 나온 지적: 틀린 주소를 기억하느니 못 읽었다고 알린다
+   ========================================================================== */
+
+const A = { n: '김가나', p: '010-0000-1111', a: '서울시 가나구 다라로 12', d: '301호' };
+const B = { n: '박마바', p: '010-0000-2222', a: '부산시 사아구 자차로 34', d: '502호' };
+// 제목 줄과 줄 하나로 된 표를 읽어 번호별 [이름, 주소]를 돌려준다. 칸을 못 찾았으면 null.
+const read = (head, line) => {
+  const found = {};
+  return collectBook(found, [head, line], '2026-12-01') ? Object.fromEntries(Object.entries(found).map(([k, v]) => [k, v.map((x) => [x.name, x.address])])) : null;
+};
+const FULL = `${A.a} ${A.d}`;
+
+test('칸 하나는 한 종류로만 본다: 배송지 연락처는 전화 칸이고, 수취인연락처는 이름 칸이 아니고, 상품이름은 이름 칸이 아니다', () => {
+  assert.deepEqual(findBookColumns([['수령인', '배송지 연락처', '주소']]), { head: 0, phone: 1, addr: 2, name: 0 });
+  assert.deepEqual(findBookColumns([['받는분', '배송지 전화번호', '배송지 주소']]), { head: 0, phone: 1, addr: 2, name: 0 });
+  assert.deepEqual(read(['수령인', '배송지 연락처', '주소'], [A.n, A.p, FULL]), { '01000001111': [[A.n, FULL]] });
+  assert.deepEqual(findBookColumns([['수취인연락처', '수취인명', '수취인주소']]), { head: 0, phone: 0, addr: 2, name: 1 });
+  assert.deepEqual(findBookColumns([['상품이름', '이름', '전화', '주소']]), { head: 0, phone: 2, addr: 3, name: 1 });
+});
+
+test('주소가 두 칸으로 나뉜 표는 이어 붙인다. 이어 붙일 줄 모르는 모양이면 읽지 않는다', () => {
+  for (const head of [['받는분', '전화번호', '주소1', '주소2'], ['받는분', '전화번호', '주소', '나머지주소'], ['받는분', '전화번호', '주소', '상세'], ['받는분', '전화번호', '기본주소', '상세 주소']]) {
+    assert.deepEqual(read(head, [A.n, A.p, A.a, A.d]), { '01000001111': [[A.n, FULL]] }, head.join(' | '));
+  }
+  // 상세주소 칸이 주소 칸의 왼쪽에 있어도 주소 뒤에 붙인다
+  assert.deepEqual(read(['받는분', '전화번호', '상세주소', '주소'], [A.n, A.p, A.d, A.a]), { '01000001111': [[A.n, FULL]] });
+  // 시도, 시군구로 나뉜 표와 주소가 셋으로 나뉜 표는 읽지 않는다 (앞부분이나 동호수가 빠진 주소를 기억하게 된다)
+  assert.equal(read(['받는분', '전화번호', '시도', '시군구', '도로명주소', '상세주소'], [A.n, A.p, '서울시', '가나구', '다라로 12', A.d]), null);
+  assert.equal(read(['받는분', '전화번호', '주소1', '주소2', '주소3'], [A.n, A.p, '서울시 가나구', '다라로 12', A.d]), null);
+  // 상세주소 칸이 주소 칸에서 멀리 떨어져 있으면 누구의 것인지 몰라서 읽지 않는다
+  assert.equal(read(['받는분', '전화', '주소', '품목', '수량', '메모', '상세주소'], [A.n, A.p, A.a, '갈치', '2', '', A.d]), null);
+  // 주소가 아닌 '상세'(상품상세)는 주소에 붙이지 않는다
+  assert.deepEqual(read(['수령인', '연락처', '주소', '상품상세'], [A.n, A.p, FULL, '갈치 2마리 손질']), { '01000001111': [[A.n, FULL]] });
+  // 도로명주소와 지번주소가 같이 있으면 도로명주소를 쓰고, 상세주소를 붙인다
+  assert.deepEqual(read(['받는분', '전화번호', '지번주소', '도로명주소', '상세주소'], [A.n, A.p, '서울시 가나구 다라동 1-2', A.a, A.d]), { '01000001111': [[A.n, FULL]] });
+});
+
+test('다른 곳(반품지)의 상세주소는 받는 분 주소에 붙이지 않는다', () => {
+  assert.deepEqual(read(['받는분', '전화', '주소', '메모', '반품지 주소', '반품지 상세주소'], [A.n, A.p, FULL, '', B.a, '3층 창고']), { '01000001111': [[A.n, FULL]] });
+});
+
+test('두 사람이 적힌 표에서 받는 분의 칸을 못 찾으면, 누구 것인지 안 적힌 칸으로 대신하지 않는다', () => {
+  // 받는 분의 주소 칸(도착지)을 알아본다
+  assert.deepEqual(read(['이름', '전화', '주소', '받는분', '받는분전화', '도착지'], [B.n, B.p, B.a, A.n, A.p, A.a]), { '01000001111': [[A.n, A.a]] });
+  // 받는 분의 주소 칸 제목을 모르면(보낼곳) 읽지 않는다. 앞쪽의 '주소'는 다른 사람의 것이다
+  assert.equal(read(['이름', '전화', '주소', '받는분', '받는분전화', '보낼곳'], [B.n, B.p, B.a, A.n, A.p, A.a]), null);
+  // 받는 분의 전화 칸(H.P)을 알아본다. 주문자 옆의 '연락처'는 고르지 않는다
+  assert.deepEqual(read(['주문자', '연락처', '수령인', '수령인 H.P', '주소'], [B.n, B.p, A.n, A.p, A.a]), { '01000001111': [[A.n, A.a]] });
+  // 받는 분의 전화 칸 제목을 모르면(수령인 번호) 읽지 않는다. 주문자의 연락처에 받는 분의 주소를 짝짓지 않는다
+  assert.equal(read(['주문자', '연락처', '수령인', '수령인 번호', '주소'], [B.n, B.p, A.n, A.p, A.a]), null);
+  // 고객(주문한 사람)과 수령인이 따로 있는 표: 수령인의 칸을 고른다
+  assert.deepEqual(read(['고객명', '고객연락처', '수령인', '수령인연락처', '배송지주소'], [B.n, B.p, A.n, A.p, A.a]), { '01000001111': [[A.n, A.a]] });
+  // 고객뿐인 표에서는 고객이 받는 분이다
+  assert.deepEqual(read(['고객명', '연락처', '주소'], [A.n, A.p, A.a]), { '01000001111': [[A.n, A.a]] });
+  // 한 사람만 적힌 표: 주소 칸에만 '배송지'라고 적혀 있어도 이름과 연락처는 그 사람의 것이다
+  assert.deepEqual(findBookColumns([['이름', '연락처', '배송지']]), { head: 0, phone: 1, addr: 2, name: 0 });
+  // 보내는 분만 누구인지 적힌 표: 안 적힌 쪽이 받는 분이다 (앞에 있든 뒤에 있든)
+  assert.deepEqual(findBookColumns([['이름', '연락처', '주소', '보내는분', '보내는분연락처']]), { head: 0, phone: 1, addr: 2, name: 0 });
+  assert.deepEqual(findBookColumns([['보내는분', '보내는분연락처', '이름', '연락처', '주소']]), { head: 0, phone: 3, addr: 4, name: 2 });
+});
+
+test('제목을 알아보는 낱말: 받는이, H.P, 폰번호, 성함, 주소지, 영어 제목', () => {
+  assert.deepEqual(read(['품목', '받는이', 'H.P', '배송메모', '주소'], ['갈치 2', A.n, A.p, '부재시 경비실에 맡겨주세요', A.a]), { '01000001111': [[A.n, A.a]] });
+  assert.deepEqual(read(['Order', 'Name', 'Phone', 'Product', 'Address'], ['1', A.n, A.p, '제주 은갈치 2박스', A.a]), { '01000001111': [[A.n, A.a]] });
+  assert.deepEqual(read(['주문일', '성함', '폰번호', '상품명 및 수량', '주소지'], ['12/1', A.n, A.p, '제주 은갈치 2박스', A.a]), { '01000001111': [[A.n, A.a]] });
+});
+
+test('제목 줄을 알아보지 못한 표는 자리 순서로 넘겨짚지 않는다 (넷째 칸이 주소가 아닐 수 있다)', () => {
+  assert.equal(read(['차례', '누구', '어디로 걸지', '무엇을', '어디로'], ['1', A.n, A.p, '제주 은갈치 2박스', A.a]), null);
+  // 제목 줄 없이 우리 양식의 순서로 적힌 표는 읽는다. 맨 위에 큰 제목 한 칸이 있어도 된다.
+  const line = ['갈치 2', A.n, A.p, A.a, '1'];
+  assert.deepEqual(findBookColumns([line]), { head: -1, phone: 2, addr: 3, name: 1 });
+  assert.deepEqual(findBookColumns([['택배 접수 목록'], line]), { head: 0, phone: 2, addr: 3, name: 1 });
+});
+
+test('제목 줄 위의 안내 줄이나, 주소에 "전화"와 "주소"라는 글자가 든 주문 줄을 제목 줄로 보지 않는다', () => {
+  assert.deepEqual(findBookColumns([['주문서 (전화번호, 주소 필수)'], ['전화번호', '이름', '주소'], [A.p, A.n, A.a]]), { head: 1, phone: 0, addr: 2, name: 1 });
+  assert.deepEqual(findBookColumns([['※ 받는 분 전화번호와 주소를 꼭 적어 주세요'], EXPORT_HEADERS, ['갈치 2', A.n, A.p, A.a, 1]]), { head: 1, phone: 2, addr: 3, name: 1 });
+  // 긴 안내 글은 묶음 제목(보내는분 | 받는분)으로 보지 않는다
+  assert.deepEqual(findBookColumns([['보내는 분 정보는 적지 않아도 됩니다', '(전화번호만)'], ['이름', '전화번호', '주소']]), { head: 1, phone: 1, addr: 2, name: 0 });
+  // 한 칸짜리 큰 제목도 묶음 제목이 아니다 ('배송'이라는 글자가 있어도 아래 칸을 모두 받는 분 것으로 보지 않는다)
+  assert.deepEqual(findBookColumns([['배송 목록'], ['보내는분', '전화번호', '주소', '받는분', '전화번호', '주소']]), { head: 1, phone: 4, addr: 5, name: 3 });
+  // 제목 없는 우리 양식의 첫 줄에 그런 글자가 있어도 주문 줄로 읽는다
+  const found = {};
+  const got = collectBook(found, [['갈치 2 (전화 주세요)', A.n, A.p, `${A.a} (주소 확인)`, '1']], '2026-12-01');
+  assert.deepEqual([got && got.rows, Object.keys(found)], [1, ['01000001111']]);
+  // 제목에 전화번호 보기가 적혀 있어도 제목 줄이다
+  assert.deepEqual(findBookColumns([['이름', '연락처(예: 010-0000-0000)', '주소']]), { head: 0, phone: 1, addr: 2, name: 0 });
+});
+
+test('묶음 제목의 다른 낱말(송화인 | 수화인, 보내실 분 | 받으실 분)과, 묶음 제목과 제목 줄 사이의 빈 줄', () => {
+  const line = ['우리가게', '070-0000-0001', '부산시 가나구 다라로 1', A.n, A.p, A.a];
+  const head = ['성명', '전화', '주소', '성명', '전화', '주소'];
+  assert.deepEqual(findBookColumns([['송화인', '', '', '수화인', '', ''], head, line]), { head: 1, phone: 4, addr: 5, name: 3 });
+  assert.deepEqual(findBookColumns([['보내실 분', '', '', '받으실 분', '', ''], [], head, line]), { head: 2, phone: 4, addr: 5, name: 3 });
+});
+
+test('날짜를 모르는 주소를 먼저 넣었어도, 나중에 넣은 날짜 있는 주소가 앞에 서고 자리가 없으면 날짜 모르는 주소가 밀린다', () => {
+  const e = (address, date, undated) => ({ name: '김영희', phone: '010-0000-0201', address, date, ...(undated ? { undated: true } : {}) });
+  const olds = [7, 8, 9].map((n) => e(`부산시 마바구 사아로 ${n}번지`, '2026-12-14', true));
+  const real = e('서울시 가나구 다라로 12 301호', '2026-12-12');
+  // 올리는 순서가 달라도 결과가 같다
+  const undatedFirst = mergeEntries(mergeEntries(undefined, olds), [real]);
+  const datedFirst = mergeEntries(mergeEntries(undefined, [real]), olds);
+  assert.deepEqual(undatedFirst, [real, olds[0], olds[1]]);
+  assert.deepEqual(datedFirst, undatedFirst);
+  // 자리가 남아 있을 때도 날짜를 아는 주소가 앞에 선다
+  assert.deepEqual(mergeEntries([olds[0]], [real]), [real, olds[0]]);
+  // 날짜를 모르던 주소가 날짜 있는 파일에도 있으면 그 날짜를 알게 된다
+  assert.deepEqual(mergeEntries([olds[0]], [e(olds[0].address, '2026-12-01')]), [e(olds[0].address, '2026-12-01')]);
+  // 날짜를 모르는 주소끼리는 먼저 기억한 것이 남는다
+  assert.equal(mergeEntries(olds, [e('옛 주소 1번지', '2026-12-14', true)]), null);
 });
