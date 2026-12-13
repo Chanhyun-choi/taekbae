@@ -13,9 +13,9 @@
 	"preview_urls": false,
 	// public 폴더의 파일(꾸밈 파일, 아이콘)은 서버 코드를 거치지 않고 바로 나간다
 	"assets": { "directory": "./public" },
-	// DB(D1). 위치를 정해 직접 만든 뒤 database_id를 여기에 적는다. 아래 값은 아직 자리만 채운 것이다.
+	// DB(D1). 관리자가 Cloudflare 화면에서 직접 만든 것이다(2026-12-14). database_id는 비밀 값이 아니다.
 	"d1_databases": [
-		{ "binding": "DB", "database_name": "taekbae", "database_id": "00000000-0000-0000-0000-000000000000" }
+		{ "binding": "DB", "database_name": "taekbae", "database_id": "39c35a0d-ab50-4963-8b47-0130eec2c636" }
 	],
 	// 사진을 두는 곳(R2)
 	"r2_buckets": [
