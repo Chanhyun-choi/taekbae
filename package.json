@@ -1,0 +1,15 @@
+{
+  "name": "taekbae",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "문자로 받은 택배 주문을 대한통운 접수 파일로 바꾸는 프로그램 (새 판)",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "grade": "node tools/grade.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0"
+  }
+}

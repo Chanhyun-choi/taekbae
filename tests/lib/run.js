@@ -1,0 +1,235 @@
+// 시험 상황 파일을 읽어 가게 흐름을 그대로 돌려 보는 장치.
+// 흐름 시험(가짜 AI)과 읽기 채점(진짜 AI)이 같이 쓴다.
+//
+// 시험 상황 파일(tests/cases/*.json)의 모양
+//   id, title, why      이름, 한 줄 설명, 왜 넣었는지
+//   covers              CLAUDE.md의 '확인 장치'에 적힌 상황 가운데 어느 것을 맡는지
+//   today               마감하는 날 (YYYY-MM-DD, 한국 날짜)
+//   products            품목 표기 목록 (선택)
+//   seed.book           미리 깔아 둘 단골 주소록 (선택)
+//   seed.old            미리 깔아 둘 끝난 문자 (선택). AI에게 [이전]으로 보인다.
+//   messages            들어올 문자들. 통신 업체가 넘겨주는 것과 같은 칸이다.
+//   expect              손님별 정답 주문 (한 번 읽었을 때 나와야 하는 것)
+//   attention           '사장이 꼭 봐야 할 내용이 있다'고 나와야 하는 손님들 (선택)
+//   blocked             그대로 마감하면 막혀야 하는 이유 (선택)
+//   steps               여러 날에 걸친 흐름 (선택). 없으면 "전부 받기 → 읽기 → 마감"으로 돌린다.
+//
+// 정답 주문 하나의 모양
+//   label      사람이 알아볼 이름표. 가짜 AI의 답에서는 reason 칸에 들어가고, 흐름 시험에서 줄을 가리킬 때 쓴다.
+//   name, phone, address, ship   읽기가 끝난 줄에 들어 있어야 하는 값 (보낸 번호와 주소록으로 채운 뒤의 값)
+//   items      [{ n: 이름(여러 표기 가능), q: 수량, note: 손질 요청 }]. 빈 목록이면 품목 칸이 비어 있어야 한다.
+//   boxes      박스 수. 적혀 있을 때만 채점한다.
+//   or         이것도 맞는 값으로 치는 다른 값들 (칸별)
+//   must_flag  확인 표시가 꼭 붙어야 하는 칸들. 'any'는 어느 칸이든 하나.
+//   optional   주문으로 읽혀도 되고 안 읽혀도 되는 애매한 것 (안 나와도 누락으로 치지 않는다)
+//   ai         가짜 AI의 답이 줄의 값과 달라야 하는 칸 (예: 전화번호는 AI가 비워 두고 프로그램이 채운다)
+
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { clean, digitsOf, formatPhone } from '../../src/core/util.js';
+import { ReadError, extractResult } from '../../src/core/read.js';
+import { flagsOf } from '../../src/core/rows.js';
+import { newShop, receive, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, addRow, threadsOf, rowsOfAnswer, purge } from '../../src/core/shop.js';
+import { scoreRead, problemsOf, itemsText } from './score.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const CASES_DIR = path.join(here, '..', 'cases');
+
+// 시험 상황 파일을 전부 읽는다
+export function loadCases() {
+  return readdirSync(CASES_DIR).filter((f) => f.endsWith('.json')).sort()
+    .map((f) => Object.assign(JSON.parse(readFileSync(path.join(CASES_DIR, f), 'utf8')), { file: f }));
+}
+
+// 시험 자료의 시각은 한국 시각으로 적는다 ("2026-12-14T10:02:11")
+export const timeOfCase = (s) => Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}+09:00`);
+
+// 정답 주문 하나를 가짜 AI가 적어 낼 답으로 바꾼다
+export function idealOrder(e) {
+  const ai = e.ai || {};
+  const pick = (k, fallback) => (k in ai ? ai[k] : fallback);
+  return {
+    recipient_name: pick('name', e.name || ''),
+    recipient_phone: pick('phone', e.phone || ''),
+    address: pick('address', e.address || ''),
+    items: pick('items', typeof e.items === 'string' ? e.items : itemsText(e.items || [])),
+    box_count: pick('boxes', e.boxes || 1),
+    nickname: e.nickname || '',
+    ship_date: pick('ship', e.ship || ''),
+    ship_note: ai.ship_note || '',
+    flags: ai.flags || [],
+    reason: e.label || '',
+  };
+}
+
+// 가짜 AI의 답을 진짜 AI의 답과 같은 모양으로 싼다
+const asResponse = (answer) => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'record_orders', input: answer }] });
+
+// 손님 번호로 된 묶음의 열쇠를 숫자만 남긴 것으로 바꾼다 ("010-0000-0001" → "01000000001")
+const byDigits = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [digitsOf(k), v]));
+
+// 흐름이 따로 없는 상황은 "전부 받기 → 오후 5시에 읽기 → 5분 뒤 마감"으로 돌린다
+function defaultSteps(c) {
+  const steps = [
+    { do: 'receive', ids: c.messages.map((m) => m.id) },
+    { do: 'read', at: `${c.today}T17:00:00`, expect: c.expect || {}, attention: c.attention || [] },
+  ];
+  if (c.blocked) steps.push({ do: 'close', at: `${c.today}T17:05:00`, blocked: c.blocked });
+  else steps.push({ do: 'close', at: `${c.today}T17:05:00`, auto: true });
+  return steps;
+}
+
+// 시험 상황 하나를 돌린다.
+//   opts.realAI  진짜 AI를 부르는 함수(선택). 주면 읽을 때마다 진짜 AI에게도 물어 따로 채점한다.
+//                흐름 자체는 정답(가짜 AI의 답)으로 이어 간다. 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다.
+// 돌려주는 값: { problems(흐름에서 어긋난 것들), reads(읽기마다의 채점), state }
+export async function runCase(c, opts = {}) {
+  const state = newShop({ products: c.products || '' });
+  const problems = [];
+  const reads = [];
+  const msgById = new Map(c.messages.map((m) => [m.id, m]));
+  const toMsg = (m) => ({
+    id: m.id, from: m.from, to: m.to || '070-0000-0000', type: m.type || 'sms', body: m.body == null ? '' : m.body,
+    media: Array.from({ length: m.media || 0 }, () => ({ url: '' })), at: timeOfCase(m.at),
+  });
+
+  // 미리 깔아 둘 자료
+  if (c.seed && c.seed.book) state.book = JSON.parse(JSON.stringify(byDigits(c.seed.book)));
+  for (const m of (c.seed && c.seed.old) || []) {
+    receive(state, toMsg(m));
+    const saved = state.messages[state.messages.length - 1];
+    saved.settled = -1; // 이 시험이 시작되기 전에 이미 끝난 문자
+    saved.settledOn = m.at.slice(0, 10);
+  }
+
+  // 이름표로 줄을 찾는다. 같은 이름표가 여럿이면 nth번째(0부터).
+  const findRow = (step, n) => {
+    const hits = state.rows.filter((r) => !r.exported && r.reason === step.label).sort((a, b) => a.id - b.id);
+    const row = hits[step.nth || 0];
+    if (!row) problems.push(`${n}단계: "${step.label}" 줄을 찾지 못함`);
+    return row;
+  };
+
+  const steps = c.steps || defaultSteps(c);
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const n = i + 1;
+
+    if (step.do === 'receive') {
+      for (const id of step.ids) {
+        const m = msgById.get(id);
+        if (!m) { problems.push(`${n}단계: 문자 ${id}가 자료에 없음`); continue; }
+        receive(state, toMsg(m));
+      }
+    } else if (step.do === 'read') {
+      const now = timeOfCase(step.at);
+      const expect = byDigits(step.expect === 'case' ? c.expect : step.expect); // "case"라고 적으면 파일 맨 위의 정답을 쓴다
+      const fake = byDigits(step.ai);
+      const attention = (step.attention || []).map(digitsOf);
+      const seen = []; // 이번에 읽힌 손님들
+      const ai = async (payload, thread) => {
+        const key = thread.key;
+        const want = expect[key] || [];
+        // 가짜 답을 따로 적어 둔 손님은 '잘못 읽는 AI'를 흉내 낸 것이다. 정답이 같이 적혀 있을 때만 채점한다.
+        const rec = { step: n, from: key, expected: want, wantAttention: attention.includes(key), scored: key in expect || !(key in fake) };
+        seen.push(rec);
+        // 진짜 AI에게도 물어본다 (채점용). 결과는 흐름에 쓰지 않는다.
+        if (opts.realAI && rec.scored) {
+          try {
+            const data = await opts.realAI(payload, thread);
+            const answer = extractResult(data);
+            const rows = rowsOfAnswer(state, thread, answer, now);
+            rec.real = { answer, rows, score: scoreRead(want, rows), usage: data.usage || null, model: data.model || '', attention: !!answer.attention };
+          } catch (e) {
+            rec.real = { error: (e && e.message) || String(e), code: (e && e.code) || '', score: scoreRead(want, []) };
+          }
+        }
+        // 흐름은 가짜 AI의 답으로 잇는다: 따로 적어 둔 답이 있으면 그것, 없으면 정답 그대로
+        const scripted = fake[key];
+        if (scripted === 'error') throw new ReadError('api', '시험용 오류: AI가 답하지 못함');
+        const orders = (scripted || want.filter((e) => !e.optional)).map(idealOrder);
+        return asResponse({ orders, summary: '', attention: attention.includes(key) ? '사장이 봐야 할 내용이 있음' : '' });
+      };
+      await readAll(state, now, ai);
+      // 정답 그대로 답했을 때 흐름이 정답과 같은 줄을 만드는지 본다 (정답과 프로그램이 서로 어긋나지 않는지)
+      for (const rec of seen) {
+        // 사람이 줄을 고치거나 뺀 뒤의 다시 읽기는 줄이 정답과 달라지는 것이 맞다. 그런 단계는 skip_fake_check로 건너뛴다.
+        if (!rec.scored || rec.from in fake || step.skip_fake_check) continue;
+        const rows = state.rows.filter((r) => r.threadKey === rec.from && r.open && !r.exported && r.status !== 'drop');
+        const want = rec.expected.filter((e) => !e.optional);
+        const score = scoreRead(want, rows);
+        rec.fake = { rows, score };
+        problems.push(...problemsOf(score, `${n}단계 읽기 ${formatPhone(rec.from)}`));
+        for (const pair of score.pairs) for (const [f, d] of Object.entries(pair.detail)) if (d.startsWith('틀림(표시 있음)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸 ${d}`);
+      }
+      // 정답에 적어 둔 손님인데 읽히지 않았으면 자료가 잘못된 것이다
+      for (const key of Object.keys(expect)) if (!seen.some((r) => r.from === key)) problems.push(`${n}단계 읽기: ${formatPhone(key)}의 새 문자가 없어 읽히지 않음`);
+      reads.push(...seen);
+    } else if (step.do === 'check') {
+      // 지금 줄들의 상태를 본다
+      if (step.count != null) {
+        const live = state.rows.filter((r) => !r.exported && r.status !== 'drop').length;
+        if (live !== step.count) problems.push(`${n}단계: 살아 있는 줄이 ${live}개 (기대 ${step.count}개)`);
+      }
+      for (const want of step.rows || []) {
+        const row = findRow(want, n);
+        if (!row) continue;
+        const flags = flagsOf(row);
+        if (want.status && row.status !== want.status) problems.push(`${n}단계: "${want.label}" 상태가 ${row.status} (기대 ${want.status})`);
+        for (const f of want.has || []) if (!flags.includes(f)) problems.push(`${n}단계: "${want.label}"에 ${f} 표시가 없음 (지금: ${flags.join(', ') || '없음'})`);
+        for (const f of want.not || []) if (flags.includes(f)) problems.push(`${n}단계: "${want.label}"에 ${f} 표시가 있으면 안 됨`);
+        for (const [k, v] of Object.entries(want.value || {})) if (clean(row[k]) !== clean(v)) problems.push(`${n}단계: "${want.label}"의 ${k}가 ${JSON.stringify(row[k])} (기대 ${JSON.stringify(v)})`);
+      }
+      if (step.rowsTotal != null && state.rows.length !== step.rowsTotal) problems.push(`${n}단계: 남아 있는 줄이 ${state.rows.length}개 (기대 ${step.rowsTotal}개)`);
+      if (step.bookSize != null && Object.keys(state.book).length !== step.bookSize) problems.push(`${n}단계: 주소록의 손님이 ${Object.keys(state.book).length}명 (기대 ${step.bookSize}명)`);
+      if (step.messages != null && state.messages.length !== step.messages) problems.push(`${n}단계: 쌓인 문자가 ${state.messages.length}건 (기대 ${step.messages}건)`);
+      if (step.threads) {
+        // 손님별로 AI에게 보일 문자 본문 (조각을 이은 뒤)
+        const threads = threadsOf(state);
+        for (const [from, bodies] of Object.entries(byDigits(step.threads))) {
+          const t = threads.find((x) => x.key === from);
+          const got = t ? t.msgs.filter((m) => m.isNew).map((m) => m.body) : [];
+          if (JSON.stringify(got) !== JSON.stringify(bodies)) problems.push(`${n}단계: ${formatPhone(from)}의 새 문자가 ${JSON.stringify(got)} (기대 ${JSON.stringify(bodies)})`);
+        }
+      }
+    } else if (['edit', 'hold', 'drop', 'dismiss'].includes(step.do)) {
+      const row = findRow(step, n);
+      if (!row) continue;
+      const ok = step.do === 'edit' ? editRow(state, row.id, step.set || {}, timeOfCase(step.at || `${c.today}T17:02:00`))
+        : step.do === 'hold' ? holdRow(state, row.id, step.date || '')
+          : step.do === 'drop' ? dropRow(state, row.id)
+            : dismissMark(state, row.id, step.mark);
+      if (!ok) problems.push(`${n}단계: "${step.label}"에 ${step.do}를 하지 못함`);
+    } else if (step.do === 'add') {
+      addRow(state, Object.assign({}, step.row), timeOfCase(step.at || `${c.today}T17:02:00`)).reason = step.row.label || '';
+    } else if (step.do === 'purge') {
+      purge(state, timeOfCase(step.at));
+    } else if (step.do === 'close') {
+      const res = closeOut(state, timeOfCase(step.at));
+      if (step.blocked) {
+        if (res.ok) problems.push(`${n}단계 마감: 막혀야 하는데(${step.blocked}) 내보내짐 (${res.lines.length}줄)`);
+        else if (res.reason !== step.blocked) problems.push(`${n}단계 마감: 막힌 이유가 ${res.reason} (기대 ${step.blocked})`);
+        continue;
+      }
+      if (!res.ok) { problems.push(`${n}단계 마감: 내보내져야 하는데 막힘 (${res.reason})`); continue; }
+      const got = res.lines.map((l) => JSON.stringify(l)).sort();
+      // 기댓값: 따로 적은 줄들, 또는 이름표 목록, 또는 (기본 흐름에서) 오늘 보낼 정답 주문 전부
+      let want = null;
+      if (step.lines) want = step.lines.map((l) => JSON.stringify(l)).sort();
+      else if (step.auto) {
+        want = Object.values(c.expect || {}).flat().filter((e) => !e.optional && (!e.ship || e.ship <= c.today))
+          .map((e) => JSON.stringify([itemsText(e.items || []), e.name, formatPhone(e.phone), clean(e.address).replace(/\s+/g, ' '), e.boxes || 1])).sort();
+      }
+      if (want && JSON.stringify(got) !== JSON.stringify(want)) problems.push(`${n}단계 마감: 내보낸 줄이 다름\n      나온 것: ${got.join(' | ') || '(없음)'}\n      기대:   ${want.join(' | ') || '(없음)'}`);
+      if (step.labels) {
+        const gotLabels = res.rows.map((r) => r.reason).sort();
+        const wantLabels = [...step.labels].sort();
+        if (JSON.stringify(gotLabels) !== JSON.stringify(wantLabels)) problems.push(`${n}단계 마감: 내보낸 주문이 [${gotLabels.join(', ')}] (기대 [${wantLabels.join(', ')}])`);
+      }
+    } else {
+      problems.push(`${n}단계: 모르는 동작 ${step.do}`);
+    }
+  }
+  return { problems, reads, state };
+}

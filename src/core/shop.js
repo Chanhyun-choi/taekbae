@@ -1,0 +1,390 @@
+// 가게 한 곳의 흐름: 문자 받기, 읽기, 사람이 고치기, 보류, 마감(내보내기), 기한 지난 자료 지우기.
+//
+// 여기서는 자료를 메모리의 묶음(state) 하나에 담아 다룬다. 서버에서는 같은 규칙을 DB 위에서 돌린다.
+// 가장 나쁜 사고는 주문이 빠지거나 두 번 나가는 것이다. 이 파일의 규칙은 전부 그 두 가지를 막으려는 것이다.
+//
+// 문자의 한살이
+//   받음(마감 전) → AI가 [신규]로 읽음 → 마감하면 '끝난 문자'가 됨 → 그 뒤로는 [이전]으로만 보임
+//   마감 전에는 같은 손님의 새 문자가 오면 그 손님의 마감 전 문자를 통째로 다시 읽는다.
+//   (추가 주문과 고친 주문을 한 번에 바르게 읽으려는 것이다)
+// 주문 줄의 한살이
+//   오늘 보낼 줄(today) / 맡아 둔 줄(hold: 출고일이 뒤이거나 사장이 보류함) / 뺀 줄(drop) → 내보내면 exported
+
+import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays } from './util.js';
+import { stitch, STITCH_DEFAULTS } from './stitch.js';
+import { buildPayload, extractResult } from './read.js';
+import { newRow, rowFromAI, hasBlank, exportLine, EXPORT_HEADERS, BLOCKING } from './rows.js';
+import { maybeSame, maybeSent } from './dedupe.js';
+
+/* ---------- 가게 자료 ---------- */
+
+// 빈 가게 하나를 만든다
+export function newShop(cfg) {
+  return {
+    cfg: Object.assign({ products: '', stitch: STITCH_DEFAULTS, keepDays: 7, bookDays: 365 }, cfg || {}),
+    messages: [],  // 받은 문자. settled가 0이면 마감 전, 숫자면 몇 번째 마감에서 끝났는지
+    rows: [],      // 주문 줄
+    book: {},      // 단골 주소록: 보낸 번호 → [{ name, phone, address, date }] (최근 것부터, 많아야 3개)
+    reads: {},     // 손님별 마지막 읽기: { sig(읽은 새 문자들의 이름표), failed(실패 이유), summary, attention }
+    seq: 0, nextRowId: 1, readNo: 0, closeNo: 0,
+  };
+}
+
+/* ---------- 문자 받기 ---------- */
+
+// 통신 업체가 웹훅으로 보내는 칸들을 우리 모양으로 바꾼다 (형식은 업체 문서의 message.received)
+export function messageFromWebhook(f) {
+  const n = parseInt(f.NumMedia, 10) || 0;
+  return {
+    id: clean(f.MessageId), from: f.From, to: f.To, type: clean(f.Type).toLowerCase() || 'sms',
+    subject: f.Subject || '', body: f.Body == null ? '' : String(f.Body),
+    media: Array.from({ length: n }, (_, i) => ({ url: f[`MediaUrl${i}`] || '' })),
+    at: Date.parse(f.Timestamp),
+  };
+}
+
+// 문자 한 건을 받아 쌓는다. 같은 문자(같은 MessageId)가 다시 오면 쌓지 않는다.
+// 업체는 전달에 실패하면 같은 문자를 다시 보내므로, 여기서 한 번만 받게 막아야 주문이 두 번 생기지 않는다.
+export function receive(state, msg) {
+  const id = clean(msg && msg.id);
+  if (!id || !Number.isFinite(Number(msg.at))) return false;
+  if (state.messages.some((m) => m.id === id)) return false;
+  state.messages.push({
+    id, from: localDigits(msg.from), to: localDigits(msg.to), type: clean(msg.type).toLowerCase() || 'sms',
+    subject: msg.subject || '', body: msg.body == null ? '' : String(msg.body), // 원문은 빈칸 하나도 손대지 않는다
+    media: Array.isArray(msg.media) ? msg.media : [],
+    at: Number(msg.at), seq: ++state.seq, settled: 0, settledOn: '',
+  });
+  return true;
+}
+
+/* ---------- 손님별로 묶기 ---------- */
+
+// 받은 문자를 조각을 이은 뒤 손님(보낸 번호)별로 묶는다.
+// 문자마다 isNew가 붙는다: 조각 가운데 하나라도 마감 전이면 새 문자다.
+export function threadsOf(state) {
+  const byId = new Map(state.messages.map((m) => [m.id, m]));
+  const threads = new Map();
+  for (const s of stitch(state.messages, state.cfg.stitch)) {
+    const isNew = s.ids.some((id) => !byId.get(id).settled);
+    if (!threads.has(s.from)) threads.set(s.from, { key: s.from, phone: s.from, msgs: [] });
+    threads.get(s.from).msgs.push(Object.assign(s, { isNew, dir: 'in' }));
+  }
+  return [...threads.values()];
+}
+
+// 손님의 새 문자들을 가리키는 이름표. 새 문자가 더 오면 이 값이 달라져서 다시 읽게 된다.
+const sigOf = (thread) => thread.msgs.filter((m) => m.isNew).flatMap((m) => m.ids).join(',');
+
+// 읽어야 할 손님들: 새 문자가 있는데 아직 안 읽었거나, 읽은 뒤에 새 문자가 더 왔거나, 지난번 읽기가 실패한 경우
+export function pendingThreads(state) {
+  return threadsOf(state).filter((t) => {
+    const sig = sigOf(t);
+    if (!sig) return false;
+    const last = state.reads[t.key];
+    return !last || last.sig !== sig || !!last.failed;
+  });
+}
+
+/* ---------- AI로 읽기 ---------- */
+
+// 읽어야 할 손님들의 문자를 AI에게 읽혀 주문 줄을 만든다.
+//   now  지금 시각(밀리초)
+//   ai   AI를 부르는 함수: (요청 내용, 손님 묶음) → AI의 답. 시험에서는 가짜 답을 돌려주는 함수를 넣는다.
+// 한 손님의 읽기가 실패해도 나머지는 계속 읽는다. 실패한 손님은 기록해 두고, 다 읽히기 전에는 마감을 막는다.
+export async function readAll(state, now, ai) {
+  raiseDue(state, now);
+  const out = { read: 0, failed: 0, added: [] };
+  for (const thread of pendingThreads(state)) {
+    const sig = sigOf(thread);
+    try {
+      const payload = buildPayload(thread, { now, products: state.cfg.products });
+      const answer = extractResult(await ai(payload, thread));
+      out.added.push(...applyRead(state, thread, answer, now, sig));
+      state.reads[thread.key] = { sig, failed: '', summary: answer.summary, attention: answer.attention, at: now };
+      out.read += 1;
+    } catch (e) {
+      // 실패하면 그 손님의 예전 줄은 그대로 둔다. 다음에 다시 읽는다.
+      state.reads[thread.key] = { sig, failed: (e && e.message) || '알 수 없는 오류', summary: '', attention: '', at: now };
+      out.failed += 1;
+    }
+  }
+  crossMarks(state);
+  return out;
+}
+
+// 손님 한 명의 읽기 결과를 주문 줄에 반영한다. 새로 들어간 줄들을 돌려준다.
+export function applyRead(state, thread, answer, now, sig) {
+  const today = dayOf(now);
+  const readNo = ++state.readNo;
+  const fresh = answer.orders.map((o) => rowFromAI(thread, o, today));
+
+  // 1. 이 손님의 마감 전 문자에서 지난번에 읽어 둔 줄들.
+  //    사람이 손대지 않은 줄은 버리고 새로 읽은 것으로 바꾼다 (같은 문자를 다시 읽은 것이므로 두 벌이 되면 안 된다).
+  //    사람이 손댄 줄(고침, 보류, 뺌, 표시 지움)은 그대로 둔다.
+  const old = state.rows.filter((r) => r.source === 'ai' && r.threadKey === thread.key && r.open && !r.exported);
+  const keepers = old.filter((r) => r.touched);
+  state.rows = state.rows.filter((r) => !old.includes(r) || r.touched);
+
+  // 2. 새로 읽은 줄 가운데, 사람이 손댄 줄과 '처음 읽힌 값'이 같은 것은 같은 주문을 다시 읽은 것이라 넣지 않는다.
+  //    손댄 줄 하나는 새 줄 하나만 가져간다. 손님이 똑같은 주문을 하나 더 넣은 경우까지 지우지 않으려는 것이다.
+  const used = new Set();
+  const added = [];
+  for (const r of fresh) {
+    const twin = keepers.find((k) => !used.has(k) && k.orig === r.orig);
+    if (twin) { used.add(twin); continue; }
+    r.id = state.nextRowId++;
+    r.readNo = readNo;
+    r.open = true;
+    applyMemory(state, r);
+    added.push(r);
+  }
+
+  // 3. 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다. 말없이 지우지 않는다.
+  //    같은 읽기에서 함께 나온 줄끼리는 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
+  const others = state.rows.filter((x) => !x.exported && x.status !== 'drop');
+  const sentLately = state.rows.filter((x) => x.exported && x.exportedOn >= addDays(today, -1));
+  for (const r of added) {
+    const like = others.find((x) => maybeSame(x, r, today));
+    if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
+    // 어제나 오늘 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
+    else if (sentLately.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
+  }
+
+  // 4. 이 손님에게 예전 마감에서 넘어온 줄(맡아 둔 주문)이 있으면 '새 문자 있음'을 붙인다.
+  //    새 문자가 취소나 변경일 수 있어서다. AI가 어떻게 읽었든 상관없이 붙인다.
+  for (const x of state.rows) {
+    if (x.exported || x.status === 'drop' || x.open || x.threadKey !== thread.key || x.seenSig === sig) continue;
+    x.seenSig = sig;
+    if (!x.marks.includes('new_msg')) x.marks.push('new_msg');
+  }
+
+  state.rows.push(...added);
+  return added;
+}
+
+// 읽기 결과가 어떤 줄이 되는지만 본다. 가게 자료는 건드리지 않는다.
+// 진짜 AI의 답을 채점할 때 쓴다 (보낸 번호 채우기와 주소록 채우기까지 끝난 줄을 정답과 견준다).
+export function rowsOfAnswer(state, thread, answer, now) {
+  const today = dayOf(now);
+  return answer.orders.map((o) => {
+    const r = rowFromAI(thread, o, today);
+    applyMemory(state, r);
+    return r;
+  });
+}
+
+/* ---------- 단골 주소록 ---------- */
+
+// 주소가 빈 줄: 이 손님에게 기억한 주소가 딱 하나면 채운다. 여러 개면 사람이 고르게 둔다.
+function applyMemory(state, row) {
+  if (clean(row.address) || !row.custKey) return;
+  const list = state.book[row.custKey] || [];
+  if (list.length === 1) {
+    const e = list[0];
+    row.address = e.address;
+    if (!clean(row.name)) row.name = e.name;
+    // 전화번호가 없어서 보낸 번호로 채워 둔 줄이면, 그 주소로 지난번에 같이 나간 번호를 쓴다 (주소와 번호가 한 짝이다)
+    if (isValidPhone(e.phone) && (!isValidPhone(row.phone) || row.marks.includes('phone_from_sender'))) {
+      row.phone = e.phone;
+      row.marks = row.marks.filter((m) => m !== 'phone_from_sender');
+    }
+    row.marks = row.marks.filter((m) => m !== 'addr_unclear');
+    if (!row.marks.includes('addr_from_memory')) row.marks.push('addr_from_memory');
+    return;
+  }
+  // 주소가 여럿이라 고르게 둘 때도, 기억한 이름이 모두 같으면 이름은 채워 둔다
+  if (list.length > 1 && !clean(row.name)) {
+    const names = [...new Set(list.map((e) => clean(e.name)).filter(Boolean))];
+    if (names.length === 1) row.name = names[0];
+  }
+}
+
+// 내보낸 줄의 주소를 손님별로 기억한다 (최근 것부터, 많아야 3개)
+function rememberAddresses(state, rows, today) {
+  const squash = (a) => clean(a).replace(/\s/g, '');
+  for (const r of rows) {
+    if (!r.custKey || !clean(r.address)) continue;
+    const entry = { name: clean(r.name), phone: formatPhone(r.phone), address: clean(r.address).replace(/\s+/g, ' '), date: today };
+    const list = (state.book[r.custKey] || []).filter((e) => squash(e.address) !== squash(entry.address));
+    list.unshift(entry);
+    state.book[r.custKey] = list.slice(0, 3);
+  }
+}
+
+/* ---------- 줄끼리 견줘야 아는 표시 ---------- */
+
+export function crossMarks(state) {
+  // '이미 받아 둔 주문일 수 있음'은 겹친다던 상대 줄이 남아 있을 때만 뜻이 있다.
+  // 상대가 빠졌으면 표시를 거두고, 상대가 내보내졌으면 '이미 내보낸 주문일 수 있음'으로 바꾼다.
+  for (const r of state.rows) {
+    if (!r.maybeOf || !r.marks.includes('maybe_same')) continue;
+    const twin = state.rows.find((x) => x.id === r.maybeOf);
+    if (twin && twin.status !== 'drop' && !twin.exported) continue;
+    r.marks = r.marks.filter((m) => m !== 'maybe_same');
+    if (twin && twin.exported && !r.marks.includes('maybe_sent')) r.marks.push('maybe_sent');
+    r.maybeOf = 0;
+  }
+  // 오늘 보낼 줄 가운데 전화번호와 주소가 똑같은 줄이 둘이면 둘 다 '중복 가능'
+  const seen = new Map();
+  for (const r of state.rows) {
+    r.dup = false;
+    if (r.status !== 'today' || r.exported) continue;
+    const k = `${digitsOf(r.phone)}|${clean(r.address).replace(/\s/g, '')}`;
+    if (k.length < 12) continue;
+    if (seen.has(k)) { r.dup = true; seen.get(k).dup = true; } else seen.set(k, r);
+  }
+}
+
+/* ---------- 사람이 하는 일 ---------- */
+
+const rowById = (state, id) => state.rows.find((r) => r.id === id && !r.exported);
+
+// 칸을 고친다. 고친 칸에 붙어 있던 '확인 필요' 표시는 거둔다 (사람이 보고 고쳤으므로).
+const FIELD_MARKS = {
+  address: ['addr_unclear', 'addr_from_old', 'addr_from_memory'],
+  items: ['check_items'], name: ['check_name'], phone: ['check_phone', 'phone_from_sender'], shipDate: ['check_date'],
+};
+export function editRow(state, id, patch, now) {
+  const r = rowById(state, id);
+  if (!r) return false;
+  for (const k of ['items', 'name', 'phone', 'address', 'shipDate']) {
+    if (!(k in patch)) continue;
+    r[k] = clean(patch[k]);
+    r.marks = r.marks.filter((m) => !(FIELD_MARKS[k] || []).includes(m));
+  }
+  if ('boxes' in patch) r.boxes = Math.max(1, parseInt(patch.boxes, 10) || 1);
+  // 출고일을 바꾸면 그날까지 맡아 두거나, 오늘 것으로 되돌린다
+  if ('shipDate' in patch && r.status !== 'drop') r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
+  r.touched = true;
+  crossMarks(state);
+  return true;
+}
+
+// 보류: 이번 마감에서 빼고 맡아 둔다. 날짜를 주면 그날, 안 주면 다음 마감에 다시 나온다.
+export function holdRow(state, id, date) {
+  const r = rowById(state, id);
+  if (!r) return false;
+  r.status = 'hold';
+  r.shipDate = clean(date);
+  r.touched = true;
+  crossMarks(state);
+  return true;
+}
+
+// 빼기: 주문이 아니거나 취소된 줄. 지우지 않고 뺀 상태로 둔다 (같은 문자를 다시 읽어도 되살아나지 않게).
+export function dropRow(state, id) {
+  const r = rowById(state, id);
+  if (!r) return false;
+  r.status = 'drop';
+  r.touched = true;
+  crossMarks(state);
+  return true;
+}
+
+// 표시를 눌러 지운다 (확인했다는 뜻)
+export function dismissMark(state, id, mark) {
+  const r = rowById(state, id);
+  if (!r || !r.marks.includes(mark)) return false;
+  r.marks = r.marks.filter((m) => m !== mark);
+  if (mark === 'maybe_same') r.maybeOf = 0;
+  r.touched = true;
+  return true;
+}
+
+// 손으로 주문을 넣는다 (카카오톡 주문을 붙여 넣거나 직접 적는 경우. 캡처 읽기는 4단계에서 붙인다)
+export function addRow(state, fields, now) {
+  const today = dayOf(now);
+  const r = newRow({ id: state.nextRowId++, source: 'manual', touched: true });
+  for (const k of ['items', 'name', 'address', 'shipDate']) r[k] = clean(fields[k]);
+  r.phone = formatPhone(fields.phone);
+  r.boxes = Math.max(1, parseInt(fields.boxes, 10) || 1);
+  if (r.shipDate && r.shipDate > today) r.status = 'hold';
+  // 손으로 넣은 줄도 받아 둔 주문이나 내보낸 주문과 겹치는지 본다
+  const like = state.rows.find((x) => !x.exported && x.status !== 'drop' && maybeSame(x, r, today));
+  if (like) { r.marks.push('maybe_same'); r.maybeOf = like.id; }
+  else if (state.rows.some((x) => x.exported && x.exportedOn >= addDays(today, -1) && maybeSent(x, r))) r.marks.push('maybe_sent');
+  state.rows.push(r);
+  crossMarks(state);
+  return r;
+}
+
+/* ---------- 출고일이 된 주문 올리기 ---------- */
+
+// 맡아 둔 주문 가운데 출고일이 된 것을 오늘 보낼 주문으로 올린다. 올린 줄들을 돌려준다.
+export function raiseDue(state, now) {
+  const today = dayOf(now);
+  const due = state.rows.filter((r) => r.status === 'hold' && !r.exported && r.shipDate && r.shipDate <= today);
+  for (const r of due) { r.status = 'today'; if (!r.marks.includes('held_due')) r.marks.push('held_due'); }
+  if (due.length) crossMarks(state);
+  return due;
+}
+
+/* ---------- 마감: 내보내기 ---------- */
+
+// 오늘 보낼 줄을 대한통운 접수 표로 내보내고 마감한다.
+// 사람이 '변환'을 눌렀을 때만 부른다. 사람이 보고 누르기 전에는 파일이 나가지 않는다.
+//
+// 내보내지 않는 경우 (ok: false, reason에 이유)
+//   raised  출고일이 된 주문이 방금 올라왔다. 사람이 아직 못 본 줄이니 확인한 뒤 다시 누르게 한다.
+//   failed  읽지 못한 대화가 남아 있다.
+//   unread  아직 안 읽은 새 문자가 있다. 그대로 마감하면 그 문자의 주문이 빠진다.
+//   blank   빈칸이 있는 줄이 있다.
+//   maybe   같은 주문일 수 있다는 표시나 조각 순서 확인 표시가 남아 있다.
+export function closeOut(state, now) {
+  const today = dayOf(now);
+  const raised = raiseDue(state, now);
+  if (raised.length) return { ok: false, reason: 'raised', rows: raised };
+  const pending = pendingThreads(state);
+  const failed = pending.filter((t) => state.reads[t.key] && state.reads[t.key].failed && state.reads[t.key].sig === sigOf(t));
+  if (failed.length) return { ok: false, reason: 'failed', threads: failed.map((t) => t.key) };
+  if (pending.length) return { ok: false, reason: 'unread', threads: pending.map((t) => t.key) };
+  crossMarks(state);
+  const rows = state.rows.filter((r) => r.status === 'today' && !r.exported); // 이미 내보낸 줄은 다시 넣지 않는다
+  const blank = rows.filter(hasBlank);
+  if (blank.length) return { ok: false, reason: 'blank', rows: blank };
+  const unsure = rows.filter((r) => r.marks.some((m) => BLOCKING.includes(m)));
+  if (unsure.length) return { ok: false, reason: 'maybe', rows: unsure };
+
+  // 여기부터 되돌릴 수 없는 일이다. 서버에서는 아래를 한 묶음(트랜잭션)으로 처리한다.
+  const closeNo = ++state.closeNo;
+  const lines = rows.map(exportLine);
+  for (const r of rows) { r.exported = true; r.exportedOn = today; r.exportNo = closeNo; }
+  rememberAddresses(state, rows, today);
+  // 이번에 읽은 문자를 '끝난 문자'로 넘긴다. 다음부터는 [이전]으로만 보인다.
+  for (const m of state.messages) if (!m.settled) { m.settled = closeNo; m.settledOn = today; }
+  for (const r of state.rows) {
+    r.open = false;
+    if (r.status === 'drop' && !r.closedOn) r.closedOn = today;
+    // 날짜 없이 보류한 줄은 다음 마감에 다시 나온다
+    if (r.status === 'hold' && !r.exported && !r.shipDate) {
+      r.status = 'today';
+      if (!r.marks.includes('held_due')) r.marks.push('held_due');
+    }
+  }
+  crossMarks(state);
+  return { ok: true, closeNo, headers: EXPORT_HEADERS, lines, rows };
+}
+
+/* ---------- 기한 지난 자료 지우기 ---------- */
+
+// 문자와 주문은 마감(내보내기) 뒤 며칠이 지나면 지운다. 단골 주소록은 마지막 주문 뒤 1년이 지나면 지운다.
+// 아직 내보내지 않은 줄(맡아 둔 주문)과 마감 전 문자는 지우지 않는다.
+export function purge(state, now) {
+  const today = dayOf(now);
+  const limit = addDays(today, -state.cfg.keepDays);
+  const before = { messages: state.messages.length, rows: state.rows.length };
+  state.messages = state.messages.filter((m) => !(m.settled && m.settledOn && m.settledOn < limit));
+  state.rows = state.rows.filter((r) => !((r.exported && r.exportedOn < limit) || (r.status === 'drop' && r.closedOn && r.closedOn < limit)));
+  const bookLimit = addDays(today, -state.cfg.bookDays);
+  let gone = 0;
+  for (const key of Object.keys(state.book)) {
+    const list = state.book[key].filter((e) => e.date >= bookLimit);
+    gone += state.book[key].length - list.length;
+    if (list.length) state.book[key] = list; else delete state.book[key];
+  }
+  // 남은 문자가 없는 손님의 읽기 기록도 지운다
+  const alive = new Set(state.messages.map((m) => m.from));
+  for (const key of Object.keys(state.reads)) if (!alive.has(key)) delete state.reads[key];
+  return { messages: before.messages - state.messages.length, rows: before.rows - state.rows.length, book: gone };
+}
