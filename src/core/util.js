@@ -36,8 +36,10 @@ export function localDigits(raw) {
 }
 
 // 010-0000-0001 모양으로 맞춘다. 전화번호처럼 생기지 않았으면 적힌 그대로 둔다.
+// +82로 적힌 번호(+82 10-…)는 0으로 시작하는 번호로 바꾼다. 그대로 두면 파일과 주소록에 +82 모양으로 남아,
+// 그 번호로 주소록을 찾거나 지울 때 걸리지 않는다 (12-14 네 번째 검증에서 찾음).
 export function formatPhone(raw) {
-  const d = digitsOf(raw);
+  const d = /^\+\s*82/.test(clean(raw)) ? localDigits(raw) : digitsOf(raw);
   if (/^01[016789]\d{8}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
   // 10자리 휴대폰 번호는 옛 번호(011, 016 등)뿐이다. 010인데 10자리면 한 자리가 빠진 것이라 그대로 둔다.
   if (/^01[16789]\d{7}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;

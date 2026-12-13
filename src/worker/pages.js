@@ -112,6 +112,8 @@ function healthNotice(shop, now) {
   if (!shop.api_key_enc || !shop.signing_enc) return `<p class="notice">아직 통신 업체와 이어지지 않아 문자가 들어오지 않아요. <a href="/settings">설정</a>에서 이어 주세요.</p>`;
   if (/^맞춰 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">통신 업체의 문자 목록과 맞춰 보지 못하고 있어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
   if (shop.last_sync_at && now - shop.last_sync_at > 40 * 60 * 1000) return `<p class="notice">통신 업체의 문자 목록과 맞춰 본 지 오래됐어요(${esc(whenLabel(shop.last_sync_at))}). 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  // 최근 문자가 너무 많아 업체 목록을 끝까지 맞춰 보지 못했다 (한 번에 500건까지 본다). 맨 아래 작은 글에만 두지 않고 여기서도 알린다 (12-14 네 번째 검증)
+  if (/끝까지 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">최근 문자가 많아서 통신 업체의 문자 목록과 끝까지 맞춰 보지 못했어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
   return '';
 }
 

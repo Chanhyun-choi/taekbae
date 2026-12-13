@@ -136,8 +136,9 @@ const SQUEEZED = "replace(replace(replace(replace(replace(entries, '-', ''), ' '
 //   entries  그 줄에 기억한 주소 전부
 //   mine     그 가운데 이 번호의 것 (own이면 전부)
 async function hitsOf(env, shopId, digits) {
+  // 맨 앞의 0을 뺀 숫자로 찾는다. 예전에 +82 모양(+821000000201)으로 기억된 번호도 걸리게 한다 (12-14 네 번째 검증에서 찾음).
   const res = await env.DB.prepare(`SELECT cust_key, entries FROM book WHERE shop_id = ? AND (cust_key = ? OR ${SQUEEZED} LIKE ?) ORDER BY cust_key`)
-    .bind(shopId, digits, `%${digits}%`).all();
+    .bind(shopId, digits, `%${digits.slice(1)}%`).all();
   const hits = [];
   for (const b of res.results) {
     const entries = JSON.parse(b.entries);

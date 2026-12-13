@@ -96,10 +96,12 @@ export async function reconcile(env, shop, now) {
       const body = await res.json();
       const data = Array.isArray(body && body.data) ? body.data : [];
       got += data.length;
-      let fresh = 0, repeated = 0;
+      let fresh = 0, repeated = 0, older = 0;
       for (const m of data) {
         if (!m || typeof m !== 'object') continue;
         const at = Date.parse(m.dateCreated || '');
+        // 볼 기간보다 오래된 문자가 나왔으면 목록의 끝(기간의 처음)까지 온 것이다 (목록은 최신 것부터 온다)
+        if (Number.isFinite(at) && at < since) older += 1;
         if (String(m.direction || '').toLowerCase() !== 'inbound' || !m.messageId || !Number.isFinite(at) || at < since) continue;
         fresh += 1;
         const id = String(m.messageId);
@@ -112,7 +114,8 @@ export async function reconcile(env, shop, now) {
       // 끝내는 때: 빈 쪽, 이 쪽에 볼 기간의 문자가 하나도 없음, 앞에서 본 문자만 되풀이됨, 업체가 알려 준 전체 건수를 다 봄.
       // (한 쪽이 100건보다 적다고 끝내지 않는다. 업체가 한 쪽의 크기를 더 작게 잡을 수 있다)
       const total = Number(body && body.meta && body.meta.total);
-      if (!data.length || !fresh || repeated === fresh || (Number.isFinite(total) && got >= total)) break;
+      // 볼 기간보다 오래된 문자가 이 쪽에 섞여 나왔어도 끝까지 본 것이다 (최근 3일의 문자가 401~499건일 때 다섯째 쪽이 그렇다. 12-14 네 번째 검증)
+      if (!data.length || !fresh || older || repeated === fresh || (Number.isFinite(total) && got >= total)) break;
       // 마지막 쪽까지 볼 기간의 새 문자로 차 있었다. 그 뒤에 더 있을 수 있는데 보지 못했다.
       if (page === SYNC_PAGES - 1) cut = true;
     }

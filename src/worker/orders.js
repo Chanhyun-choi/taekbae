@@ -353,7 +353,9 @@ export async function handleOrders(request, env, url, session, now) {
       // 읽지 못하고 있을 때만 하는 것은, 먼저 올린 쪽이 아직 사진을 두는 중일 때 끼어들지 않으려는 것이다. 정리가 끝난 캡처도 건드리지 않는다.
       const had = await env.DB.prepare(`SELECT m.settled, r.failed FROM messages m LEFT JOIN reads r ON r.shop_id = m.shop_id AND r.thread_key = m.from_no
         WHERE m.shop_id = ? AND m.id = ?`).bind(shopId, id).first();
-      const restored = had && !had.settled && had.failed ? await restoreShots(env, shopId, id, got.files) : null;
+      // 보관소가 실패하면 오류 화면 대신 알린다. 둔 사진은 남고, 같은 캡처를 다시 올리면 빈자리만 채워진다 (12-14 네 번째 검증)
+      let restored = null;
+      try { restored = had && !had.settled && had.failed ? await restoreShots(env, shopId, id, got.files) : null; } catch (e) { return back('?n=shotstore', '#first'); }
       if (!restored) return back('?n=shotdup');
       got.files = restored; // 처음 올린 순서로 읽힌다
       const again = await mutate(env, shopId, now, (state) => rereadThread(state, key, now));
@@ -367,7 +369,11 @@ export async function handleOrders(request, env, url, session, now) {
     const res = await readPending(env, shopId, now, { limit: 1, only: (t) => t.key === key, have: got.files ? new Map([[id, got.files]]) : new Map() });
     if (!res) return notFound();
     if (res.nokey || res.badkey) return back(readNote(res), '#first');
-    if (!res.read) return back('?n=shotfail', '#first');
+    if (!res.read) {
+      // 두 기기에서 같은 캡처를 같이 올렸으면 먼저 온 쪽이 이미 읽었다. 읽지 못했다고 알리지 않는다 (12-14 네 번째 검증)
+      const last = await env.DB.prepare('SELECT failed FROM reads WHERE shop_id = ? AND thread_key = ?').bind(shopId, key).first();
+      return last && !last.failed ? back('?n=shots') : back('?n=shotfail', '#first');
+    }
     return res.rows ? back('?n=shots') : back('?n=shotnone', `#t${key}`);
   }
 
