@@ -18,8 +18,14 @@ npm test
 npm install
 ```
 
+설치한 뒤에 `npm test`를 돌리면 서버 시험(`tests/worker`)도 같이 돈다. 로컬 DB를 띄워 문자 받기, 로그인, 문자함 화면, 예약 실행을 본다. 진짜 Cloudflare와 통신 업체에는 닿지 않는다.
+
 ```bash
 npm run grade
 ```
 
 같은 문자 묶음을 진짜 AI에게 읽혀 채점한다. 환경 값 `ANTHROPIC_API_KEY`가 있어야 하고 돈이 든다. 옵션은 `tools/grade.js` 맨 위에 적혀 있다.
+
+## 서버
+
+Cloudflare Workers 하나가 문자 받기(웹훅), 화면, 예약 실행을 맡는다. DB는 D1, 사진은 R2다. 코드는 `src/worker`, 설정은 `wrangler.jsonc`에 있다. 비밀 값은 저장소에 없고 Cloudflare의 Worker 설정에 넣는다. 배포 순서는 `CLAUDE.md`에 있다.

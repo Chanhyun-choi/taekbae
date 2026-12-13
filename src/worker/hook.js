@@ -1,0 +1,68 @@
+// 통신 업체가 보내는 웹훅 받기: 가게 번호로 온 문자가 여기로 들어온다.
+//
+// 지키는 것
+//   서명이 맞는 요청만 받는다. 서명이 없거나 틀리면 거절한다.
+//   같은 문자(같은 MessageId)는 한 번만 쌓는다. 업체는 전달에 실패하면 같은 문자를 다시 보낸다.
+//   문자 본문은 한 글자도 손대지 않고 쌓는다. 걸러내지도 않는다.
+//   서버 기록(로그)에는 손님 번호와 문자 내용을 남기지 않는다.
+
+import { hmacB64, safeEqual, unseal } from './crypto.js';
+import { storeMessage } from './db.js';
+import { fetchMedia } from './provider.js';
+
+// 받아 주는 시각의 폭. 업체의 재시도는 5분 주기이고 처음 시각을 그대로 싣는다.
+// 하루보다 오래된 요청은 받지 않는다(가로챈 옛 요청을 다시 보내는 공격을 막는다). 그런 문자는 업체 목록과 맞춰 볼 때 채워진다.
+export const MAX_AGE_MS = 24 * 3600 * 1000;
+export const MAX_AHEAD_MS = 5 * 60 * 1000;
+
+// 서명할 글자를 만든다: 등록한 주소 뒤에, 파라미터를 키 사전순으로 key와 value를 이어 붙인다 (업체 문서의 방식)
+export function signatureBase(url, params) {
+  const keys = Object.keys(params).sort(); // 글자 코드 순서. 업체 예제(Python sorted)와 같다
+  return url + keys.map((k) => k + params[k]).join('');
+}
+
+// 서명이 맞는지 본다
+export async function verifySignature(url, params, signature, secret) {
+  if (!signature || !secret) return false;
+  return safeEqual(signature, await hmacB64(secret, signatureBase(url, params)));
+}
+
+// 웹훅 요청 하나를 처리한다. shop은 주소의 가게 id로 찾은 가게다.
+export async function handleHook(request, env, ctx, shop, now) {
+  const text = await request.text();
+  if (text.length > 100000) return new Response('too large', { status: 413 });
+  const params = Object.fromEntries(new URLSearchParams(text));
+
+  // 1. 서명. 가게의 서명 비밀 값이 아직 없으면 아무것도 받지 않는다.
+  const secret = shop.signing_enc ? await unseal(env.SECRET_KEY, shop.signing_enc) : '';
+  const ok = await verifySignature(request.url, params, request.headers.get('X-Signature') || '', secret);
+  if (!ok) return new Response('bad signature', { status: 401 });
+
+  // 2. 다른 계정의 요청이 아닌지 (가게에 계정 ID가 적혀 있을 때)
+  if (shop.account_id && params.AccountId && params.AccountId !== shop.account_id) return new Response('wrong account', { status: 401 });
+
+  // 3. 시각. 서명에 들어 있는 값이라 바꿔 보낼 수 없다.
+  const at = Date.parse(params.Timestamp || '');
+  if (!Number.isFinite(at)) return new Response('bad timestamp', { status: 400 });
+  if (now - at > MAX_AGE_MS || at - now > MAX_AHEAD_MS) {
+    // 받지는 않지만 '잘 받았다'고 답한다. 거절하면 업체가 같은 요청을 계속 다시 보낸다.
+    console.log(`웹훅: 시각이 받아 주는 폭을 벗어나 쌓지 않음 (가게 ${shop.id.slice(0, 6)})`);
+    return new Response(null, { status: 204 });
+  }
+
+  await env.DB.prepare('UPDATE shops SET last_hook_at = ? WHERE id = ?').bind(now, shop.id).run();
+
+  // 4. 받은 문자가 아니면(발송 결과, 구독 알림 등) 받았다고만 답한다
+  if (params.Direction !== 'inbound' || params.Status !== 'received' || !params.MessageId) return new Response(null, { status: 204 });
+
+  // 5. 쌓는다
+  const stored = await storeMessage(env, shop.id, {
+    id: params.MessageId, from: params.From, to: params.To, type: params.Type, subject: params.Subject, body: params.Body,
+    media: Array.from({ length: Math.min(parseInt(params.NumMedia, 10) || 0, 20) }, (_, i) => params[`MediaUrl${i}`] || ''),
+    at, source: 'hook',
+  }, now);
+
+  // 6. 사진은 답을 먼저 보낸 뒤에 받는다 (업체를 기다리게 하지 않는다). 실패하면 예약 실행이 다시 받는다.
+  if (stored && stored.media) ctx.waitUntil(fetchMedia(env, shop, now, { messageId: params.MessageId, limit: 10 }).catch(() => {}));
+  return new Response(null, { status: 204 });
+}

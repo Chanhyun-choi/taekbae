@@ -41,10 +41,10 @@ const SECRET = /sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{32,}|Bearer\s+[A-Za-z0-9
 function filesUnder(dir) {
   const out = [];
   for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === '.git') continue;
+    if (name === 'node_modules' || name === '.git' || name === '.wrangler') continue;
     const p = path.join(dir, name);
     if (statSync(p).isDirectory()) out.push(...filesUnder(p));
-    else if (/\.(js|mjs|json|md|toml|txt|html|css|yml|yaml)$/.test(name) || name.startsWith('.')) out.push(p);
+    else if (/\.(js|mjs|json|jsonc|md|toml|txt|html|css|svg|webmanifest|yml|yaml)$/.test(name) || name.startsWith('.') || name.startsWith('_')) out.push(p);
   }
   return out;
 }

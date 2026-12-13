@@ -1,1 +1,4 @@
 node_modules/
+# 로컬에서 서버를 띄울 때 생기는 것. .dev.vars에는 로컬용 비밀 값이 들어간다.
+.wrangler/
+.dev.vars
