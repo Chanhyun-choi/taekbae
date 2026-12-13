@@ -233,20 +233,37 @@ export async function handleOrders(request, env, url, session, now) {
       const loaded = await loadShop(env, shopId, now);
       if (!loaded) return notFound();
       const key = keyOf(url.searchParams.get('from') || '');
-      const thread = key ? threadsOf(loaded.state).find((t) => t.key === key) || null : null;
-      return html(orderFormPage({ row: null, thread, today: dayOf(now) }));
+      const state = loaded.state;
+      const thread = key ? threadsOf(state).find((t) => t.key === key) || null : null;
+      // 아직 읽지 못했거나 안 읽은 문자를 보면서 넣는 것이면, 넣으면서 그 문자를 끝낼 수 있게 한다.
+      // 단추에는 이 화면이 보여 준 문자의 이름표를 싣는다 (화면에 없던 새 문자까지 끝내지 않게).
+      const open = thread && pendingThreads(state).some((t) => t.key === key);
+      const finish = open ? {
+        tag: shownTag(state, thread),
+        entered: state.rows.filter((r) => r.threadKey === key && r.source === 'manual' && !r.exported && r.status !== 'drop' && r.seenSig && r.seenSig === sigOf(thread)),
+      } : null;
+      return html(orderFormPage({ row: null, thread, today: dayOf(now), finish }));
     }
     const form = await formOf(request);
     const fields = patchOf(form, { boxes: 0 });
     if (!clean(fields.items) && !clean(fields.name) && !clean(fields.address)) return back('?n=empty');
     const key = keyOf(form.key || '');
-    let open = false; // 보고 넣은 문자가 아직 읽지 못했거나 안 읽은 문자인지
+    const finish = clean(form.finish); // 'done' 저장하고 그 문자 끝내기, 'more' 저장하고 하나 더 넣기, 없으면 저장만
+    let open = false;   // 보고 넣은 문자가 아직 읽지 못했거나 안 읽은 문자인지
+    let closed = false; // 넣으면서 그 문자를 끝냈는지
     const done = await mutate(env, shopId, now, (state) => {
+      open = false; closed = false; // 다시 해 보는 경우를 위해 처음 값으로
       const id = addRow(state, { ...fields, threadKey: key }, now).id;
       open = !!key && pendingThreads(state).some((t) => t.key === key);
+      // 저장하고 끝내기: 화면에 보였던 문자 그대로일 때만 끝낸다. 그사이 새 문자가 왔으면 주문만 넣고 문자는 남긴다.
+      if (open && finish === 'done') closed = skipThread(state, key, now, clean(form.tag)) === true;
       return id;
     });
     if (!done) return notFound();
+    if (closed) return back('?n=addeddone', `#r${done.out}`);
+    if (open && finish === 'done') return back('?n=addednew', `#t${key}`);
+    // 하나 더 넣기: 같은 문자를 보면서 바로 다음 주문을 적게 폼으로 돌아간다
+    if (open && finish === 'more') return redirect(`/orders/new?from=${encodeURIComponent(key)}`);
     // 읽지 못한 문자를 보고 넣었으면 그 문자 카드로 돌아간다. 카드가 넣은 주문 수와 남은 일('다 넣었어요')을 알려 준다.
     // (줄로 보내면 맨 위의 카드에는 "읽지 못했어요"만 남아 있어, 안 들어간 줄 알고 또 넣게 된다)
     return open ? back('?n=addedopen', `#t${key}`) : back('?n=added', `#r${done.out}`);

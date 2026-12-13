@@ -20,6 +20,8 @@ function noticeOf(q) {
   if (n === 'saved') return '고친 내용을 저장했어요.';
   if (n === 'added') return '주문을 넣었어요.';
   if (n === 'addedopen') return "주문을 넣었어요. 이 문자에 주문이 더 있으면 더 넣고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
+  if (n === 'addeddone') return '주문을 넣었고, 그 문자는 정리했어요.';
+  if (n === 'addednew') return "주문은 넣었어요. 그사이 이 손님의 새 문자가 와서 문자는 끝내지 않았어요. 새 문자를 보고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
   if (n === 'pasted') return '붙여 넣은 글을 읽었어요. 아래에서 주문을 확인해 주세요.';
   if (n === 'pastefail') return '붙여 넣은 글을 읽지 못했어요. 글은 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 글을 보면서 주문을 직접 넣어 주세요.';
   if (n === 'pastedup') return '같은 글이 오늘 이미 들어와 있어요. 다시 넣지 않았어요.';
@@ -71,12 +73,13 @@ const OK_TEXT = {
 // 칸이 비어서 붙은 표시. 눌러서 넘어갈 수 없고 칸을 채워야 한다.
 const isBlankFlag = (row, k) => ['name_missing', 'addr_missing', 'items_missing'].includes(k) || (k === 'phone_invalid' && !clean(row.phone));
 
-// 줄에 붙은 표시들. 빨간 표시는 눌러서 확인하거나(맞아요) 칸을 채우러 간다. 그 밖의 표시는 글자로만 보인다.
+// 줄에 붙은 표시들. 빨간 표시는 눌러서 확인한다(맞아요). 빈칸 표시와 그 밖의 표시는 글자로만 보인다.
 function markChips(row, acts) {
   const chips = flagsOf(row).map((k) => {
     const [label, color] = FLAG[k];
     if (!acts) return `<span class="mark ${color}">${esc(label)}</span>`;
-    if (isBlankFlag(row, k)) return `<a class="mark ${color} act" href="/orders/${row.id}/edit"><span>${esc(label)}</span><b>채우기</b></a>`;
+    // 빈칸 표시는 눌러서 넘어갈 수 없다. 카드 안의 채우는 칸(fillBox)에 적어서 없앤다.
+    if (isBlankFlag(row, k)) return `<span class="mark ${color}">${esc(label)}</span>`;
     const canOk = OK_TEXT[k] && (row.marks.includes(k) || CONFIRMABLE.includes(k)) && (color === 'red' || k === 'new_msg');
     if (!canOk) return `<span class="mark ${color}">${esc(label)}</span>`;
     return `<form method="post" action="/orders/${row.id}/ok" class="mark ${color} act"><input type="hidden" name="mark" value="${esc(k)}"><span>${esc(label)}</span><button type="submit">${esc(OK_TEXT[k])}</button></form>`;
@@ -190,6 +193,7 @@ ${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input t
 <p class="who"><b>${row.name ? esc(row.name) : '<span class="blank">이름 없음</span>'}</b> ${row.phone ? esc(formatPhone(row.phone)) : '<span class="blank">전화번호 없음</span>'}${row.nickname ? ` · 닉네임 ${esc(row.nickname)}` : ''}</p>
 <p class="addr">${row.address ? esc(row.address) : '<span class="blank">주소 없음</span>'}</p>
 ${pickBox}
+${acts ? fillBox(row) : ''}
 ${ship}
 ${markChips(row, acts)}
 ${acts ? hintsOf(row, view).map((t) => `<p class="why">${esc(t)}</p>`).join('\n') : ''}
@@ -199,6 +203,23 @@ ${acts && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p
 ${kind === 'sent' ? '' : sourceOf(row, view, red)}
 ${buttons ? `<div class="row">${buttons}</div>` : ''}
 </article>`;
+}
+
+// 빈칸이 있는 줄: 카드 안에서 빈칸만 바로 적어 저장하게 한다 (고치기 화면으로 갔다 오지 않게. 한 줄에 한 번 덜 누른다).
+// 빈 칸만 폼에 넣는다. 서버는 폼에 실려 온 칸만 고치므로 나머지 칸과 그 칸의 확인 표시는 그대로다.
+const FILL_FIELDS = [
+  ['items', '품목과 수량', (v) => `<textarea name="items" rows="2" maxlength="300" placeholder="예: 갈치 2, 대하 1">${v}</textarea>`],
+  ['name', '받는 분 이름', (v) => `<input name="name" autocomplete="off" maxlength="60" value="${v}">`],
+  ['phone', '받는 분 전화번호', (v) => `<input name="phone" inputmode="tel" autocomplete="off" maxlength="30" value="${v}">`],
+  ['address', '받는 분 주소', (v) => `<textarea name="address" rows="2" maxlength="300">${v}</textarea>`],
+];
+function fillBox(row) {
+  const blanks = FILL_FIELDS.filter(([k]) => !clean(row[k]));
+  if (!blanks.length) return '';
+  return `<form method="post" action="/orders/${row.id}/edit" class="form fillin">
+${blanks.map(([, label, input]) => `<label>${label}${input('')}</label>`).join('\n')}
+<div class="row"><button class="btn small" type="submit">빈칸 저장</button></div>
+</form>`;
 }
 
 /* ---------- 주문 정리 화면 ---------- */
@@ -255,7 +276,7 @@ ${attention}
   // 2. 오늘 보낼 주문: 확인할 주문을 먼저, 그다음 준비된 주문
   const fix = view.fix.length ? `<section id="fix">
 <h2>확인할 주문 ${view.fix.length}건</h2>
-<p class="hint">맞으면 표시 옆의 '맞아요' 단추를, 틀리면 '고치기'를, 오늘 보내지 않을 주문이면 '보류'를 눌러 주세요. 빈칸은 '채우기'를 눌러 채워요.</p>
+<p class="hint">맞으면 표시 옆의 '맞아요' 단추를, 틀리면 '고치기'를, 오늘 보내지 않을 주문이면 '보류'를 눌러 주세요. 빈칸은 그 자리의 칸에 적고 '빈칸 저장'을 눌러요.</p>
 ${view.fix.map((r) => orderCard(r, view, 'today')).join('\n')}
 </section>` : '';
   const ready = `<section id="today">
@@ -350,7 +371,12 @@ ${nudges ? `<ul class="nudges">${nudges}</ul>` : ''}
 /* ---------- 주문 고치기, 직접 넣기 ---------- */
 
 // row가 있으면 고치기, 없으면 직접 넣기. thread는 그 손님의 문자(있을 때).
-export function orderFormPage({ row, thread, today }) {
+// finish는 아직 읽지 못했거나 안 읽은 문자를 보면서 넣을 때만 온다: { tag(화면이 보여 준 문자의 이름표), entered(이 문자를 보고 이미 넣은 줄들) }.
+// 그때는 '저장하고 이 문자 끝내기'를 같이 보여 준다 (넣은 뒤에 문자 카드로 돌아가 '다 넣었어요'를 또 누르지 않게).
+// finish가 오면(아직 정리하지 않은 문자를 보면서 넣을 때) 저장 단추가 둘이다: 저장하고 끝내기, 저장하고 하나 더 넣기.
+// 이름이나 번호 칸에서 Enter를 치면 브라우저는 폼의 첫 저장 단추를 누른 것으로 친다. 그게 '끝내기'면 누르지도 않았는데 문자가 닫힌다.
+// 그래서 보이지 않는 저장 단추를 맨 앞에 둔다. Enter는 저장만 하고 그 문자의 카드로 돌아간다 (문자를 닫는 것은 사람이 단추를 눌렀을 때만).
+export function orderFormPage({ row, thread, today, finish = null }) {
   const r = row || { items: '', name: '', phone: thread ? formatPhone(thread.phone) : '', address: '', boxes: 1, shipDate: '' };
   const title = row ? '주문 고치기' : (thread ? '주문 직접 넣기' : '문자가 아닌 주문 넣기');
   const action = row ? `/orders/${row.id}/edit` : '/orders/new';
@@ -363,6 +389,7 @@ export function orderFormPage({ row, thread, today }) {
 ${thread ? `<section class="box"><h2>${thread.shots ? '올린 캡처' : thread.pasted ? '붙여 넣은 글' : `손님 문자 (${esc(threadLabel(thread))})`}</h2>
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
+${finish && finish.entered.length ? `<p class="notice">이 ${thread.shots ? '캡처' : thread.pasted ? '글' : '문자'}에서 넣은 주문이 ${finish.entered.length}건 있어요: ${finish.entered.map((e) => esc(`${e.items} · ${e.name}`)).join(', ')}</p>` : ''}
 </section>` : ''}
 ${!row && !thread ? `<section class="box">
 <h2>글 붙여 넣기</h2>
@@ -388,6 +415,7 @@ ${!row && !thread ? `<section class="box">
 ${whole ? `<div class="marks">${whole}</div>` : ''}
 ${row && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}
 <form method="post" action="${action}" class="form">
+${finish ? '<button type="submit" hidden tabindex="-1" aria-hidden="true">저장</button>' : ''}
 ${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}">` : ''}
 <label>품목과 수량 ${note('items')}<textarea name="items" rows="2" maxlength="300" placeholder="예: 갈치 2, 대하 1">${esc(r.items)}</textarea></label>
 <label>박스수량<input name="boxes" type="number" inputmode="numeric" min="1" max="99" value="${esc(r.boxes || 1)}"></label>
@@ -397,7 +425,10 @@ ${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}">`
 <label>받는 분 주소 ${note('address')}<textarea name="address" rows="3" maxlength="300">${esc(r.address)}</textarea></label>
 <label>출고일 ${note('ship')}<input name="shipDate" type="date" value="${esc(r.shipDate)}"></label>
 <p class="hint">출고일을 비워 두면 오늘 보내요. 뒤의 날짜를 넣으면 그날까지 맡아 둬요. 오늘은 ${esc(dayLabel(today))}이에요.</p>
-<div class="row"><button class="btn" type="submit">저장</button><a class="btn plain" href="${backTo}">그만두기</a></div>
+${finish ? `<input type="hidden" name="tag" value="${esc(finish.tag)}">
+<p class="hint">이 ${thread.shots ? '캡처' : thread.pasted ? '글' : '문자'}에 주문이 하나뿐이면 '저장하고 끝내기'를, 주문이 더 있으면 '저장하고 하나 더 넣기'를 눌러 주세요.</p>
+<div class="row"><button class="btn" type="submit" name="finish" value="done">저장하고 끝내기</button><button class="btn plain" type="submit" name="finish" value="more">저장하고 하나 더 넣기</button><a class="btn plain" href="${backTo}">그만두기</a></div>`
+    : `<div class="row"><button class="btn" type="submit">저장</button><a class="btn plain" href="${backTo}">그만두기</a></div>`}
 </form>
 </section>`);
 }

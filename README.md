@@ -26,6 +26,12 @@ npm run grade
 
 같은 문자 묶음을 진짜 AI에게 읽혀 채점한다. 기본으로 세 번 돌리고, 세 번 다 통과해야 끝 기준 통과다. 환경 값 `ANTHROPIC_API_KEY`가 있어야 하고 돈이 든다. 옵션은 `tools/grade.js` 맨 위에 적혀 있다.
 
+```bash
+npm run bout
+```
+
+지금 판과 새 판을 겨룬다. 지어낸 하루치 문자를 두 판에 똑같이 넣고, 첫 엑셀까지 사람이 누른 횟수와 글을 적은 칸 수를 센다. 가짜 AI로 돌아서 키가 필요 없다. Playwright와 크롬이 있어야 한다. 설명은 `tools/bout/run.cjs` 맨 위에 적혀 있다.
+
 ## 서버
 
 Cloudflare Workers 하나가 문자 받기(웹훅), 화면(문자함, 주문 정리), 예약 실행을 맡는다. DB는 D1, 사진은 R2다. 코드는 `src/worker`, 설정은 `wrangler.jsonc`에 있다. 비밀 값은 저장소에 없고 Cloudflare의 Worker 설정에 넣는다. 배포 순서는 `CLAUDE.md`에 있다.

@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "node --test",
-    "grade": "node tools/grade.js"
+    "grade": "node tools/grade.js",
+    "bout": "node tools/bout/run.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0"

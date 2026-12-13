@@ -102,6 +102,18 @@ test('올린 캡처가 주문으로 정리되고 사진이 같이 보인다. AI�
   assert.equal(msg.includes('href="sms:') || msg.includes('href="tel:') || msg.includes('data-copy'), false);
 });
 
+test('캡처를 읽었는데 주문이 하나도 안 나오면 "읽었어요"가 아니라 "찾지 못했어요"라고 알리고 그 캡처로 데려간다', opts, async () => {
+  const shop = await server.makeShop();
+  ai({ shots: answer([]) });
+  const res = await upload(shop.browser, [pic(61)]);
+  const key = (await server.rawDb.prepare("SELECT from_no FROM messages WHERE shop_id = ? AND source = 'shot'").bind(shop.id).first()).from_no;
+  assert.equal(res.headers.get('Location'), `/orders?n=shotnone#t${key}`);
+  assert.ok((await page(shop, '/orders?n=shotnone')).includes('올린 캡처를 읽었는데 주문을 찾지 못했어요'));
+  // 주문이 나왔으면 읽었다고 알린다
+  ai();
+  assert.equal((await upload(shop.browser, [pic(62)])).headers.get('Location'), '/orders?n=shots');
+});
+
 test('캡처에서 번호를 읽지 못한 주문은 빈칸이라 파일을 만들 수 없다', opts, async () => {
   const shop = await server.makeShop();
   ai({ shots: answer([order({ recipient_phone: '' })]) });

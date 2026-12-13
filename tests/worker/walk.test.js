@@ -107,8 +107,76 @@ test('아직 안 읽은 문자를 보면서 넣어도 같다. "다 넣었어요"
 
 test('이미 읽힌 손님의 문자를 보면서 넣은 주문은 그 줄로 돌아온다', opts, async () => {
   const shop = await shopWith([A], { [keyA]: answer([]) });
-  const res = await shop.browser.post('/orders/new', { key: keyA, items: '갈치 2', name: '김영희', phone: '010-0000-0101', address: '서울시 가나구 다라로 12 301호' });
+  // 이미 읽힌 문자에는 끝낼 것이 없다. 폼에는 저장 단추만 있다.
+  const form = await text(await shop.browser.get(`/orders/new?from=${keyA}`));
+  assert.ok(form.includes('>저장</button>'));
+  assert.equal(form.includes('저장하고 끝내기'), false);
+  const res = await shop.browser.post('/orders/new', { key: keyA, finish: 'done', items: '갈치 2', name: '김영희', phone: '010-0000-0101', address: '서울시 가나구 다라로 12 301호' });
   assert.equal(res.headers.get('Location'), '/orders?n=added#r1');
+});
+
+/* ---------- 넣으면서 문자 끝내기 (지금 판과 겨뤄 보고 12-14에 더함: 넣은 뒤 카드로 돌아가 한 번 더 누르지 않게) ---------- */
+
+// 직접 넣기 폼에 실린 이름표 (화면이 보여 준 문자가 무엇이었는지)
+const formTag = (page) => (page.match(/name="tag" value="([^"]*)"/) || [])[1];
+const entry = { items: '전복 1', name: '박철수', phone: '010-0000-0102', address: '부산시 마바구 사아로 7', boxes: '1' };
+
+test('읽지 못한 문자를 보면서 "저장하고 끝내기"를 누르면 주문이 들어가고 그 문자가 한 번에 정리된다', opts, async () => {
+  const shop = await shopWith([A, B], { [keyA]: answer([order()]), [keyB]: new Error('거절') });
+  const form = await text(await shop.browser.get(`/orders/new?from=${keyB}`));
+  assert.ok(form.includes(B.Body), '넣는 화면에서 손님 문자가 보인다');
+  assert.ok(form.includes('name="finish" value="done">저장하고 끝내기') && form.includes('name="finish" value="more">저장하고 하나 더 넣기'));
+  // 칸에서 Enter를 치면 브라우저는 폼의 첫 저장 단추를 누른 것으로 친다. 첫 단추는 문자를 닫지 않는 숨은 저장 단추여야 한다.
+  const firstSubmit = (form.split('action="/orders/new"')[1].match(/<button[^>]*type="submit"[^>]*>/) || [''])[0];
+  assert.ok(firstSubmit.includes(' hidden') && !firstSubmit.includes('name="finish"'), 'Enter 키가 문자를 닫으면 안 된다');
+  assert.ok(formTag(form));
+  const res = await shop.browser.post('/orders/new', { key: keyB, tag: formTag(form), finish: 'done', ...entry });
+  assert.equal(res.headers.get('Location'), '/orders?n=addeddone#r2');
+  assert.ok((await text(await shop.browser.get('/orders?n=addeddone'))).includes('주문을 넣었고, 그 문자는 정리했어요.'));
+  const page = await shop.page();
+  assert.equal(section(page, 'first').includes(B.Body), false, '먼저 볼 것에서 사라진다');
+  assert.equal(page.includes('주문이 없다고 읽은 문자'), false, '주문을 넣은 문자는 주문 없는 문자로 가지 않는다');
+  assert.match(page, /대한통운 파일 만들기 \(2건\)/);
+  assert.equal((await shop.close()).headers.get('Location'), '/orders/done/1?new=1');
+});
+
+test('"저장하고 하나 더 넣기"는 같은 문자의 넣는 화면으로 돌아오고, 이미 넣은 주문을 알려 준다', opts, async () => {
+  const shop = await shopWith([B], { [keyB]: new Error('거절') });
+  let form = await text(await shop.browser.get(`/orders/new?from=${keyB}`));
+  assert.equal(form.includes('에서 넣은 주문이'), false);
+  let res = await shop.browser.post('/orders/new', { key: keyB, tag: formTag(form), finish: 'more', ...entry });
+  assert.equal(res.headers.get('Location'), `/orders/new?from=${keyB}`);
+  form = await text(await shop.browser.get(`/orders/new?from=${keyB}`));
+  assert.ok(form.includes('이 문자에서 넣은 주문이 1건 있어요: 전복 1 · 박철수'));
+  // 아직 끝내지 않았으니 파일은 막혀 있다
+  assert.ok((await shop.page()).includes('읽지 못한 문자 1명'));
+  res = await shop.browser.post('/orders/new', { key: keyB, tag: formTag(form), finish: 'done', ...entry, items: '대하 2' });
+  assert.equal(res.headers.get('Location'), '/orders?n=addeddone#r2');
+  assert.match(await shop.page(), /대한통운 파일 만들기 \(2건\)/);
+  // 넣었다가 뺀 줄은 넣은 주문으로 알리지 않는다
+  const other = await shopWith([B], { [keyB]: new Error('거절') });
+  await other.browser.post('/orders/new', { key: keyB, finish: 'more', ...entry });
+  await other.browser.post('/orders/1/drop');
+  assert.equal((await text(await other.browser.get(`/orders/new?from=${keyB}`))).includes('에서 넣은 주문이'), false);
+});
+
+test('넣는 화면을 연 뒤에 그 손님의 새 문자가 왔으면 "저장하고 끝내기"는 주문만 넣고 문자는 끝내지 않는다', opts, async () => {
+  const shop = await shopWith([B], { [keyB]: new Error('거절') });
+  const form = await text(await shop.browser.get(`/orders/new?from=${keyB}`));
+  // 화면에 없던 새 문자가 왔다. 주문이 더 들어 있을 수 있다.
+  const later = { ...B, MessageId: 'walk-b-late', Body: '아 그리고 대하 2키로도 같이 보내주세요', Timestamp: at(1) };
+  await shop.hook(later);
+  const res = await shop.browser.post('/orders/new', { key: keyB, tag: formTag(form), finish: 'done', ...entry });
+  assert.equal(res.headers.get('Location'), `/orders?n=addednew#t${keyB}`);
+  assert.ok((await text(await shop.browser.get('/orders?n=addednew'))).includes('그사이 이 손님의 새 문자가 와서 문자는 끝내지 않았어요'));
+  const page = await shop.page();
+  assert.ok(section(page, 'first').includes(later.Body), '새 문자가 먼저 볼 것에 보인다');
+  assert.equal(page.includes('name="seen"'), false, '새 문자를 보기 전에는 파일을 만들 수 없다');
+  assert.ok(page.includes('전복 1'), '넣은 주문은 들어가 있다');
+  // 이름표 없이 보낸 요청도 문자를 끝내지 않는다
+  const shop2 = await shopWith([B], { [keyB]: new Error('거절') });
+  const res2 = await shop2.browser.post('/orders/new', { key: keyB, finish: 'done', ...entry });
+  assert.equal(res2.headers.get('Location'), `/orders?n=addednew#t${keyB}`);
 });
 
 /* ---------- 꼭 봐야 할 문자 ---------- */

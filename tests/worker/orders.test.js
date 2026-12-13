@@ -260,15 +260,42 @@ test('빈칸이 있는 주문은 채우거나 보류해야 나간다', opts, asy
   const shop = await shopWith([A, B], { [keyA]: answer([order({ address: '' })]), [keyB]: answer([orderB]) });
   let page = await shop.page();
   const card = cardOf(page, '김영희');
-  assert.ok(card.includes('주소 없음') && card.includes('채우기'));
+  assert.ok(card.includes('주소 없음'));
   assert.ok(section(page, 'fix').includes('김영희'), '빈칸이 있는 주문은 확인할 주문에 먼저 나온다');
   assert.ok(page.includes('빈칸이 있는 주문 1건'));
-  // 주소를 채우면 나간다
+  // 카드 안에 빈칸을 바로 채우는 칸이 있다. 빈 칸(주소)만 들어 있고, 채워진 칸은 들어 있지 않다.
   const rows = await orderRows(shop);
   const id = rows.find((r) => r.data.name === '김영희').id;
+  const fill = (card.split(`action="/orders/${id}/edit" class="form fillin">`)[1] || '').split('</form>')[0];
+  assert.ok(fill.includes('빈칸 저장'), '빈칸을 채우러 다른 화면으로 가지 않는다');
+  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['address']);
+  // 빈칸이 없는 줄에는 그 칸이 없다
+  assert.equal(cardOf(page, '박철수').includes('fillin'), false);
+  // 주소를 채우면 나간다 (그 칸이 보내는 것과 같은 요청)
   assert.equal((await shop.browser.post(`/orders/${id}/edit`, { address: '서울시 가나구 다라로 12 301호' })).headers.get('Location'), `/orders?n=saved#r${id}`);
   page = await shop.page();
+  assert.equal(cardOf(page, '김영희').includes('fillin'), false, '다 채운 줄에서는 채우는 칸이 사라진다');
   assert.match(page, /대한통운 파일 만들기 \(2건\)/);
+});
+
+test('카드에서 빈칸만 채우면 다른 칸과 그 칸의 확인 표시는 그대로다', opts, async () => {
+  const shop = await shopWith([A], { [keyA]: answer([order({ recipient_name: '', address: '', flags: ['check_items'] })]) });
+  let card = cardOf(await shop.page(), '갈치 2');
+  const fill = (card.split('class="form fillin">')[1] || '').split('</form>')[0];
+  assert.deepEqual([...fill.matchAll(/ name="([a-zA-Z]+)"/g)].map((m) => m[1]), ['name', 'address'], '빈 칸만 차례로 나온다');
+  await shop.browser.post('/orders/1/edit', { name: '김영희', address: '서울시 가나구 다라로 12 301호' });
+  const row = (await orderRows(shop))[0].data;
+  assert.deepEqual([row.name, row.address, row.items], ['김영희', '서울시 가나구 다라로 12 301호', '갈치 2']);
+  assert.ok(row.marks.includes('check_items'), '보지 않은 품목의 표시는 남는다');
+  card = cardOf(await shop.page(), '갈치 2');
+  assert.ok(card.includes('품목 확인 필요') && !card.includes('fillin'));
+  // 뺀 줄에는 빈칸이 있어도 채우는 칸이 없다 (되살린 뒤에 채운다)
+  const gone = await shopWith([A], { [keyA]: answer([order({ recipient_name: '', address: '' })]) });
+  assert.ok(cardOf(await gone.page(), '갈치 2').includes('fillin'));
+  await gone.browser.post('/orders/1/drop');
+  const dropped = await gone.page();
+  assert.ok(dropped.includes('갈치 2') && dropped.includes('되살리기'), '뺀 줄은 접힌 칸에 보인다');
+  assert.equal(dropped.includes('fillin'), false);
 });
 
 test('빨간 확인 표시가 남은 주문은 눌러서 확인해야 나간다. 가게 설정으로 끌 수 있다', opts, async () => {

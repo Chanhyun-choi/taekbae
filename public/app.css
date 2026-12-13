@@ -87,6 +87,9 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 .row form { margin: 0; }
 /* 주문 줄의 '지난번 주소' 단추: 주소가 길어도 줄을 바꿔 다 보이게 한다 */
 .picks form { margin: 6px 0; }
+/* 주문 카드 안에서 빈칸을 바로 채우는 칸 */
+.fillin { margin: 10px 0; padding: 4px 12px 2px; border: 1px dashed #c0392b; border-radius: 10px; background: #fff8f6; }
+.fillin label { margin: 8px 0; }
 .btn.pick { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; line-height: 1.4; }
 .link code { display: block; padding: 10px; margin-bottom: 8px; }
 .form label { display: block; margin: 12px 0; font-weight: 600; }
