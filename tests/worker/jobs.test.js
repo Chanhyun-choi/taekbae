@@ -47,6 +47,8 @@ test('웹훅이 빠뜨린 문자를 업체 목록에서 찾아 채운다. 이미
   const res = await reconcile(server.env, await shopRow(shop), Date.now());
   assert.equal(res.added, 3);
   assert.equal(res.seen, 5);
+  // 관리자 화면에서 두 숫자를 견줄 수 있게 알림에 같이 적는다 (붙여 넣은 글은 문자가 아니라 세지 않는다)
+  assert.equal(res.note, '빠진 문자 3건을 채움 (최근 3일: 업체 목록 5건, 서버 5건)');
   const stored = await shop.stored();
   // 끝 기준: 서버가 받은 문자 수와 업체 목록의 문자 수가 같다
   assert.equal(stored.length, list.length);
@@ -57,7 +59,14 @@ test('웹훅이 빠뜨린 문자를 업체 목록에서 찾아 채운다. 이미
   const again = await reconcile(server.env, await shopRow(shop), Date.now());
   assert.equal(again.added, 0);
   assert.equal((await shop.stored()).length, 5);
-  assert.match((await shopRow(shop)).last_sync_note, /빠진 문자 없음/);
+  assert.equal((await shopRow(shop)).last_sync_note, '빠진 문자 없음 (최근 3일: 업체 목록 5건, 서버 5건)');
+  // 업체 목록에 없는 문자가 서버에 있으면 숫자가 달라 보인다. 붙여 넣은 글은 세지 않는다.
+  await shop.hook({ MessageId: 'only-hook', Body: '목록에는 없는 문자', From: '+821000002009' });
+  server.ai = async () => ({ content: [{ type: 'tool_use', input: { orders: [], summary: '', attention: '' } }] });
+  await shop.browser.post('/orders/paste', { text: '카카오톡으로 받은 글이에요' });
+  assert.ok((await shop.stored()).some((m) => m.source === 'paste'), '붙여 넣은 글이 쌓여 있다');
+  const third = await reconcile(server.env, await shopRow(shop), Date.now());
+  assert.equal(third.note, '빠진 문자 없음 (최근 3일: 업체 목록 5건, 서버 6건)');
   // 채운 문자가 화면에도 보인다
   const page = await (await shop.browser.get('/')).text();
   assert.match(page, /목록의 문자 2/);

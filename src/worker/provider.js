@@ -79,7 +79,7 @@ export async function reconcile(env, shop, now) {
   if (!shop.api_key_enc || !shop.account_id) return null;
   const key = await keyOf(env, shop);
   const since = now - SYNC_DAYS * 24 * 3600 * 1000;
-  let seen = 0, added = 0, note = '', ok = false;
+  let seen = 0, added = 0, mine = 0, note = '', ok = false;
   // 사진 주소는 글자로 오거나 { url } 묶음으로 올 수 있다고 보고 둘 다 받는다 (실제 모양은 아직 확인하지 못했다)
   const urlOf = (u) => (typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : ''));
   try {
@@ -114,13 +114,18 @@ export async function reconcile(env, shop, now) {
     }
     seen = listed.size;
     // 2. 우리가 이미 가진 문자를 한 번에 읽어, 없는 것만 한 묶음으로 쌓는다
-    const have = new Set((await env.DB.prepare('SELECT id FROM messages WHERE shop_id = ? AND at >= ?')
-      .bind(shop.id, since - 24 * 3600 * 1000).all()).results.map((r) => r.id));
+    const mineRows = (await env.DB.prepare('SELECT id, at, source FROM messages WHERE shop_id = ? AND at >= ?')
+      .bind(shop.id, since - 24 * 3600 * 1000).all()).results;
+    const have = new Set(mineRows.map((r) => r.id));
     // 오래된 것부터 쌓는다. 시각이 같은 문자는 쌓인 순서로 줄을 세우기 때문에,
     // 최신 것부터 쌓으면 쪼개져 온 문자의 조각이 거꾸로 이어진다.
     const missing = [...listed.values()].filter((m) => !have.has(m.id)).reverse().sort((a, b) => a.at - b.at);
     if (missing.length) added = (await storeMessages(env, shop.id, missing, now)).length;
-    note = added ? `빠진 문자 ${added}건을 채움` : `빠진 문자 없음 (최근 ${SYNC_DAYS}일 ${seen}건 확인)`;
+    // 3. 같은 기간에 서버에 쌓인 문자 수도 같이 적는다 (끝 기준: 서버가 받은 문자 수와 업체 목록의 문자 수가 같다).
+    //    붙여 넣은 글과 올린 캡처는 문자가 아니라 세지 않는다. 방금 채운 문자는 더한다.
+    mine = mineRows.filter((r) => r.at >= since && r.source !== 'paste' && r.source !== 'shot').length + added;
+    const counts = `최근 ${SYNC_DAYS}일: 업체 목록 ${seen}건, 서버 ${mine}건`;
+    note = added ? `빠진 문자 ${added}건을 채움 (${counts})` : `빠진 문자 없음 (${counts})`;
     if (added < missing.length) note += `, ${missing.length - added}건은 쌓지 못함`;
     ok = true;
   } catch (e) {
@@ -129,7 +134,7 @@ export async function reconcile(env, shop, now) {
   // 맞춰 본 때는 성공했을 때만 적는다. 실패한 가게가 '방금 맞춰 봄'으로 적히면 다음 차례에 뒤로 밀려 계속 못 돈다.
   if (ok) await env.DB.prepare('UPDATE shops SET last_sync_at = ?, last_sync_note = ? WHERE id = ?').bind(now, note, shop.id).run();
   else await env.DB.prepare('UPDATE shops SET last_sync_note = ? WHERE id = ?').bind(note, shop.id).run();
-  return { seen, added, note, ok };
+  return { seen, added, note, ok, mine };
 }
 
 /* ---------- 문자 받을 주소 등록 ---------- */
