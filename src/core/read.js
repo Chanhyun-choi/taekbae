@@ -198,7 +198,8 @@ export function extractResult(data) {
   if (data && data.stop_reason === 'refusal') throw new ReadError('refusal', 'AI가 이 문자를 읽지 않겠다고 했어요.');
   // 답이 길이 한도에서 잘린 경우. 뒤쪽 주문이 빠졌을 수 있으니 받은 데까지만 쓰지 않고 읽지 못한 것으로 친다.
   // (잘린 답을 그대로 쓰면 주문이 말없이 빠진다. 사장이 원문을 보고 직접 넣거나 글을 나눠 넣는다)
-  if (data && data.stop_reason === 'max_tokens') throw new ReadError('long', '주문이 너무 많아서 AI가 끝까지 읽지 못했어요. 글을 나눠서 넣거나, 보면서 직접 넣어 주세요.');
+  // 답이 길이 한도가 아니라 모델이 한 번에 다룰 수 있는 양에 걸려 잘린 경우(model_context_window_exceeded)도 같다.
+  if (data && (data.stop_reason === 'max_tokens' || data.stop_reason === 'model_context_window_exceeded')) throw new ReadError('long', '주문이 너무 많아서 AI가 끝까지 읽지 못했어요. 글을 나눠서 넣거나, 보면서 직접 넣어 주세요.');
   const blocks = Array.isArray(data && data.content) ? data.content : [];
   for (const b of blocks) if (b && b.type === 'tool_use' && b.input && Array.isArray(b.input.orders)) return tidy(b.input);
   const text = blocks.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n');

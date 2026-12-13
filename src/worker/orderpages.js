@@ -19,6 +19,7 @@ function noticeOf(q) {
   const num = (k) => Math.max(0, parseInt(q.get(k), 10) || 0);
   if (n === 'saved') return '고친 내용을 저장했어요.';
   if (n === 'added') return '주문을 넣었어요.';
+  if (n === 'addedlate') return "주문은 넣었어요. 적는 사이에 이 손님의 새 문자가 왔어요. 넣은 주문에 '이 손님의 새 문자 있음'을 붙여 두었으니, 새 문자가 취소나 변경이 아닌지 보고 표시를 눌러 주세요.";
   if (n === 'addedopen') return "주문을 넣었어요. 이 문자에 주문이 더 있으면 더 넣고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
   if (n === 'addeddone') return '주문을 넣었고, 그 문자는 정리했어요.';
   if (n === 'addeddonerow') return "주문을 넣었고, 그 문자는 정리했어요. 그런데 이 손님에게는 먼저 읽어 둔 주문이 있어요. 방금 넣은 주문과 겹치지 않는지, 새 문자가 그 주문을 취소하거나 바꾸는 내용이 아닌지 보고, 그대로 보낼 주문이면 '이대로 보내요'를 눌러 주세요.";
@@ -169,7 +170,12 @@ function hintsOf(row, view) {
       ? `지난 며칠 사이에 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요. ${thread.shots ? '캡처' : '붙여 넣은 글'}에 이미 보낸 주문이 같이 들어 있는 것은 아닌지 봐 주세요.`
       : '어제나 오늘 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요.');
   }
-  if (flags.includes('maybe_dropped')) out.push("빼 둔 주문과 손님, 품목, 주소가 비슷해요. 문자를 다시 읽으면서 또 나온 것일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요.");
+  if (flags.includes('maybe_dropped')) {
+    const was = view.rowById.get(row.droppedOf);
+    out.push(was && was.source === 'manual' && row.source === 'ai'
+      ? "이 손님의 문자를 보고 손으로 넣었다가 빼 둔 주문이 있어요. 같은 문자를 AI가 다시 읽어서 나온 줄이라 그 주문일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요."
+      : "빼 둔 주문과 손님, 품목, 주소가 비슷해요. 문자를 다시 읽으면서 또 나온 것일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요.");
+  }
   if (flags.includes('maybe_same') && view.rowById.get(row.maybeOf) && view.rowById.get(row.maybeOf).source === 'manual' && row.source === 'ai') {
     out.push('이 손님의 문자를 보고 손으로 넣어 둔 주문이 있어요. 같은 문자를 AI가 다시 읽어서 나온 줄이라 같은 주문일 수 있어요. 같은 주문이면 한쪽을 빼 주세요.');
   }
@@ -347,6 +353,7 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
     b.unread ? `<li><a href="#first">아직 안 읽은 새 문자 ${b.unread}명</a></li>` : '',
     b.blank ? `<li><a href="#fix">빈칸이 있는 주문 ${b.blank}건</a></li>` : '',
     b.maybe ? `<li><a href="#fix">같은 주문일 수 있는 주문 ${b.maybe}건</a></li>` : '',
+    b.newmsg ? `<li><a href="#fix">손님의 새 문자를 확인해야 하는 주문 ${b.newmsg}건</a></li>` : '',
     b.red ? `<li><a href="#fix">확인할 표시가 남은 주문 ${b.red}건</a></li>` : '',
   ].join('');
   const hidden = `<input type="hidden" name="at" value="${esc(view.closeNo)}"><input type="hidden" name="seen" value="${esc(view.seen)}">`;

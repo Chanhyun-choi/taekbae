@@ -168,7 +168,9 @@ test('겹친 두 줄 가운데 하나를 뺐다가 되살려도 둘 다 표시 �
   await shop.browser.post('/orders/1/drop');
   await shop.browser.post('/orders/1/restore');
   page = await shop.page();
-  assert.ok(cardOf(page, 'id="r1"').includes('이미 받아 둔 주문일 수 있음'), '되살린 줄에 겹침 표시가 다시 붙는다');
+  // 표시는 처음 붙어 있던 줄(둘째 줄)로 돌아온다. 빼기 전과 같은 모습이다.
+  assert.ok(cardOf(page, 'id="r2"').includes('이미 받아 둔 주문일 수 있음'), '겹침 표시가 다시 붙는다');
+  assert.equal(cardOf(page, 'id="r1"').includes('이미 받아 둔 주문일 수 있음'), false, '한 짝에 표시는 하나다');
   assert.equal(page.includes('name="seen"'), false, '표시가 남은 동안 파일은 막혀 있다');
   assert.ok(page.includes('같은 주문일 수 있는 주문 1건'));
   // 단추를 거치지 않고 보내도 막힌다
