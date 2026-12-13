@@ -106,6 +106,16 @@ export const PASTE_NOTE = `아래 글은 손님이 주문 번호로 보낸 문�
 - 보낸 번호를 알 수 없다. 받는 사람 전화번호가 글에 없으면 빈 문자열로 둔다.
 - 글이 중간에 끊겼거나 누구의 주문인지 가릴 수 없으면 그 칸의 확인 표시를 넣는다.`;
 
+// 사장이 올린 대화 화면 캡처를 읽힐 때 덧붙이는 안내 (지금 판의 캡처 안내에서 가져왔다)
+export const SHOTS_NOTE = `아래는 손님이 주문 번호로 보낸 문자가 아니다. 사장이 카카오톡이나 다른 문자 대화의 화면을 캡처해 올린 사진이다. 사진마다 앞에 "캡처 1", "캡처 2" 같은 번호가 붙어 있다.
+- 화면 맨 위에 보이는 이름이나 번호가 손님이다. 맨 위가 같은 캡처들은 한 손님과의 대화가 이어진 것이니 합쳐서 읽는다. 다르면 다른 손님이다. 겹쳐 찍힌 말풍선은 한 번만 센다.
+- 왼쪽 말풍선은 손님이, 오른쪽 색 말풍선은 가게가 보낸 것이다. 가게의 말은 단서로만 쓰고 주문으로 기록하지 않는다.
+- [이전], [신규] 표시가 없다. 화면의 날짜 구분선과 내용을 보고, 손님별로 가장 최근에 들어온 주문만 기록한다. 그보다 앞서 끝난 주문은 주소를 찾는 참고용으로만 쓴다.
+- 받는 주소마다 주문을 따로 기록한다. nickname에는 화면 맨 위에 보이는 손님 이름을 적는다.
+- 받는 사람 전화번호가 대화에 없을 때: 문자 화면이라 맨 위에 손님 번호가 보이면 그 번호를 적고 check_phone을 넣는다(앞의 *77은 뗀다). 이름만 보이는 화면이면 빈 문자열로 둔다.
+- 캡처는 화면의 글자라 또렷하다. 사진에서 읽었다는 이유만으로 확인 표시를 넣지 않는다. 화면이 잘렸거나 흐려서 확실하지 않은 칸에만 그 칸의 확인 표시를 넣고, 안 보이는 부분은 지어내지 않는다.
+- reason에는 몇 번 캡처에서 읽었는지 적는다.`;
+
 // 손님 한 명의 문자들을 AI가 읽을 글로 바꾼다. 예전 문자는 최근 것 일부만 참고로 붙인다.
 // thread.msgs의 문자마다 isNew(이번에 읽을 새 문자인지)가 붙어 있어야 한다.
 export function threadToText(thread, now) {
@@ -113,7 +123,7 @@ export function threadToText(thread, now) {
   const old = thread.msgs.filter((m) => !m.isNew && m.at >= oldLimit).slice(-MAX_OLD_MSGS);
   const fresh = thread.msgs.filter((m) => m.isNew);
   const line = (m) => {
-    const who = m.type === 'paste' ? '붙여 넣은 글' : (m.dir === 'out' ? '가게' : '손님');
+    const who = m.type === 'paste' ? '붙여 넣은 글' : m.type === 'shot' ? '올린 캡처' : (m.dir === 'out' ? '가게' : '손님');
     const photo = m.media && m.media.length ? `[사진 ${m.media.length}장]` : '';
     // 긴 문자와 사진 문자에는 제목이 붙어 오기도 한다. 본문의 첫머리를 그대로 딴 제목이 아니면 같이 보여 준다.
     const squash = (v) => clean(v).replace(/\s/g, '');
@@ -133,7 +143,8 @@ export function buildPayload(thread, ctx) {
     `오늘 날짜: ${today}(${weekdayOf(today)})`,
     `손님 번호: ${thread.phone ? formatPhone(thread.phone) : '알 수 없음'}`,
   ];
-  if (thread.pasted) head.push(PASTE_NOTE);
+  if (thread.shots) head.push(SHOTS_NOTE);
+  else if (thread.pasted) head.push(PASTE_NOTE);
   const text = `${head.join('\n')}\n\n문자:\n${threadToText(thread, ctx.now)}`;
   const products = clean(ctx.products);
   // 사진이 있으면 글 뒤에 번호를 붙여 차례로 넣는다
@@ -142,7 +153,7 @@ export function buildPayload(thread, ctx) {
     ? [
       { type: 'text', text },
       ...images.flatMap((img, i) => [
-        { type: 'text', text: `사진 ${i + 1}${img.label ? ` (${img.label})` : ''}` },
+        { type: 'text', text: thread.shots ? `캡처 ${i + 1}` : `사진 ${i + 1}${img.label ? ` (${img.label})` : ''}` },
         { type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } },
       ]),
       { type: 'text', text: ANSWER_GUIDE.trim() },

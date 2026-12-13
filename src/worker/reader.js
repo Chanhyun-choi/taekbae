@@ -11,6 +11,7 @@
 import { askAll, applyAnswers, pendingThreads, pendingSplit } from '../core/shop.js';
 import { makeClaude } from '../ai/claude.js';
 import { loadShop, mutate } from './store.js';
+import { shotImages } from './shots.js';
 
 // 고를 수 있는 모델. 채점으로 고른다: 하이쿠가 끝 기준을 통과하면 하이쿠, 아니면 소넷.
 export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
@@ -51,9 +52,10 @@ function aiOf(env, shop) {
 //   limit     한 번에 읽을 손님 수 (남은 손님은 다음에 읽는다)
 //   parallel  동시에 몇 명씩 물을지
 //   only      읽을 손님을 고르는 함수 (예약 실행은 autoRetry를 넣는다. 화면에서 누른 읽기는 넣지 않아 전부 다시 읽는다)
+//   have      방금 올린 캡처 사진들 (문자 id → 사진들). 올린 바로 뒤에 읽을 때 R2에서 다시 꺼내지 않게 넘긴다.
 // 돌려주는 값: { asked(AI에게 물은 손님 수), read(읽은 손님 수), failed(못 읽은 손님 수), stale(그사이 새 문자가 와서 버린 답),
 //               left(아직 안 읽은 손님 수), nokey(AI 키가 없음), badkey(AI 키가 거절됨) }
-export async function readPending(env, shopId, now, { limit = 12, parallel = 5, only } = {}) {
+export async function readPending(env, shopId, now, { limit = 12, parallel = 5, only, have } = {}) {
   const loaded = await loadShop(env, shopId, now);
   if (!loaded) return null;
   const waiting = pendingThreads(loaded.state).length;
@@ -63,7 +65,8 @@ export async function readPending(env, shopId, now, { limit = 12, parallel = 5, 
   // 키가 없으면 읽지 않고 그대로 둔다. '읽지 못한 문자'로 적어 버리면 키를 넣은 뒤에도 실패 표시가 남는다.
   if (!ai) return { ...none, left: pendingSplit(loaded.state).unread.length, nokey: true };
   // 1. 묻는다. 가게 자료는 건드리지 않는다.
-  const answers = await askAll(loaded.state, now, ai, { limit, parallel, only });
+  // 올린 캡처는 사진을 같이 보여 준다
+  const answers = await askAll(loaded.state, now, ai, { limit, parallel, only, images: shotImages(env, shopId, have) });
   if (!answers.length) return { ...none, left: pendingSplit(loaded.state).unread.length };
   // 키가 틀렸거나 권한이 없어서 실패한 답은 반영하지 않는다 (문자의 잘못이 아니다. 키를 고치면 그대로 다시 읽힌다)
   const usable = answers.filter((a) => a.code !== 'auth');

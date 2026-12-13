@@ -10,7 +10,7 @@
 // 주문 줄의 한살이
 //   오늘 보낼 줄(today) / 맡아 둔 줄(hold: 출고일이 뒤이거나 사장이 보류함) / 뺀 줄(drop) → 내보내면 exported
 
-import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays } from './util.js';
+import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays, isPasted } from './util.js';
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
 import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
@@ -52,8 +52,8 @@ export function receive(state, msg) {
   if (state.messages.some((m) => m.id === id)) return false;
   const type = clean(msg.type).toLowerCase() || 'sms';
   state.messages.push({
-    // 붙여 넣은 글(type이 paste)의 from은 번호가 아니라 그 글의 이름표다. 숫자만 남기지 않고 그대로 둔다.
-    id, from: type === 'paste' ? clean(msg.from) : localDigits(msg.from), to: localDigits(msg.to), type,
+    // 붙여 넣은 글(paste)과 올린 캡처(shot)의 from은 번호가 아니라 그것의 이름표다. 숫자만 남기지 않고 그대로 둔다.
+    id, from: isPasted(type) ? clean(msg.from) : localDigits(msg.from), to: localDigits(msg.to), type,
     subject: msg.subject || '', body: msg.body == null ? '' : String(msg.body), // 원문은 빈칸 하나도 손대지 않는다
     media: Array.isArray(msg.media) ? msg.media : [],
     at: Number(msg.at), seq: ++state.seq, settled: 0, settledOn: '',
@@ -85,13 +85,14 @@ export function receivePaste(state, text, now) {
 // 받은 문자를 조각을 이은 뒤 손님(보낸 번호)별로 묶는다.
 // 문자마다 isNew가 붙는다: 조각 가운데 하나라도 마감 전이면 새 문자다.
 // 사장이 붙여 넣은 글(카카오톡 주문 등)은 글 하나가 묶음 하나다. 보낸 번호가 없어서 phone은 비고 pasted가 붙는다.
+// 올린 캡처도 같다. 캡처 묶음에는 shots도 붙는다(AI에게 사진을 같이 보여 준다).
 export function threadsOf(state) {
   const byId = new Map(state.messages.map((m) => [m.id, m]));
   const threads = new Map();
   for (const s of stitch(state.messages, state.cfg.stitch)) {
     const isNew = s.ids.some((id) => !byId.get(id).settled);
-    const pasted = s.type === 'paste';
-    if (!threads.has(s.from)) threads.set(s.from, { key: s.from, phone: pasted ? '' : s.from, pasted, msgs: [] });
+    const pasted = isPasted(s.type);
+    if (!threads.has(s.from)) threads.set(s.from, { key: s.from, phone: pasted ? '' : s.from, pasted, shots: s.type === 'shot', msgs: [] });
     threads.get(s.from).msgs.push(Object.assign(s, { isNew, dir: 'in' }));
   }
   return [...threads.values()];

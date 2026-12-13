@@ -2,7 +2,7 @@
 // 손님 문자는 누가 무엇을 적어 보낼지 모르는 글이다. 화면에 넣는 모든 글은 esc()를 거쳐서, 글이 코드로 돌지 못하게 한다.
 // 여기에는 겉틀, 문자 보여 주기, 문자함, 들어오기, 설정, 관리자 화면이 있다. 주문 화면은 orderpages.js에 있다.
 
-import { formatPhone, digitsOf, weekdayOf, addDays } from '../core/util.js';
+import { formatPhone, digitsOf, weekdayOf, addDays, isPasted } from '../core/util.js';
 
 const KST = 9 * 3600 * 1000;
 
@@ -56,13 +56,13 @@ export function topBar(shop, here) {
 // 손님 번호를 화면에 보일 모양으로. 번호가 없으면 '번호 없음'.
 export const whoLabel = (from) => (digitsOf(from) ? formatPhone(from) : '번호 없음');
 // 손님 문자 묶음의 이름: 번호, 또는 사장이 붙여 넣은 글이면 그렇다고 적는다
-export const threadLabel = (thread) => (thread.pasted ? '붙여 넣은 글' : whoLabel(thread.phone));
+export const threadLabel = (thread) => (thread.shots ? '올린 캡처' : thread.pasted ? '붙여 넣은 글' : whoLabel(thread.phone));
 
 // 문자 한 통의 내용: 제목, 본문, 사진, 나뉘어 온 조각. m은 조각을 이은 뒤의 문자다.
 export function messageBody(m) {
   const media = m.media || [];
   const photos = media.map((p, i) => {
-    if (p.status === 'stored') return `<a class="photo" href="/m/${encodeURIComponent(p.messageId)}/${p.idx}"><img src="/m/${encodeURIComponent(p.messageId)}/${p.idx}" alt="손님이 보낸 사진 ${i + 1}" loading="lazy"></a>`;
+    if (p.status === 'stored') return `<a class="photo" href="/m/${encodeURIComponent(p.messageId)}/${p.idx}"><img src="/m/${encodeURIComponent(p.messageId)}/${p.idx}" alt="${m.type === 'shot' ? '올린 캡처' : '손님이 보낸 사진'} ${i + 1}" loading="lazy"></a>`;
     if (p.status === 'failed') return '<p class="hint">사진을 받지 못했어요. 통신 업체 사이트의 문자 내역에서 볼 수 있어요.</p>';
     // 받다가 한 번 실패한 사진은 '받는 중'이라고 하지 않는다 (계속 기다리게 만들지 않게)
     if (p.stuck) return '<p class="hint">사진을 아직 받지 못했어요. 다시 받아 보고 있어요. 급하면 통신 업체 사이트의 문자 내역에서 볼 수 있어요.</p>';
@@ -95,10 +95,10 @@ export function contactButtons(from) {
 
 // 문자 한 통
 function messageCard(m) {
-  // 사장이 붙여 넣은 글은 보낸 번호가 없다. 번호 자리에 그렇다고 적고 단추는 달지 않는다.
-  const pasted = m.type === 'paste';
+  // 사장이 붙여 넣은 글과 올린 캡처는 보낸 번호가 없다. 번호 자리에 그렇다고 적고 단추는 달지 않는다.
+  const pasted = isPasted(m.type);
   return `<article class="msg">
-<header><span class="phone">${pasted ? '붙여 넣은 글' : esc(whoLabel(m.from))}</span><time>${m.settled ? '<span class="tag">정리 끝</span> ' : ''}${esc(clock(m.at))}</time></header>
+<header><span class="phone">${m.type === 'shot' ? '올린 캡처' : pasted ? '붙여 넣은 글' : esc(whoLabel(m.from))}</span><time>${m.settled ? '<span class="tag">정리 끝</span> ' : ''}${esc(clock(m.at))}</time></header>
 ${messageBody(m)}
 ${pasted ? '' : contactButtons(m.from)}
 </article>`;
@@ -115,7 +115,7 @@ function healthNotice(shop, now) {
 
 // 문자함. items는 그날의 문자(이은 뒤), count는 그날 받은 문자 건수(잇기 전)다.
 // older는 아직 정리하지 않은 지난 문자 { n(건수), day(가장 오래된 날) }다. 오늘 화면에서만 알린다.
-export function inboxPage({ shop, day, today, items, count, pasted, older, now }) {
+export function inboxPage({ shop, day, today, items, count, pasted, shots, older, now }) {
   const isToday = day === today;
   const empty = isToday ? '오늘은 아직 온 문자가 없어요.' : '이날은 온 문자가 없어요.';
   const olderNote = isToday && older && older.n
@@ -127,7 +127,7 @@ ${healthNotice(shop, now)}${olderNote}
 <strong>${esc(dayLabel(day))}${isToday ? ' (오늘)' : ''}</strong>
 ${isToday ? '<span class="btn small off">다음날</span>' : `<a class="btn small" href="/?day=${addDays(day, 1)}">다음날</a>`}
 </nav>
-<p class="count">받은 문자 ${count}건${pasted ? ` · 붙여 넣은 글 ${pasted}건` : ''}${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
+<p class="count">받은 문자 ${count}건${pasted ? ` · 붙여 넣은 글 ${pasted}건` : ''}${shots ? ` · 올린 캡처 ${shots}건` : ''}${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
 <main${isToday ? ' data-live' : ''}>
 ${items.length ? items.map(messageCard).join('\n') : `<p class="empty">${empty}</p>`}
 </main>

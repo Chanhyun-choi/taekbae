@@ -9,6 +9,7 @@
 //   POST /orders/close          마감: 오늘 보낼 줄을 내보내고 대한통운 파일을 만든다. 사람이 눌렀을 때만.
 //   GET  /orders/done/번호       마감 결과 화면       GET /orders/file/번호   대한통운 파일(.xlsx)
 //   GET·POST /orders/new        주문 직접 넣기       POST /orders/paste   카카오톡 같은 곳의 주문 글을 붙여 넣어 읽히기
+//   POST /orders/shots          대화 화면을 캡처한 사진을 올려 읽히기
 //   GET·POST /orders/번호/edit   줄 고치기
 //   POST /orders/번호/hold·drop·restore·today·ok      보류, 빼기, 되살리기, 오늘 보내기, 표시 확인
 //   POST /orders/thread/skip·reread                    손님 문자를 읽히지 않고 넘기기, 다시 읽기
@@ -18,6 +19,7 @@ import { mutate, loadShop } from './store.js';
 import { readPending, hasAI } from './reader.js';
 import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js';
 import { storeMessages } from './db.js';
+import { shotsOf, shotIdOf, putShots } from './shots.js';
 import { messagePage } from './pages.js';
 import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf, pasteIdOf } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
@@ -31,8 +33,8 @@ const LIMITS = { items: 300, name: 60, phone: 30, address: 300 };
 // 방금 한 마감으로 보는 시간. 이 안에 같은 화면에서 마감을 또 누르면 단추를 두 번 누른 것으로 본다.
 const JUST_CLOSED_MS = 10 * 60 * 1000;
 
-// 폼에 실려 온 손님 묶음의 이름표: 손님 번호(숫자)이거나, 붙여 넣은 글의 이름표(p로 시작하는 짧은 글자)
-const keyOf = (v) => (/^p[a-z0-9]{6,40}$/.test(clean(v)) ? clean(v) : digitsOf(v));
+// 폼에 실려 온 손님 묶음의 이름표: 손님 번호(숫자)이거나, 붙여 넣은 글(p로 시작)이나 올린 캡처(s로 시작)의 이름표
+const keyOf = (v) => (/^[ps][a-z0-9]{6,40}$/.test(clean(v)) ? clean(v) : digitsOf(v));
 
 /* ---------- 화면에 보일 모습 만들기 ---------- */
 
@@ -234,6 +236,27 @@ export async function handleOrders(request, env, url, session, now) {
     if (!res) return notFound();
     if (res.nokey || res.badkey) return back(readNote(res), '#first');
     return res.read ? back('?n=pasted') : back('?n=pastefail', '#first');
+  }
+
+  // 카카오톡 같은 대화 화면을 캡처한 사진을 올린다. 사진은 R2에 두고, 붙여 넣은 글처럼 문자로 쌓아 바로 읽힌다.
+  // 읽지 못해도 캡처는 '먼저 볼 것'에 남아서, 다시 읽히거나 사진을 보면서 손으로 넣을 수 있다.
+  if (path === '/orders/shots' && post) {
+    const got = await shotsOf(request);
+    if (got.error) return back(`?n=${got.error}`);
+    const { id, key } = await shotIdOf(got.files, now);
+    // 같은 날 같은 사진 묶음은 한 번만 들어간다
+    if (await env.DB.prepare('SELECT 1 FROM messages WHERE shop_id = ? AND id = ?').bind(shopId, id).first()) return back('?n=shotdup');
+    // 사진을 먼저 두고, 그다음 문자와 사진 줄을 한 묶음으로 쌓는다 (거꾸로 하면 사진 없는 캡처가 남을 수 있다)
+    await putShots(env, shopId, id, got.files);
+    const stored = await storeMessages(env, shopId, [{
+      id, from: key, to: '', type: 'shot', body: '', media: [], at: now, source: 'shot',
+      files: got.files.map((f) => ({ type: f.type, size: f.bytes.byteLength })),
+    }], now);
+    if (!stored.length) return back('?n=shotdup');
+    const res = await readPending(env, shopId, now, { limit: 1, only: (t) => t.key === key, have: new Map([[id, got.files]]) });
+    if (!res) return notFound();
+    if (res.nokey || res.badkey) return back(readNote(res), '#first');
+    return res.read ? back('?n=shots') : back('?n=shotfail', '#first');
   }
 
   // 손님 문자를 읽히지 않고 넘기기, 다시 읽기

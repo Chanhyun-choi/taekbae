@@ -64,3 +64,7 @@ export const weekdayOf = (day) => WEEK[new Date(`${day}T00:00:00Z`).getUTCDay()]
 export const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 // AI와 사람에게 보여 줄 시각: 2026-12-14(월) 10:02
 export const stampOf = (ms) => `${dayOf(ms)}(${weekdayOf(dayOf(ms))}) ${timeOf(ms)}`;
+
+// 손님이 주문 번호로 보낸 문자가 아니라 사장이 직접 넣은 것인지: 붙여 넣은 글(paste)과 올린 캡처(shot).
+// 이런 것은 보낸 번호가 없고, 번호 자리에 그 글이나 캡처의 이름표가 들어 있다.
+export const isPasted = (type) => type === 'paste' || type === 'shot';

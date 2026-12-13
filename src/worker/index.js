@@ -44,8 +44,8 @@ async function showInbox(request, env, session, now) {
   const asked = new URL(request.url).searchParams.get('day') || '';
   // 날짜가 제 모양이 아니거나 오늘보다 뒤면 오늘을 보여 준다
   const day = /^\d{4}-\d{2}-\d{2}$/.test(asked) && Number.isFinite(Date.parse(`${asked}T00:00:00+09:00`)) && asked <= today ? asked : today;
-  const { items, count, pasted, older } = await inboxOf(env, shop.id, day);
-  return html(inboxPage({ shop, day, today, items, count, pasted, older, now }));
+  const { items, count, pasted, shots, older } = await inboxOf(env, shop.id, day);
+  return html(inboxPage({ shop, day, today, items, count, pasted, shots, older, now }));
 }
 
 // 문자에 딸린 사진 한 장. 로그인한 가게의 것만 내준다.

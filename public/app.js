@@ -22,6 +22,41 @@ if (document.querySelector('[data-live]')) {
   });
 }
 
+// 캡처 사진 올리기: 올리기 전에 사진을 줄인다 (긴 쪽 1568점, JPEG). 글자는 읽히고 올리는 양은 크게 준다.
+// 줄이지 못하는 브라우저나 사진이면 고른 그대로 올린다 (크기와 종류는 서버가 다시 본다).
+const SHOT_MAX_SIDE = 1568;
+async function shrinkShot(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bmp.width * scale));
+  canvas.height = Math.max(1, Math.round(bmp.height * scale));
+  const pen = canvas.getContext('2d');
+  pen.fillStyle = '#fff'; // 비치는 바탕은 흰색으로 채운다
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
+  if (!blob) throw new Error('줄이지 못함');
+  return new File([blob], 'capture.jpg', { type: 'image/jpeg' });
+}
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('form[data-shrink]');
+  if (!form || form.dataset.shrunk) return;
+  const input = form.querySelector('input[type=file]');
+  if (!input || !input.files.length || !window.createImageBitmap || !window.DataTransfer) return;
+  // 줄인 사진으로 바꿔 끼운 다음에 폼을 보낸다
+  e.preventDefault();
+  form.dataset.shrunk = '1';
+  (async () => {
+    try {
+      const bag = new DataTransfer();
+      for (const f of input.files) bag.items.add(await shrinkShot(f));
+      input.files = bag.files;
+    } catch (err) { /* 고른 그대로 올린다 */ }
+    form.submit();
+  })();
+});
+
 // 시간이 걸리는 단추(지금 읽기, 파일 만들기): 누르면 글을 바꾸고, 끝나기 전에 또 눌리지 않게 한다
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('form[data-wait]');

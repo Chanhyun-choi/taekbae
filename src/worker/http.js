@@ -24,3 +24,23 @@ export async function formOf(request, max = 40000) {
   if (text.length > max) throw new TooLong('form too long');
   return Object.fromEntries(new URLSearchParams(text));
 }
+
+// 요청의 내용을 바이트로 끝까지 읽는다. max를 넘으면 그만 읽고 TooLong을 던진다 (사진 올리기처럼 큰 내용을 받을 때 쓴다).
+export async function bytesOf(request, max) {
+  if (Number(request.headers.get('Content-Length')) > max) throw new TooLong('body too long');
+  const reader = request.body && request.body.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { try { await reader.cancel(); } catch (e) { /* 이미 닫혔다 */ } throw new TooLong('body too long'); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
+}

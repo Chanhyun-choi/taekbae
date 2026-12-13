@@ -4,7 +4,7 @@
 // (저장소를 연결해 자동 배포할 때 쓰는 토큰에는 DB 권한이 없어서, 그렇게 하지 않으면 틀을 바꿀 때마다 사람 손이 간다)
 // 틀을 바꾸려면 아래 MIGRATIONS 끝에 새 묶음을 더한다. 이미 있는 묶음은 고치지 않는다.
 
-import { localDigits } from '../core/util.js';
+import { localDigits, isPasted } from '../core/util.js';
 
 export const MIGRATIONS = [
   // 1번: 문자함 (가게, 로그인, 문자, 사진)
@@ -196,15 +196,20 @@ export async function storeMessages(env, shopId, list, now) {
       const id = text(m.id).trim();
       if (!id || !Number.isFinite(m.at)) continue;
       const urls = (Array.isArray(m.media) ? m.media : []).map(text).filter(Boolean);
-      // 사장이 붙여 넣은 글은 우리 서버만 만든다(source가 paste). 그 글의 from은 번호가 아니라 이름표라 그대로 둔다.
-      // 업체가 보낸 문자가 종류를 paste라고 적어 와도 붙여 넣은 글로 치지 않는다.
-      const pasted = m.source === 'paste';
+      // 사장이 붙여 넣은 글과 올린 캡처는 우리 서버만 만든다(source가 paste, shot). 그것의 from은 번호가 아니라 이름표라 그대로 둔다.
+      // 업체가 보낸 문자가 종류를 paste나 shot이라고 적어 와도 그렇게 치지 않는다.
+      const pasted = isPasted(m.source);
       const kind = (text(m.type) || 'sms').toLowerCase();
-      heads.push({ at: stmts.length, id, media: urls.length });
+      // 올린 캡처의 사진은 이미 R2에 들어 있다(files: [{ type, size }]). 받을 주소가 없으니 처음부터 '받음'으로 적는다.
+      const files = m.source === 'shot' && Array.isArray(m.files) ? m.files : [];
+      heads.push({ at: stmts.length, id, media: urls.length + files.length });
       stmts.push(env.DB.prepare(
         `INSERT INTO messages (shop_id, id, from_no, to_no, type, subject, body, num_media, at, received_at, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (shop_id, id) DO NOTHING`,
-      ).bind(shopId, id, pasted ? text(m.from).trim() : localDigits(text(m.from)), localDigits(text(m.to)), pasted ? 'paste' : (kind === 'paste' ? 'sms' : kind), text(m.subject), text(m.body), urls.length, m.at, now, text(m.source) || 'hook'));
+      ).bind(shopId, id, pasted ? text(m.from).trim() : localDigits(text(m.from)), localDigits(text(m.to)), pasted ? m.source : (isPasted(kind) ? 'sms' : kind), text(m.subject), text(m.body), urls.length + files.length, m.at, now, text(m.source) || 'hook'));
+      files.forEach((f, i) => stmts.push(env.DB.prepare(
+        "INSERT INTO media (shop_id, message_id, idx, url, status, content_type, size) VALUES (?, ?, ?, '', 'stored', ?, ?) ON CONFLICT DO NOTHING",
+      ).bind(shopId, id, i, text(f.type), Number(f.size) || 0)));
       urls.forEach((url, i) => stmts.push(env.DB.prepare(
         'INSERT INTO media (shop_id, message_id, idx, url) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
       ).bind(shopId, id, i, url)));

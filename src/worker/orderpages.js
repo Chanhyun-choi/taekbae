@@ -7,6 +7,8 @@ import { clean, formatPhone } from '../core/util.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
 export const PASTE_MAX = 4000;
+// 한 번에 올릴 수 있는 캡처 사진 수 (src/worker/shots.js의 MAX_SHOTS와 같은 값)
+const SHOTS_MAX = 10;
 
 /* ---------- 알림 글 ---------- */
 
@@ -20,6 +22,13 @@ function noticeOf(q) {
   if (n === 'pastefail') return '붙여 넣은 글을 읽지 못했어요. 글은 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 글을 보면서 주문을 직접 넣어 주세요.';
   if (n === 'pastedup') return '같은 글이 오늘 이미 들어와 있어요. 다시 넣지 않았어요.';
   if (n === 'pasteempty') return '붙여 넣은 글이 없어요.';
+  if (n === 'shots') return '올린 캡처를 읽었어요. 아래에서 주문을 확인해 주세요.';
+  if (n === 'shotfail') return '올린 캡처를 읽지 못했어요. 캡처는 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 캡처를 보면서 주문을 직접 넣어 주세요.';
+  if (n === 'shotdup') return '같은 캡처가 오늘 이미 올라와 있어요. 다시 넣지 않았어요.';
+  if (n === 'shotempty') return '올린 사진이 없어요. 캡처 사진을 고른 뒤 눌러 주세요.';
+  if (n === 'shotkind') return '읽을 수 없는 파일이 섞여 있어요. 화면을 캡처한 사진(PNG, JPG)만 올려 주세요. 아무것도 넣지 않았어요.';
+  if (n === 'shotbig') return '사진이 너무 커요. 몇 장씩 나눠서 올려 주세요. 아무것도 넣지 않았어요.';
+  if (n === 'shotmany') return `사진은 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요. 나눠서 올려 주세요. 아무것도 넣지 않았어요.`;
   if (n === 'empty') return '품목, 이름, 주소 가운데 하나는 적어 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return '넘겼어요. 주문이 있었다면 주문 직접 넣기로 넣어 주세요.';
@@ -82,7 +91,7 @@ function threadMessages(thread) {
 function sourceOf(row, view, open) {
   const thread = view.threads.get(row.threadKey);
   if (!thread) return row.source === 'manual' ? '<p class="hint">손으로 넣은 주문이에요.</p>' : '';
-  return `<details class="src"${open ? ' open' : ''}><summary>${thread.pasted ? '붙여 넣은 글 보기' : `손님 문자 보기 (${esc(threadLabel(thread))})`}</summary>
+  return `<details class="src"${open ? ' open' : ''}><summary>${thread.shots ? '올린 캡처 보기' : thread.pasted ? '붙여 넣은 글 보기' : `손님 문자 보기 (${esc(threadLabel(thread))})`}</summary>
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
 </details>`;
@@ -141,7 +150,7 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
 
   // 1. 먼저 볼 것: 읽지 못한 문자, 아직 안 읽은 문자, 사장이 꼭 봐야 할 문자
   const failed = view.failed.map(({ thread, why }) => threadBox(thread,
-    `<p class="notice">${thread.pasted ? '붙여 넣은 글을' : '이 손님의 문자를'} 읽지 못했어요. ${esc(why)}</p>`,
+    `<p class="notice">${thread.shots ? '올린 캡처를' : thread.pasted ? '붙여 넣은 글을' : '이 손님의 문자를'} 읽지 못했어요. ${esc(why)}</p>`,
     `${threadForm('reread', thread.key, '다시 읽기', '')}${newLink(thread.key)}${threadForm('skip', thread.key, '직접 봤어요, 넘기기')}`)).join('\n');
   const unread = view.unread.length ? `<div class="box">
 <p><b>아직 안 읽은 새 문자가 손님 ${view.unread.length}명에게서 와 있어요.</b></p>
@@ -254,7 +263,7 @@ export function orderFormPage({ row, thread, today }) {
   const note = (field) => flags.filter((k) => FLAG[k][2] === field && FLAG[k][1] !== 'blue').map((k) => `<span class="mark ${FLAG[k][1]}">${esc(FLAG[k][0])}</span>`).join('');
   const whole = flags.filter((k) => FLAG[k][2] === '*').map((k) => `<span class="mark ${FLAG[k][1]}">${esc(FLAG[k][0])}</span>`).join('');
   return layout(title, `<div class="top"><h1>${title}</h1><a class="btn small" href="${backTo}">돌아가기</a></div>
-${thread ? `<section class="box"><h2>${thread.pasted ? '붙여 넣은 글' : `손님 문자 (${esc(threadLabel(thread))})`}</h2>
+${thread ? `<section class="box"><h2>${thread.shots ? '올린 캡처' : thread.pasted ? '붙여 넣은 글' : `손님 문자 (${esc(threadLabel(thread))})`}</h2>
 ${threadMessages(thread)}
 ${contactButtons(thread.phone)}
 </section>` : ''}
@@ -264,6 +273,14 @@ ${!row && !thread ? `<section class="box">
 <form method="post" action="/orders/paste" class="form" data-wait="읽는 중이에요…">
 <label>붙여 넣을 글<textarea name="text" rows="7" maxlength="${PASTE_MAX}" required></textarea></label>
 <div class="row"><button class="btn" type="submit">읽어서 주문으로 만들기</button></div>
+</form>
+</section>
+<section class="box">
+<h2>캡처 사진 올리기</h2>
+<p class="hint">카카오톡 대화 화면을 캡처한 사진을 올려도 돼요. AI가 사진을 읽어서 주문으로 정리해요. 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요.</p>
+<form method="post" action="/orders/shots" enctype="multipart/form-data" class="form" data-wait="올리고 읽는 중이에요…" data-shrink>
+<label>캡처 사진<input type="file" name="shots" accept="image/*" multiple required></label>
+<div class="row"><button class="btn" type="submit">올려서 주문으로 만들기</button></div>
 </form>
 </section>
 <h2>직접 적기</h2>
