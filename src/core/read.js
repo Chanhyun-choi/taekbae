@@ -108,7 +108,10 @@ export function threadToText(thread, now) {
   const line = (m) => {
     const who = m.dir === 'out' ? '가게' : '손님';
     const photo = m.media && m.media.length ? `[사진 ${m.media.length}장]` : '';
-    const body = [m.body, photo].filter(Boolean).join('\n') || '(내용 없음)';
+    // 긴 문자와 사진 문자에는 제목이 붙어 오기도 한다. 본문의 첫머리를 그대로 딴 제목이 아니면 같이 보여 준다.
+    const squash = (v) => clean(v).replace(/\s/g, '');
+    const subject = squash(m.subject) && !squash(m.body).startsWith(squash(m.subject)) ? `제목: ${clean(m.subject)}` : '';
+    const body = [subject, m.body, photo].filter(Boolean).join('\n') || '(내용 없음)';
     return `[${m.isNew ? '신규' : '이전'}] ${stampOf(m.at)} ${who}:\n${body}`;
   };
   return [...old, ...fresh].map(line).join('\n\n');

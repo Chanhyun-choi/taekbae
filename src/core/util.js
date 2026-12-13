@@ -16,7 +16,8 @@ export function localDigits(raw) {
   let a = clean(raw).replace(/[\s\-()]/g, '');
   if (a.startsWith('+82')) {
     const rest = a.slice(3);
-    a = rest.startsWith('0') ? rest : '0' + rest;
+    // 1588-0000 같은 대표번호(15, 16, 18로 시작하는 8자리)는 앞에 0이 없는 번호다
+    a = rest.startsWith('0') || /^1[568]\d{6}$/.test(rest) ? rest : '0' + rest;
   }
   return a.replace(/\D/g, '');
 }

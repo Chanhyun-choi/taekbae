@@ -3,47 +3,37 @@
 // 길
 //   POST /hook/가게id          통신 업체가 문자를 넘겨주는 곳 (서명 확인)
 //   GET  /                     문자함 (로그인한 가게의 문자만)
+//   /orders…                   주문 정리: 미리보기, 고치기, 보류, 마감과 대한통운 파일 (orders.js)
 //   GET  /m/문자id/순번         문자에 딸린 사진 (로그인한 가게의 것만)
 //   GET·POST /in/값            한 번 쓰는 시작 링크
 //   /settings…                 가게 설정 (다른 기기 연결, 통신 업체 연결, 나가기)
-//   /admin…                    관리자 (가게 만들기, 시작 링크 만들기)
+//   /admin…                    관리자 (가게 만들기, 시작 링크 만들기, 가게 설정)
 
 import { ensureSchema, mediaKey } from './db.js';
 import { handleHook } from './hook.js';
 import { fetchMedia, reconcile, registerHook } from './provider.js';
 import { seal, randomToken } from './crypto.js';
-import { createSession, sessionOf, endSession, createLoginCode, peekLoginCode, useLoginCode, adminTokenOk, sameOrigin, INVITE_MS, DEVICE_MS } from './auth.js';
+import { createSession, sessionOf, endSession, endAllSessions, createLoginCode, peekLoginCode, useLoginCode, adminTokenOk, sameOrigin, INVITE_MS, DEVICE_MS } from './auth.js';
 import { inboxPage, startPage, enterPage, settingsPage, adminLoginPage, adminPage, messagePage } from './pages.js';
+import { html, redirect, notFound, formOf } from './http.js';
 import { inboxOf } from './inbox.js';
-import { tick } from './jobs.js';
+import { handleOrders } from './orders.js';
+import { MODELS, DEFAULT_MODEL, hasAI } from './reader.js';
+import { tick, KEEP_DAYS_MIN } from './jobs.js';
 import { dayOf, localDigits, clean } from '../core/util.js';
 
 // 화면에 그대로 보여 줘도 되는 사진 종류. 나머지는 내려받기로만 준다.
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 
-/* ---------- 응답 만들기 ---------- */
-
-// 모든 화면에 붙이는 지킴 머리글
-const SECURITY = {
-  // 우리 서버의 파일만 불러온다. 문자에 섞여 온 코드가 돌거나 밖으로 자료를 보내지 못한다.
-  'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-  'X-Content-Type-Options': 'nosniff',
-  // 시작 링크의 값이 다른 사이트로 새지 않게, 우리 화면끼리만 '어디서 왔는지'를 알린다.
-  // ('no-referrer'로 하면 브라우저가 폼을 보낼 때 Origin을 null로 적어서, 옛 브라우저에서 모든 단추가 막힌다)
-  'Referrer-Policy': 'same-origin',
-  'Cache-Control': 'no-store',      // 손님 자료가 든 화면을 기기나 중간 서버가 저장해 두지 않게
-};
-const html = (body, status = 200, headers = {}) => new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY, ...headers } });
-const redirect = (to, headers = {}) => new Response(null, { status: 303, headers: { Location: to, ...SECURITY, ...headers } });
-const notFound = () => html(messagePage('없는 주소예요', '주소를 다시 확인해 주세요.'), 404);
-
-// 폼으로 온 값을 읽는다
-async function formOf(request) {
-  const text = await request.text();
-  return text.length > 20000 ? {} : Object.fromEntries(new URLSearchParams(text));
-}
-
 const shopById = (env, id) => env.DB.prepare('SELECT * FROM shops WHERE id = ?').bind(id).first();
+
+// 응답에 쿠키를 하나 더 붙인다 (로그인 기한을 늘릴 때 쓴다)
+function withCookie(res, cookie) {
+  if (!cookie) return res;
+  const out = new Response(res.body, res);
+  out.headers.append('Set-Cookie', cookie);
+  return out;
+}
 
 /* ---------- 문자함 ---------- */
 
@@ -54,8 +44,8 @@ async function showInbox(request, env, session, now) {
   const asked = new URL(request.url).searchParams.get('day') || '';
   // 날짜가 제 모양이 아니거나 오늘보다 뒤면 오늘을 보여 준다
   const day = /^\d{4}-\d{2}-\d{2}$/.test(asked) && Number.isFinite(Date.parse(`${asked}T00:00:00+09:00`)) && asked <= today ? asked : today;
-  const { items, count } = await inboxOf(env, shop.id, day);
-  return html(inboxPage({ shop, day, today, items, count }));
+  const { items, count, older } = await inboxOf(env, shop.id, day);
+  return html(inboxPage({ shop, day, today, items, count, older, now }));
 }
 
 // 문자에 딸린 사진 한 장. 로그인한 가게의 것만 내준다.
@@ -77,12 +67,18 @@ async function showMedia(env, session, messageId, idx) {
 
 async function saveProvider(env, shop, form, origin) {
   if (!env.SECRET_KEY) return '서버 설정에 SECRET_KEY가 없어 키를 저장할 수 없어요.';
-  const sets = ['number = ?', 'account_id = ?'];
-  const vals = [localDigits(form.number || ''), clean(form.account_id)];
-  // 키와 서명 비밀 값은 새로 넣었을 때만 바꾼다. 잠가서 둔다.
+  // 칸에 값을 넣었을 때만 바꾼다. 빈칸으로 보낸 폼이 넣어 둔 값을 지우지 않게 한다.
+  const sets = [], vals = [];
+  if (localDigits(form.number || '')) { sets.push('number = ?'); vals.push(localDigits(form.number)); }
+  if (clean(form.account_id)) { sets.push('account_id = ?'); vals.push(clean(form.account_id)); }
+  // 키와 서명 비밀 값은 잠가서 둔다
   if (clean(form.api_key)) { sets.push('api_key_enc = ?'); vals.push(await seal(env.SECRET_KEY, clean(form.api_key))); }
   if (clean(form.signing)) { sets.push('signing_enc = ?'); vals.push(await seal(env.SECRET_KEY, clean(form.signing))); }
-  await env.DB.prepare(`UPDATE shops SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, shop.id).run();
+  const stmts = [];
+  if (sets.length) stmts.push(env.DB.prepare(`UPDATE shops SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, shop.id));
+  // 키를 새로 넣었으면 그동안 못 받은 사진을 처음부터 다시 받게 한다 (키가 틀려서 못 받은 사진이 돌아오게)
+  if (clean(form.api_key)) stmts.push(env.DB.prepare("UPDATE media SET status = 'pending', tries = 0, next_try_at = 0, last_error = '' WHERE shop_id = ? AND status IN ('pending', 'failed')").bind(shop.id));
+  if (stmts.length) await env.DB.batch(stmts);
   if (!form.register) return '저장했어요.';
   const res = await registerHook(env, await shopById(env, shop.id), `${origin}/hook/${shop.id}`);
   return `저장했어요. 문자 받을 주소: ${res.note}`;
@@ -90,11 +86,40 @@ async function saveProvider(env, shop, form, origin) {
 
 /* ---------- 관리자 ---------- */
 
-async function adminView(env, origin, extra = {}) {
-  const shops = (await env.DB.prepare(
-    'SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.shop_id = s.id) AS messages FROM shops s ORDER BY s.created_at',
-  ).all()).results;
-  return html(adminPage({ shops, origin, ...extra }));
+// 관리자 화면. 가게마다 받은 문자 수, 읽지 못한 손님 수, 최근 30일의 마감 숫자(되돌린 비율)를 같이 보여 준다.
+async function adminView(env, origin, now, extra = {}) {
+  const res = await env.DB.batch([
+    env.DB.prepare('SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.shop_id = s.id) AS messages FROM shops s ORDER BY s.created_at'),
+    env.DB.prepare("SELECT shop_id, COUNT(*) AS n FROM reads WHERE failed <> '' GROUP BY shop_id"),
+    env.DB.prepare('SELECT shop_id, count, stats FROM exports WHERE created_at >= ?').bind(now - 30 * 24 * 3600 * 1000),
+  ]);
+  const stuck = new Map(res[1].results.map((r) => [r.shop_id, r.n]));
+  const stats = new Map();
+  for (const e of res[2].results) {
+    const sum = stats.get(e.shop_id) || { closes: 0, rows: 0, fields: 0, changed: 0, filled: 0, manualRows: 0 };
+    let st = {};
+    try { st = JSON.parse(e.stats || '{}'); } catch (err) { st = {}; }
+    sum.closes += 1;
+    sum.rows += e.count;
+    for (const k of ['fields', 'changed', 'filled', 'manualRows']) sum[k] += Number(st[k]) || 0;
+    stats.set(e.shop_id, sum);
+  }
+  const shops = res[0].results.map((s) => ({ ...s, stuck: stuck.get(s.id) || 0, stats: stats.get(s.id) || null }));
+  return html(adminPage({ shops, origin, models: MODELS, defaultModel: DEFAULT_MODEL, hasAI: hasAI(env), ...extra }));
+}
+
+// 가게 설정 저장: 읽는 모델, 품목 표기 목록, 보관 기간, 빨간 표시가 남으면 마감을 막을지
+async function saveConfig(env, shop, form) {
+  const within = (v, lo, hi, base) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : base; };
+  await env.DB.prepare('UPDATE shops SET model = ?, products = ?, keep_days = ?, book_days = ?, strict_marks = ? WHERE id = ?').bind(
+    MODELS.includes(form.model) ? form.model : '',
+    clean(form.products).slice(0, 2000),
+    within(form.keep_days, KEEP_DAYS_MIN, 60, shop.keep_days),
+    within(form.book_days, 30, 730, shop.book_days),
+    form.strict_marks === '1' ? 1 : 0,
+    shop.id,
+  ).run();
+  return `${shop.name}의 설정을 저장했어요.`;
 }
 
 async function handleAdmin(request, env, url, now) {
@@ -107,28 +132,68 @@ async function handleAdmin(request, env, url, now) {
   }
   const session = await sessionOf(request, env, 'admin', now);
   if (!session) return html(adminLoginPage(''), path === '/admin' && !post ? 200 : 401);
-  if (!post) return path === '/admin' ? adminView(env, url.origin) : notFound();
+  const view = (extra) => adminView(env, url.origin, now, extra);
+  if (!post) return path === '/admin' ? withCookie(await view(), session.renew) : notFound();
 
   if (path === '/admin/logout') return redirect('/admin', { 'Set-Cookie': await endSession(request, env, 'admin') });
   if (path === '/admin/shops') {
     const name = clean((await formOf(request)).name).slice(0, 40);
-    if (!name) return adminView(env, url.origin, { notice: '가게 이름을 적어 주세요.' });
+    if (!name) return view({ notice: '가게 이름을 적어 주세요.' });
     await env.DB.prepare('INSERT INTO shops (id, name, created_at) VALUES (?, ?, ?)').bind(randomToken(12), name, now).run();
-    return adminView(env, url.origin, { notice: `${name}을(를) 더했어요.` });
+    return view({ notice: `${name}을(를) 더했어요.` });
   }
-  const m = path.match(/^\/admin\/shops\/([\w-]+)\/(link|sync|provider)$/);
+  const m = path.match(/^\/admin\/shops\/([\w-]+)\/(link|sync|provider|config|logout-all)$/);
   const shop = m && await shopById(env, m[1]);
   if (!shop) return notFound();
   if (m[2] === 'link') {
     const code = await createLoginCode(env, shop.id, INVITE_MS, now);
-    return adminView(env, url.origin, { link: { shopId: shop.id, url: `${url.origin}/in/${code}` }, notice: '시작 링크를 만들었어요. 이 화면을 벗어나면 다시 볼 수 없어요.' });
+    return view({ link: { shopId: shop.id, url: `${url.origin}/in/${code}` }, notice: '시작 링크를 만들었어요. 이 화면을 벗어나면 다시 볼 수 없어요.' });
   }
   if (m[2] === 'sync') {
     const res = await reconcile(env, shop, now);
     await fetchMedia(env, shop, now);
-    return adminView(env, url.origin, { notice: res ? res.note : '통신 업체 연결 정보가 아직 없어요.' });
+    return view({ notice: res ? res.note : '통신 업체 연결 정보가 아직 없어요.' });
   }
-  return adminView(env, url.origin, { notice: await saveProvider(env, shop, await formOf(request), url.origin) });
+  if (m[2] === 'config') return view({ notice: await saveConfig(env, shop, await formOf(request)) });
+  if (m[2] === 'logout-all') {
+    await endAllSessions(env, shop.id);
+    return view({ notice: `${shop.name}의 모든 기기를 내보냈어요. 새 시작 링크를 만들어 보내 주세요.` });
+  }
+  return view({ notice: await saveProvider(env, shop, await formOf(request), url.origin) });
+}
+
+/* ---------- 로그인한 가게의 길 ---------- */
+
+async function handleShop(request, env, url, session, now) {
+  const path = url.pathname;
+  const post = request.method === 'POST';
+
+  if (path === '/' && !post) return showInbox(request, env, session, now);
+  if (path === '/orders' || path.startsWith('/orders/')) return handleOrders(request, env, url, session, now);
+  const media = path.match(/^\/m\/([^/]+)\/(\d{1,2})$/);
+  if (media && !post) {
+    let id = '';
+    try { id = decodeURIComponent(media[1]); } catch (e) { return notFound(); }
+    return showMedia(env, session, id, media[2]);
+  }
+
+  if (path === '/settings' || path.startsWith('/settings/')) {
+    const shop = await shopById(env, session.shop_id);
+    if (!shop) return html(startPage(), 401);
+    const view = (extra = {}) => html(settingsPage({ shop, hookUrl: `${url.origin}/hook/${shop.id}`, ...extra }));
+    if (!post) return path === '/settings' ? view() : notFound();
+    if (path === '/settings/device') return view({ deviceLink: `${url.origin}/in/${await createLoginCode(env, shop.id, DEVICE_MS, now)}` });
+    if (path === '/settings/logout') return redirect('/', { 'Set-Cookie': await endSession(request, env, 'shop') });
+    if (path === '/settings/logout-others') {
+      await endAllSessions(env, shop.id, request);
+      return view({ notice: '다른 기기를 모두 내보냈어요. 이 기기만 남았어요.' });
+    }
+    if (path === '/settings/provider') {
+      const notice = await saveProvider(env, shop, await formOf(request), url.origin);
+      return html(settingsPage({ shop: await shopById(env, shop.id), hookUrl: `${url.origin}/hook/${shop.id}`, notice }));
+    }
+  }
+  return notFound();
 }
 
 /* ---------- 요청 나누기 ---------- */
@@ -175,28 +240,9 @@ async function route(request, env, ctx) {
   const session = await sessionOf(request, env, 'shop', now);
   if (!session) return path === '/' ? html(startPage(), 401) : (post ? html(startPage(), 401) : redirect('/'));
   if (post && !sameOrigin(request)) return html(messagePage('요청을 받을 수 없어요', '화면을 새로 열어 다시 해 주세요.'), 403);
-
-  if (path === '/' && !post) return showInbox(request, env, session, now);
-  const media = path.match(/^\/m\/([^/]+)\/(\d{1,2})$/);
-  if (media && !post) {
-    let id = '';
-    try { id = decodeURIComponent(media[1]); } catch (e) { return notFound(); }
-    return showMedia(env, session, id, media[2]);
-  }
-
-  if (path === '/settings' || path.startsWith('/settings/')) {
-    const shop = await shopById(env, session.shop_id);
-    if (!shop) return html(startPage(), 401);
-    const view = (extra = {}) => html(settingsPage({ shop, hookUrl: `${url.origin}/hook/${shop.id}`, ...extra }));
-    if (!post) return path === '/settings' ? view() : notFound();
-    if (path === '/settings/device') return view({ deviceLink: `${url.origin}/in/${await createLoginCode(env, shop.id, DEVICE_MS, now)}` });
-    if (path === '/settings/logout') return redirect('/', { 'Set-Cookie': await endSession(request, env, 'shop') });
-    if (path === '/settings/provider') {
-      const notice = await saveProvider(env, shop, await formOf(request), url.origin);
-      return html(settingsPage({ shop: await shopById(env, shop.id), hookUrl: `${url.origin}/hook/${shop.id}`, notice }));
-    }
-  }
-  return notFound();
+  // 로그인 기한을 늘렸으면 기기의 쿠키도 같이 늘린다. 나가기처럼 쿠키를 지우는 응답에는 붙이지 않는다.
+  const res = await handleShop(request, env, url, session, now);
+  return res.headers.has('Set-Cookie') ? res : withCookie(res, session.renew);
 }
 
 export default {

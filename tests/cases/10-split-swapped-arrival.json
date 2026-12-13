@@ -77,6 +77,12 @@
       "expect": "case"
     },
     {
+      "do": "dismiss",
+      "label": "추영애 꽃게",
+      "mark": "addr_unclear",
+      "why": "사장이 원문을 보고 주소가 맞다고 눌러 확인한다"
+    },
+    {
       "do": "close",
       "at": "2026-12-14T17:05:00",
       "auto": true

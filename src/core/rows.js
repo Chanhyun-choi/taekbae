@@ -36,6 +36,8 @@ export const FLAG = {
 export const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'stitch_unsure', 'new_msg'];
 // 프로그램만 붙일 수 있는 표시. AI 답에 들어 있어도 받지 않는다.
 const PROGRAM_ONLY = ['maybe_same', 'maybe_sent', 'held_due', 'stitch_unsure', 'new_msg', 'phone_from_sender', 'addr_from_memory', 'ship_date'];
+// 칸의 모양을 보고 프로그램이 붙이지만, 사람이 '이대로 맞다'고 확인하면 거둘 수 있는 표시
+export const CONFIRMABLE = ['addr_short', 'phone_invalid'];
 // 남아 있으면 내보내기를 막는 표시 (같은 주문이 두 번 나가거나 뒤섞인 글로 나가는 것을 막는다)
 export const BLOCKING = ['maybe_same', 'maybe_sent', 'stitch_unsure'];
 
@@ -55,6 +57,8 @@ export function newRow(extra) {
     readNo: 0,       // 몇 번째 읽기에서 나온 줄인지
     open: false,     // 이 줄을 만든 문자가 아직 마감 전인지 (마감 전이면 같은 문자를 다시 읽을 수 있다)
     touched: false,  // 사람이 손댄 줄인지 (고침, 보류, 뺌, 표시 지움). 손댄 줄은 다시 읽어도 바꾸지 않는다.
+    ok: [],          // 칸의 모양이 이상해 보여도 사람이 '이대로 맞다'고 확인한 표시 (주소가 짧다, 전화번호 모양이 다르다)
+    first: null,     // AI가 읽어 사람에게 처음 보인 값. 내보낼 때 견줘서 사람이 고친 칸을 센다.
   }, extra || {});
 }
 
@@ -103,10 +107,12 @@ export function rowFromAI(thread, o, today) {
 // 줄 하나에 붙일 확인 표시를 계산한다 (칸이 비었거나 모양이 틀린 것 + 줄에 붙어 있는 표시)
 export function flagsOf(row) {
   const f = [];
+  const ok = row.ok || [];
   if (!clean(row.name)) f.push('name_missing');
-  if (!isValidPhone(row.phone)) f.push('phone_invalid');
+  // 전화번호가 비었으면 확인으로 넘어갈 수 없다. 모양만 다른 것은 사람이 맞다고 확인했으면 넘어간다.
+  if (!isValidPhone(row.phone) && !(clean(row.phone) && ok.includes('phone_invalid'))) f.push('phone_invalid');
   if (!clean(row.address)) f.push('addr_missing');
-  else if (!looksLikeAddress(row.address)) f.push('addr_short');
+  else if (!looksLikeAddress(row.address) && !ok.includes('addr_short')) f.push('addr_short');
   if (!clean(row.items)) f.push('items_missing');
   if (row.dup) f.push('dup');
   // 칸이 비었거나 모양이 틀렸다는 표시가 이미 있으면, 같은 칸의 'AI가 확신 없음' 표시는 겹치니 뺀다

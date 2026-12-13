@@ -106,7 +106,7 @@ const splitAll = (group) => group.map(single);
 function single(m) {
   return {
     id: m.id, ids: [m.id], from: m.from, at: m.at, lastAt: m.at, seq: m.seq || 0,
-    type: m.type || 'sms', body: m.body || '', media: m.media || [],
+    type: m.type || 'sms', subject: m.subject || '', body: m.body || '', media: m.media || [],
     parts: [{ id: m.id, at: m.at, body: m.body || '' }], joined: false, unsure: false,
   };
 }
@@ -118,7 +118,7 @@ function joined(parts, unsure) {
     id: first.id, ids: parts.map((p) => p.id), from: first.from,
     at: Math.min(...parts.map((p) => p.at)), lastAt: Math.max(...parts.map((p) => p.at)),
     seq: Math.min(...parts.map((p) => p.seq || 0)),
-    type: 'sms', body: parts.map((p) => p.body || '').join(''), media: [],
+    type: 'sms', subject: '', body: parts.map((p) => p.body || '').join(''), media: [],
     parts: parts.map((p) => ({ id: p.id, at: p.at, body: p.body || '' })), joined: true, unsure,
   };
 }

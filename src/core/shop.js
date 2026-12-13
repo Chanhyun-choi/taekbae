@@ -13,7 +13,7 @@
 import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays } from './util.js';
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
-import { newRow, rowFromAI, hasBlank, exportLine, EXPORT_HEADERS, BLOCKING } from './rows.js';
+import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
 import { maybeSame, maybeSent } from './dedupe.js';
 
 /* ---------- 가게 자료 ---------- */
@@ -21,7 +21,8 @@ import { maybeSame, maybeSent } from './dedupe.js';
 // 빈 가게 하나를 만든다
 export function newShop(cfg) {
   return {
-    cfg: Object.assign({ products: '', stitch: STITCH_DEFAULTS, keepDays: 7, bookDays: 365 }, cfg || {}),
+    // strictMarks: 빨간 확인 표시가 남은 줄이 있으면 마감을 막을지 (서버의 기본은 막는 쪽이다)
+    cfg: Object.assign({ products: '', stitch: STITCH_DEFAULTS, keepDays: 7, bookDays: 365, strictMarks: false }, cfg || {}),
     messages: [],  // 받은 문자. settled가 0이면 마감 전, 숫자면 몇 번째 마감에서 끝났는지
     rows: [],      // 주문 줄
     book: {},      // 단골 주소록: 보낸 번호 → [{ name, phone, address, date }] (최근 것부터, 많아야 3개)
@@ -74,7 +75,7 @@ export function threadsOf(state) {
 }
 
 // 손님의 새 문자들을 가리키는 이름표. 새 문자가 더 오면 이 값이 달라져서 다시 읽게 된다.
-const sigOf = (thread) => thread.msgs.filter((m) => m.isNew).flatMap((m) => m.ids).join(',');
+export const sigOf = (thread) => thread.msgs.filter((m) => m.isNew).flatMap((m) => m.ids).join(',');
 
 // 읽어야 할 손님들: 새 문자가 있는데 아직 안 읽었거나, 읽은 뒤에 새 문자가 더 왔거나, 지난번 읽기가 실패한 경우
 export function pendingThreads(state) {
@@ -86,31 +87,82 @@ export function pendingThreads(state) {
   });
 }
 
+// 읽어야 할 손님을 둘로 가른다: 읽다가 실패한 손님(failed)과 아직 안 읽은 손님(unread)
+export function pendingSplit(state) {
+  const failed = [], unread = [];
+  for (const t of pendingThreads(state)) {
+    const last = state.reads[t.key];
+    (last && last.failed && last.sig === sigOf(t) ? failed : unread).push(t);
+  }
+  return { failed, unread };
+}
+
 /* ---------- AI로 읽기 ---------- */
 
-// 읽어야 할 손님들의 문자를 AI에게 읽혀 주문 줄을 만든다.
-//   now  지금 시각(밀리초)
-//   ai   AI를 부르는 함수: (요청 내용, 손님 묶음) → AI의 답. 시험에서는 가짜 답을 돌려주는 함수를 넣는다.
-// 한 손님의 읽기가 실패해도 나머지는 계속 읽는다. 실패한 손님은 기록해 두고, 다 읽히기 전에는 마감을 막는다.
-export async function readAll(state, now, ai) {
+// 읽기는 두 걸음이다. 먼저 묻고(askAll), 그다음 답을 가게 자료에 반영한다(applyAnswers).
+// 나눈 까닭: AI의 답은 몇 초씩 걸린다. 서버에서는 그 사이에 사장이 줄을 고치거나 새 문자가 올 수 있다.
+// 그래서 묻는 동안에는 가게 자료를 건드리지 않고, 답이 온 뒤에 그때의 자료에 반영한다.
+
+// 읽어야 할 손님들의 문자를 AI에게 읽힌다. 가게 자료는 건드리지 않는다.
+//   now   지금 시각(밀리초)
+//   ai    AI를 부르는 함수: (요청 내용, 손님 묶음) → AI의 답. 시험에서는 가짜 답을 돌려주는 함수를 넣는다.
+//   opts  limit(한 번에 읽을 손님 수), parallel(동시에 몇 명씩 물을지), images(손님 묶음 → 같이 보여 줄 사진들),
+//         only((손님 묶음, 지난 읽기 기록) → 이번에 읽을지). 예약 실행이 계속 실패하는 손님을 끝없이 다시 묻지 않게 하는 데 쓴다.
+// 돌려주는 값: 손님마다 { key, sig, answer } 또는 { key, sig, error, code(실패한 까닭의 종류) }
+// 한 손님의 읽기가 실패해도 나머지는 계속 읽는다.
+export async function askAll(state, now, ai, opts = {}) {
+  const threads = pendingThreads(state).filter((t) => !opts.only || opts.only(t, state.reads[t.key])).slice(0, opts.limit || Infinity);
+  const out = new Array(threads.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < threads.length) {
+      const i = next++;
+      const thread = threads[i];
+      const sig = sigOf(thread);
+      try {
+        const images = opts.images ? await opts.images(thread) : [];
+        const payload = buildPayload(thread, { now, products: state.cfg.products, images });
+        out[i] = { key: thread.key, sig, answer: extractResult(await ai(payload, thread)) };
+      } catch (e) {
+        out[i] = { key: thread.key, sig, error: (e && e.message) || '알 수 없는 오류', code: (e && e.code) || '' };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.parallel || 1, threads.length)) }, worker));
+  return out;
+}
+
+// 읽은 답을 가게 자료에 반영해 주문 줄을 만든다.
+// 묻는 사이에 그 손님의 새 문자가 더 왔거나 마감이 됐으면(이름표가 달라졌으면) 그 답은 버린다. 다음에 다시 읽는다.
+// 실패한 손님은 기록해 두고, 다 읽히기 전에는 마감을 막는다. 실패하면 그 손님의 예전 줄은 그대로 둔다.
+export function applyAnswers(state, results, now) {
   raiseDue(state, now);
-  const out = { read: 0, failed: 0, added: [] };
-  for (const thread of pendingThreads(state)) {
-    const sig = sigOf(thread);
-    try {
-      const payload = buildPayload(thread, { now, products: state.cfg.products });
-      const answer = extractResult(await ai(payload, thread));
-      out.added.push(...applyRead(state, thread, answer, now, sig));
-      state.reads[thread.key] = { sig, failed: '', summary: answer.summary, attention: answer.attention, at: now };
+  const out = { read: 0, failed: 0, stale: 0, added: [] };
+  const threads = new Map(threadsOf(state).map((t) => [t.key, t]));
+  for (const res of results) {
+    const thread = threads.get(res.key);
+    if (!thread || sigOf(thread) !== res.sig) { out.stale += 1; continue; }
+    // 같은 문자를 다른 곳에서 이미 읽어 반영했으면 이 답은 버린다 (서버에서 예약 실행과 화면이 동시에 읽은 경우)
+    const last = state.reads[res.key];
+    if (last && last.sig === res.sig && !last.failed) { out.stale += 1; continue; }
+    if (res.answer) {
+      out.added.push(...applyRead(state, thread, res.answer, now, res.sig));
+      state.reads[res.key] = { sig: res.sig, failed: '', summary: res.answer.summary, attention: res.answer.attention, at: now };
       out.read += 1;
-    } catch (e) {
-      // 실패하면 그 손님의 예전 줄은 그대로 둔다. 다음에 다시 읽는다.
-      state.reads[thread.key] = { sig, failed: (e && e.message) || '알 수 없는 오류', summary: '', attention: '', at: now };
+    } else {
+      // 같은 문자를 읽다 실패한 횟수를 센다 (예약 실행은 몇 번 실패하면 그만 묻고 사람에게 맡긴다)
+      const tries = (last && last.sig === res.sig ? last.tries || 0 : 0) + 1;
+      state.reads[res.key] = { sig: res.sig, failed: res.error || '알 수 없는 오류', summary: '', attention: '', at: now, tries };
       out.failed += 1;
     }
   }
   crossMarks(state);
   return out;
+}
+
+// 묻고 바로 반영한다 (시험과 채점에서 쓴다. 서버는 두 걸음을 따로 부른다)
+export async function readAll(state, now, ai) {
+  return applyAnswers(state, await askAll(state, now, ai), now);
 }
 
 // 손님 한 명의 읽기 결과를 주문 줄에 반영한다. 새로 들어간 줄들을 돌려준다.
@@ -137,6 +189,8 @@ export function applyRead(state, thread, answer, now, sig) {
     r.readNo = readNo;
     r.open = true;
     applyMemory(state, r);
+    // 사람에게 처음 보인 값을 적어 둔다. 내보낼 때 견줘서 '사람이 고친 칸'을 센다.
+    r.first = { items: r.items, name: r.name, phone: r.phone, address: r.address, shipDate: r.shipDate };
     added.push(r);
   }
 
@@ -256,6 +310,7 @@ const FIELD_MARKS = {
   address: ['addr_unclear', 'addr_from_old', 'addr_from_memory'],
   items: ['check_items'], name: ['check_name'], phone: ['check_phone', 'phone_from_sender'], shipDate: ['check_date'],
 };
+const FIELD_OKS = { address: ['addr_short'], phone: ['phone_invalid'] };
 export function editRow(state, id, patch, now) {
   const r = rowById(state, id);
   if (!r) return false;
@@ -263,6 +318,8 @@ export function editRow(state, id, patch, now) {
     if (!(k in patch)) continue;
     r[k] = clean(patch[k]);
     r.marks = r.marks.filter((m) => !(FIELD_MARKS[k] || []).includes(m));
+    // 칸의 모양이 이상해도 맞다고 확인해 둔 것은, 칸을 다시 고치면 처음부터 다시 본다
+    r.ok = (r.ok || []).filter((m) => !(FIELD_OKS[k] || []).includes(m));
   }
   if ('boxes' in patch) r.boxes = Math.max(1, parseInt(patch.boxes, 10) || 1);
   // 출고일을 바꾸면 그날까지 맡아 두거나, 오늘 것으로 되돌린다
@@ -294,8 +351,18 @@ export function dropRow(state, id) {
 }
 
 // 표시를 눌러 지운다 (확인했다는 뜻)
+// 칸의 모양을 보고 프로그램이 붙이는 표시(주소가 짧다, 전화번호 모양이 다르다)는 줄에 적힌 표시가 아니라서,
+// '이대로 맞다'고 확인한 것을 줄에 적어 둔다. 빈칸은 확인으로 넘어갈 수 없다.
 export function dismissMark(state, id, mark) {
   const r = rowById(state, id);
+  if (r && CONFIRMABLE.includes(mark) && flagsOf(r).includes(mark)) {
+    const was = r.ok || [];
+    r.ok = [...was, mark];
+    // 확인해도 표시가 남는 경우(전화번호가 아예 비었다)는 확인으로 치지 않는다
+    if (flagsOf(r).includes(mark)) { r.ok = was; return false; }
+    r.touched = true;
+    return true;
+  }
   if (!r || !r.marks.includes(mark)) return false;
   r.marks = r.marks.filter((m) => m !== mark);
   if (mark === 'maybe_same') r.maybeOf = 0;
@@ -303,10 +370,51 @@ export function dismissMark(state, id, mark) {
   return true;
 }
 
+// 되살리기: 뺀 줄이나 보류한 줄을 다시 보낼 줄로 돌린다. 잘못 눌렀을 때 주문이 빠지지 않게 하는 길이다.
+// 출고일이 뒤로 잡혀 있으면 그날까지 맡아 둔다.
+export function restoreRow(state, id, now) {
+  const r = rowById(state, id);
+  if (!r || (r.status !== 'drop' && r.status !== 'hold')) return false;
+  r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
+  r.closedOn = '';
+  r.touched = true;
+  crossMarks(state);
+  return true;
+}
+
+// 넘기기: AI가 읽지 못했거나 아직 읽지 않은 손님의 문자를 사장이 직접 보고 넘긴다. 주문이 있으면 사장이 손으로 넣는다.
+// 읽지 못한 문자가 남아 있으면 마감이 막히는데, AI가 계속 거절하는 문자 하나나 AI가 멈춘 날 때문에 영영 막히지 않게 하는 길이다.
+// 지금 와 있는 문자까지만 넘긴다. 그 뒤에 새 문자가 오면 다시 읽는다. 이미 읽힌 손님은 넘길 것이 없다.
+export function skipThread(state, key, now) {
+  const thread = threadsOf(state).find((t) => t.key === key);
+  const sig = thread ? sigOf(thread) : '';
+  const last = state.reads[key];
+  if (!sig || (last && last.sig === sig && !last.failed)) return false;
+  state.reads[key] = { sig, failed: '', summary: '사람이 직접 확인함', attention: '', at: now };
+  return true;
+}
+
+// 다시 읽기: 이미 읽은 손님의 문자를 한 번 더 읽게 한다 (AI가 주문을 놓친 것 같을 때 사장이 누른다)
+export function rereadThread(state, key, now) {
+  const thread = threadsOf(state).find((t) => t.key === key);
+  const sig = thread ? sigOf(thread) : '';
+  if (!sig) return false;
+  state.reads[key] = { sig, failed: '다시 읽을 차례예요.', summary: '', attention: '', at: now };
+  return true;
+}
+
 // 손으로 주문을 넣는다 (카카오톡 주문을 붙여 넣거나 직접 적는 경우. 캡처 읽기는 4단계에서 붙인다)
+//   fields.threadKey  어느 손님의 문자를 보고 넣는 주문인지 (주면 그 손님의 문자와 이어 둔다)
 export function addRow(state, fields, now) {
   const today = dayOf(now);
   const r = newRow({ id: state.nextRowId++, source: 'manual', touched: true });
+  const thread = fields.threadKey ? threadsOf(state).find((t) => t.key === fields.threadKey) : null;
+  if (thread) {
+    r.threadKey = thread.key;
+    r.custKey = isValidPhone(thread.phone) ? digitsOf(thread.phone) : '';
+    // 지금 와 있는 문자까지는 사람이 보고 넣은 것이다. 그 뒤에 새 문자가 오면 '이 손님의 새 문자 있음'이 붙는다.
+    r.seenSig = sigOf(thread);
+  }
   for (const k of ['items', 'name', 'address', 'shipDate']) r[k] = clean(fields[k]);
   r.phone = formatPhone(fields.phone);
   r.boxes = Math.max(1, parseInt(fields.boxes, 10) || 1);
@@ -342,20 +450,23 @@ export function raiseDue(state, now) {
 //   unread  아직 안 읽은 새 문자가 있다. 그대로 마감하면 그 문자의 주문이 빠진다.
 //   blank   빈칸이 있는 줄이 있다.
 //   maybe   같은 주문일 수 있다는 표시나 조각 순서 확인 표시가 남아 있다.
+//   red     그 밖의 빨간 확인 표시가 남아 있다 (가게 설정 strictMarks가 켜져 있을 때만 막는다).
 export function closeOut(state, now) {
   const today = dayOf(now);
   const raised = raiseDue(state, now);
   if (raised.length) return { ok: false, reason: 'raised', rows: raised };
-  const pending = pendingThreads(state);
-  const failed = pending.filter((t) => state.reads[t.key] && state.reads[t.key].failed && state.reads[t.key].sig === sigOf(t));
+  const { failed, unread } = pendingSplit(state);
   if (failed.length) return { ok: false, reason: 'failed', threads: failed.map((t) => t.key) };
-  if (pending.length) return { ok: false, reason: 'unread', threads: pending.map((t) => t.key) };
+  if (unread.length) return { ok: false, reason: 'unread', threads: unread.map((t) => t.key) };
   crossMarks(state);
   const rows = state.rows.filter((r) => r.status === 'today' && !r.exported); // 이미 내보낸 줄은 다시 넣지 않는다
   const blank = rows.filter(hasBlank);
   if (blank.length) return { ok: false, reason: 'blank', rows: blank };
   const unsure = rows.filter((r) => r.marks.some((m) => BLOCKING.includes(m)));
   if (unsure.length) return { ok: false, reason: 'maybe', rows: unsure };
+  // 틀릴 수 있다고 표시된 칸은 사람이 고치거나 눌러서 확인한 뒤에 나간다
+  const red = state.cfg.strictMarks ? rows.filter(hasRed) : [];
+  if (red.length) return { ok: false, reason: 'red', rows: red };
 
   // 여기부터 되돌릴 수 없는 일이다. 서버에서는 아래를 한 묶음(트랜잭션)으로 처리한다.
   const closeNo = ++state.closeNo;
@@ -374,7 +485,27 @@ export function closeOut(state, now) {
     }
   }
   crossMarks(state);
-  return { ok: true, closeNo, headers: EXPORT_HEADERS, lines, rows };
+  return { ok: true, closeNo, day: today, headers: EXPORT_HEADERS, lines, rows, stats: statsOf(rows) };
+}
+
+// 되돌린 비율을 세는 값: AI가 채운 칸 가운데 사람이 고친 칸이 몇인지.
+// 관리자가 가게별로 본다. 오르면 기능을 늘리지 말고 읽기부터 고친다.
+//   aiRows   AI가 읽어 만든 줄 수     manualRows  사람이 손으로 넣은 줄 수
+//   fields   AI가 채워 보여 준 칸 수   changed     그 가운데 사람이 고친 칸 수
+//   filled   AI가 비워 둔 칸을 사람이 채운 수
+export function statsOf(rows) {
+  const out = { aiRows: 0, manualRows: 0, fields: 0, changed: 0, filled: 0 };
+  // 견줄 때 빈칸 차이는 보지 않는다. 전화번호는 숫자만 견준다(사람이 줄표 없이 적어도 고친 것이 아니다).
+  const norm = (k, v) => (k === 'phone' ? digitsOf(v) : clean(v).replace(/\s+/g, ' '));
+  for (const r of rows) {
+    if (r.source !== 'ai' || !r.first) { out.manualRows += 1; continue; }
+    out.aiRows += 1;
+    for (const k of ['items', 'name', 'phone', 'address', 'shipDate']) {
+      const was = norm(k, r.first[k]), is = norm(k, r[k]);
+      if (was) { out.fields += 1; if (was !== is) out.changed += 1; } else if (is) out.filled += 1;
+    }
+  }
+  return out;
 }
 
 /* ---------- 기한 지난 자료 지우기 ---------- */

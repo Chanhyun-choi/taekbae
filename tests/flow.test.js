@@ -14,5 +14,9 @@ for (const c of loadCases()) {
   test(`${c.id}: ${c.title}`, { skip: c.todo || false }, async () => {
     const { problems } = await runCase(c);
     assert.deepEqual(problems, [], `\n  ${problems.join('\n  ')}\n`);
+    // 빨간 확인 표시가 남은 줄을 막는 설정(서버의 기본)으로도 똑같이 흘러가야 한다.
+    // 상황은 어느 쪽 설정에서도 맞게 적는다: 사장이 고치거나, 표시를 눌러 확인하거나, 보류한 뒤에 마감한다.
+    const strict = await runCase(c, { cfg: { strictMarks: true } });
+    assert.deepEqual(strict.problems, [], `\n  (빨간 표시 막기를 켰을 때)\n  ${strict.problems.join('\n  ')}\n`);
   });
 }

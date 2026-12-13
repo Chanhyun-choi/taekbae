@@ -8,6 +8,15 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const ORIGIN = 'https://taekbae.test';
+
+// 시험의 시계를 '오늘 오후 1시 30분(한국 시각)'에서 시작하게 맞춘다.
+// 진짜 시각 그대로 돌리면 자정 가까이에서는 문자가 어제와 오늘로 갈리고, 매시 0~9분에는 예약 실행이 지우기까지 같이 돌아서
+// 돌리는 때에 따라 결과가 달라진다. 서버 코드와 시험은 모두 Date.now()로 시각을 읽으므로 여기 한 곳만 바꾸면 된다.
+const realNow = Date.now.bind(Date);
+const KST = 9 * 3600 * 1000;
+const startedAt = realNow();
+const base = Math.floor((startedAt + KST) / 86400000) * 86400000 - KST + (13 * 60 + 30) * 60000;
+Date.now = () => base + (realNow() - startedAt);
 const rand = (n = 12) => randomBytes(n).toString('hex');
 
 // 통신 업체의 서명 방식을 서버 코드와 따로 한 번 더 적었다 (문서: 주소 뒤에 파라미터를 키 사전순으로 key와 value를 이어 붙이고 HMAC-SHA256, Base64).
@@ -52,6 +61,9 @@ export async function startServer() {
     // 밖으로 나가는 요청을 받는 가짜. 시험마다 바꿔 끼운다.
     outHandler: async () => new Response('not found', { status: 404 }),
     outCalls: [],
+    // 가짜 AI의 답. 기본은 '주문 없음'.
+    ai: async () => ({ content: [{ type: 'tool_use', input: { orders: [], summary: '', attention: '' } }] }),
+    aiCalls: [],
     adminToken: `admin-${rand(16)}`,
   };
   const env = {
@@ -59,6 +71,8 @@ export async function startServer() {
     MEDIA: proxy.env.MEDIA,
     SECRET_KEY: randomBytes(32).toString('base64'),
     ADMIN_TOKEN: server.adminToken,
+    // 가짜 AI. 시험마다 server.ai에 답하는 함수를 끼운다. 진짜 AI에는 닿지 않는다.
+    AI_CALL: async (payload, thread) => { server.aiCalls.push({ key: thread.key, payload }); return server.ai(payload, thread); },
     OUT_FETCH: async (url, init = {}) => {
       counter.out += 1;
       server.outCalls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: init.body || '' });
@@ -142,7 +156,7 @@ export async function startServer() {
     shop.hookParams = (over = {}) => ({
       MessageId: `msg-${rand(8)}`, AccountId: shop.accountId, From: '+821000000001', To: '+827000000001',
       Direction: 'inbound', Type: 'sms', Subject: '', Body: '전복 1박스 보내주세요', Status: 'received', NumMedia: '0',
-      Timestamp: new Date().toISOString(), ...over,
+      Timestamp: new Date(Date.now()).toISOString(), ...over,
     });
     // opts.signature로 서명을 바꿔 끼우거나(null이면 서명 없이), opts.secret으로 다른 비밀 값으로 서명한다
     shop.hook = async (over = {}, opts = {}) => {

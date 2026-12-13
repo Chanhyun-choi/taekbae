@@ -58,8 +58,9 @@ test('문자에 섞여 온 코드는 글자로만 보이고 돌지 않는다', o
   assert.equal(page.includes('<b>제목</b>'), false);
   assert.ok(page.includes('&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=&quot;alert(2)&quot;&gt;&quot;&#39;&amp;'));
   assert.ok(page.includes('&lt;b&gt;제목&lt;/b&gt;'));
-  // 보낸 번호 자리에 글자가 와도 단추의 주소가 깨지지 않는다 (숫자만 남는다)
-  assert.match(page, /href="sms:3"/);
+  // 보낸 번호 자리에 글자가 와도 단추의 주소가 깨지지 않는다. 번호가 아니면 문자·전화 단추를 달지 않는다.
+  assert.equal(/href="(sms|tel):[^"]*[^0-9"]/.test(page), false);
+  assert.equal(page.includes('href="sms:'), false);
 });
 
 test('쪼개져 온 긴 문자는 한 통으로 이어 보이고, 나뉜 그대로도 볼 수 있다. 건수는 받은 그대로 센다', opts, async () => {
@@ -193,7 +194,13 @@ test('모르는 곳을 가리키는 사진 주소에는 API 키를 보내지 않
   });
   assert.equal(server.outCalls.length, 0, '모르는 주소로 요청이 나갔다');
   const page = await (await shop.browser.get('/')).text();
-  assert.match(page, /사진을 받는 중이에요/);
+  // 받지 못한 사진을 '받는 중'이라고 하지 않는다
+  assert.match(page, /사진을 아직 받지 못했어요/);
+  assert.equal(page.includes('사진을 받는 중이에요'), false);
+  // 모르는 주소는 우리가 주소 목록을 고치면 풀리는 것이라, 다시 받는 횟수를 쓰지 않고 기다려 둔다
+  const kept = (await server.rawDb.prepare('SELECT status, tries, last_error FROM media WHERE shop_id = ? ORDER BY idx').bind(shop.id).all()).results;
+  // (주소 모양조차 아닌 마지막 것은 고쳐도 받을 수 없으니 횟수를 쓴다)
+  assert.deepEqual(kept.map((m) => [m.status, m.tries]), [['pending', 0], ['pending', 0], ['pending', 0], ['pending', 1]]);
   assert.equal(page.includes('evil.test'), false);
 });
 
@@ -234,7 +241,7 @@ test('사진을 못 받으면 나중에 다시 받고, 여러 번 실패하면 �
   // 문자는 사진이 없어도 바로 보인다
   let page = await (await shop.browser.get('/')).text();
   assert.match(page, /사진이 안 받아지는 문자/);
-  assert.match(page, /사진을 받는 중이에요/);
+  assert.match(page, /사진을 아직 받지 못했어요/);
   // 바로 다시 불러도 기다리는 시간 안이면 업체에 가지 않는다
   await fetchMedia(server.env, shopRow, Date.now());
   assert.equal(server.outCalls.length, 1);
@@ -253,7 +260,7 @@ test('사진을 못 받으면 나중에 다시 받고, 여러 번 실패하면 �
   assert.equal(failed.status, 'failed');
   assert.equal(failed.tries, 6);
   page = await (await shop.browser.get('/')).text();
-  assert.match(page, /사진을 받지 못했어요/);
+  assert.match(page, /사진을 받지 못했어요\. 통신 업체/);
 });
 
 test('글 없이 사진만 온 문자도 카드로 보인다', opts, async () => {

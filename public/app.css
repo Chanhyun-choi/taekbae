@@ -1,4 +1,4 @@
-/* 문자함의 꾸밈. 글씨와 단추를 크게, 색은 적게 쓴다. */
+/* 문자함과 주문 화면의 꾸밈. 글씨와 단추를 크게, 색은 적게 쓴다. */
 
 :root {
   --ink: #1b2430;      /* 글씨 */
@@ -33,7 +33,9 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
   background: var(--main); color: var(--main-ink);
   font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
 }
-.btn:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+.btn:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+.btn[disabled] { background: #c5ccd4; color: #fff; cursor: default; }
+.btn.big { min-height: 64px; font-size: 21px; }
 .btn.small { min-height: 44px; padding: 6px 14px; font-size: 16px; background: var(--card); color: var(--main); border: 1px solid var(--line); }
 .btn.plain { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
 .btn.wide { width: 100%; }
@@ -83,11 +85,73 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 .row form { margin: 0; }
 .link code { display: block; padding: 10px; margin-bottom: 8px; }
 .form label { display: block; margin: 12px 0; font-weight: 600; }
-.form input:not([type=checkbox]) {
+.form input:not([type=checkbox]), .form textarea, .form select {
   display: block; width: 100%; min-height: 48px; margin-top: 6px; padding: 8px 12px;
   border: 1px solid #9aa5b1; border-radius: 10px; font: inherit; font-weight: 400; background: #fff; color: var(--ink);
 }
+.form textarea { resize: vertical; line-height: 1.45; }
 .form .check { font-weight: 400; display: flex; gap: 10px; align-items: center; }
 .form .check input { width: 22px; height: 22px; }
 footer { margin-top: 28px; color: var(--soft); font-size: 15px; }
 footer p { margin: 2px 0; }
+
+/* 문자함과 주문 정리를 오가는 줄 */
+.tabs { display: flex; gap: 0; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); }
+.tabs a { flex: 1; min-height: 48px; display: flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 600; color: var(--soft); }
+.tabs a.on { background: var(--main); color: var(--main-ink); }
+.tag { font-size: 14px; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+
+/* 주문 정리 화면 */
+section { margin: 0 0 22px; scroll-margin-top: 8px; }
+section > h2 { margin: 18px 2px 8px; }
+.sum { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.sum a { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; text-decoration: none; color: var(--ink); font-size: 16px; }
+.sum a.warn { background: var(--red-bg); border-color: var(--red-line); color: var(--red); }
+:root { --red: #b42318; --red-bg: #fef3f2; --red-line: #f3b4ad; --yellow: #8a5a00; --yellow-bg: #fff7df; --blue: #1f5fa8; --blue-bg: #eaf2fb; }
+
+/* 주문 한 줄 */
+.order { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; margin: 0 0 12px; scroll-margin-top: 8px; }
+.order.red { border-left: 6px solid var(--red); }
+.order:target { outline: 3px solid #f59e0b; }
+.order p { margin: 4px 0; }
+.order .items { font-size: 20px; font-weight: 700; }
+.order .boxes { font-size: 15px; font-weight: 400; color: var(--soft); white-space: nowrap; }
+.order .ship { color: var(--blue); }
+.order .why, .box .why { color: var(--soft); font-size: 15px; }
+.blank { color: var(--red); font-weight: 600; }
+.row { align-items: center; }
+
+/* 확인 표시. 빨강은 꼭 볼 것, 노랑은 주의, 파랑은 알림 */
+.marks { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.mark { display: inline-flex; align-items: center; gap: 8px; border-radius: 10px; padding: 3px 10px; font-size: 15px; font-weight: 600; margin: 0; text-decoration: none; }
+.mark.red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-line); }
+.mark.yellow { background: var(--yellow-bg); color: var(--yellow); border: 1px solid #ecd9a0; }
+.mark.blue { background: var(--blue-bg); color: var(--blue); border: 1px solid #c3d8f0; }
+.mark.act { padding: 3px 4px 3px 10px; }
+.mark button, .mark b {
+  min-height: 40px; display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 8px; border: 1px solid currentColor;
+  background: #fff; color: inherit; font: inherit; font-weight: 700; cursor: pointer;
+}
+label .mark { font-size: 14px; padding: 1px 8px; margin-left: 4px; }
+
+/* 주문 카드 안의 손님 문자 */
+.src { margin: 6px 0; }
+.src summary, .fold > summary { cursor: pointer; padding: 8px 0; color: var(--main); font-weight: 600; }
+.tmsg { background: var(--bg); border-radius: 10px; padding: 8px 12px; margin: 6px 0; }
+.tmsg time { color: var(--soft); font-size: 14px; }
+.tmsg .body { white-space: pre-wrap; margin: 4px 0; }
+.tmsg .subject { font-weight: 600; }
+.fold { margin: 0 0 14px; }
+.fold > summary { font-size: 19px; }
+
+/* 파일 만들기 */
+#close { border: 2px solid var(--main); }
+.blockers { margin: 8px 0 14px; padding-left: 22px; }
+.blockers li { margin: 4px 0; }
+
+/* 내보낸 파일의 내용을 보여 주는 표 */
+.scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.sheet { border-collapse: collapse; width: 100%; font-size: 15px; }
+.sheet th, .sheet td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sheet th { background: var(--bg); white-space: nowrap; }
+.sheet td:nth-child(2), .sheet td:nth-child(3), .sheet td:nth-child(5) { white-space: nowrap; }

@@ -88,9 +88,10 @@ function defaultSteps(c) {
 //   opts.realAI  진짜 AI를 부르는 함수(선택). 주면 읽을 때마다 진짜 AI에게도 물어 따로 채점한다.
 //                흐름 자체는 정답(가짜 AI의 답)으로 이어 간다. 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다.
 //                셋째 인자로 { ideal, idealWithOptional }(정답 그대로의 답)을 같이 넘긴다. 채점 장치 자체를 시험할 때 쓴다.
+//   opts.cfg     가게 설정을 바꿔 돌릴 때 (예: strictMarks를 켜서 빨간 표시가 남으면 마감을 막게)
 // 돌려주는 값: { problems(흐름에서 어긋난 것들), reads(읽기마다의 채점), state }
 export async function runCase(c, opts = {}) {
-  const state = newShop({ products: c.products || '' });
+  const state = newShop(Object.assign({ products: c.products || '' }, opts.cfg || {}));
   const problems = [];
   const reads = [];
   const msgById = new Map(c.messages.map((m) => [m.id, m]));

@@ -21,3 +21,24 @@ if (document.querySelector('[data-live]')) {
     else if (leftAt && Date.now() - leftAt > 30000) location.reload();
   });
 }
+
+// 시간이 걸리는 단추(지금 읽기, 파일 만들기): 누르면 글을 바꾸고, 끝나기 전에 또 눌리지 않게 한다
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('form[data-wait]');
+  if (!form) return;
+  if (form.dataset.sent) { e.preventDefault(); return; }
+  form.dataset.sent = '1';
+  const b = form.querySelector('button[type=submit]');
+  if (b) b.textContent = form.dataset.wait;
+});
+// 뒤로 가기로 돌아왔을 때는 단추를 다시 누를 수 있게 되돌린다
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+
+// 파일을 만든 바로 뒤의 화면: 파일을 한 번 저절로 내려받는다. 같은 화면을 다시 열어도 또 받지 않는다.
+const auto = document.querySelector('a[data-auto-download]');
+if (auto) {
+  const key = `got:${auto.getAttribute('href')}`;
+  let got = false;
+  try { got = !!sessionStorage.getItem(key); sessionStorage.setItem(key, '1'); } catch (err) { got = false; }
+  if (!got) location.href = auto.href;
+}

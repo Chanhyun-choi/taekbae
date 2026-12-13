@@ -1,5 +1,6 @@
 // 화면을 만드는 부분. 서버가 완성된 HTML을 내려보낸다.
 // 손님 문자는 누가 무엇을 적어 보낼지 모르는 글이다. 화면에 넣는 모든 글은 esc()를 거쳐서, 글이 코드로 돌지 못하게 한다.
+// 여기에는 겉틀, 문자 보여 주기, 문자함, 들어오기, 설정, 관리자 화면이 있다. 주문 화면은 orderpages.js에 있다.
 
 import { formatPhone, digitsOf, weekdayOf, addDays } from '../core/util.js';
 
@@ -15,10 +16,11 @@ export function clock(ms) {
   return `${h < 12 ? '오전' : '오후'} ${h % 12 === 0 ? 12 : h % 12}:${m}`;
 }
 export const dayLabel = (day) => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일 ${weekdayOf(day)}요일`;
-const whenLabel = (ms) => (ms ? `${dayLabel(new Date(ms + KST).toISOString().slice(0, 10))} ${clock(ms)}` : '아직 없음');
+export const dayOfMs = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
+export const whenLabel = (ms) => (ms ? `${dayLabel(dayOfMs(ms))} ${clock(ms)}` : '아직 없음');
 
 // 모든 화면의 겉틀
-function layout(title, body) {
+export function layout(title, body) {
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -39,42 +41,83 @@ ${body}
 </html>`;
 }
 
-/* ---------- 문자함 ---------- */
-
-// 문자 한 통. m은 조각을 이은 뒤의 문자다.
-function messageCard(m) {
-  const digits = digitsOf(m.from);
-  const phone = formatPhone(m.from);
-  const photos = m.media.map((p, i) => {
-    if (p.status === 'stored') return `<a class="photo" href="/m/${encodeURIComponent(p.messageId)}/${p.idx}"><img src="/m/${encodeURIComponent(p.messageId)}/${p.idx}" alt="손님이 보낸 사진 ${i + 1}" loading="lazy"></a>`;
-    if (p.status === 'failed') return '<p class="hint">사진을 받지 못했어요. 통신 업체 사이트의 문자 내역에서 볼 수 있어요.</p>';
-    return '<p class="hint">사진을 받는 중이에요. 조금 뒤에 새 문자 확인을 눌러 주세요.</p>';
-  }).join('');
-  // 길어서 나뉘어 온 문자를 이어 붙였으면 알려 주고, 나뉜 그대로도 볼 수 있게 한다
-  const pieces = m.joined ? `<details class="pieces"><summary>${m.unsure ? '나뉘어 온 문자를 이어 붙였는데 순서가 확실하지 않아요. 나뉜 그대로 보기' : `길어서 ${m.parts.length}건으로 나뉘어 온 문자를 이어 붙였어요. 나뉜 그대로 보기`}</summary>${m.parts.map((p) => `<p class="piece">${esc(p.body)}</p>`).join('')}</details>` : '';
-  const body = m.body ? `<p class="body">${esc(m.body)}</p>` : (m.media.length ? '' : '<p class="hint">내용이 없는 문자예요.</p>');
-  return `<article class="msg">
-<header><span class="phone">${esc(phone)}</span><time>${esc(clock(m.at))}</time></header>
-${m.subject ? `<p class="subject">${esc(m.subject)}</p>` : ''}
-${body}
-${photos ? `<div class="photos">${photos}</div>` : ''}
-${pieces}
-<div class="acts">
-<a class="btn touch" href="sms:${esc(digits)}">문자 보내기</a>
-<a class="btn touch" href="tel:${esc(digits)}">전화 걸기</a>
-<button class="btn plain desk" type="button" data-copy="${esc(phone)}">번호 복사</button>
-</div>
-</article>`;
-}
-
-// 문자함. items는 그날의 문자(이은 뒤), count는 그날 받은 문자 건수(잇기 전)다.
-export function inboxPage({ shop, day, today, items, count }) {
-  const isToday = day === today;
-  const empty = isToday ? '오늘은 아직 온 문자가 없어요.' : '이날은 온 문자가 없어요.';
-  return layout(`${shop.name} 문자함`, `<div class="top">
+// 가게 화면의 맨 위: 가게 이름, 설정, 그리고 두 화면(문자함, 주문 정리)을 오가는 줄
+export function topBar(shop, here) {
+  const tab = (key, href, label) => `<a href="${href}"${here === key ? ' class="on" aria-current="page"' : ''}>${label}</a>`;
+  return `<div class="top">
 <h1>${esc(shop.name)}</h1>
 <a class="btn small" href="/settings">설정</a>
 </div>
+<nav class="tabs">${tab('inbox', '/', '문자함')}${tab('orders', '/orders', '주문 정리')}</nav>`;
+}
+
+/* ---------- 문자 보여 주기 (문자함과 주문 화면이 같이 쓴다) ---------- */
+
+// 손님 번호를 화면에 보일 모양으로. 번호가 없으면 '번호 없음'.
+export const whoLabel = (from) => (digitsOf(from) ? formatPhone(from) : '번호 없음');
+
+// 문자 한 통의 내용: 제목, 본문, 사진, 나뉘어 온 조각. m은 조각을 이은 뒤의 문자다.
+export function messageBody(m) {
+  const media = m.media || [];
+  const photos = media.map((p, i) => {
+    if (p.status === 'stored') return `<a class="photo" href="/m/${encodeURIComponent(p.messageId)}/${p.idx}"><img src="/m/${encodeURIComponent(p.messageId)}/${p.idx}" alt="손님이 보낸 사진 ${i + 1}" loading="lazy"></a>`;
+    if (p.status === 'failed') return '<p class="hint">사진을 받지 못했어요. 통신 업체 사이트의 문자 내역에서 볼 수 있어요.</p>';
+    // 받다가 한 번 실패한 사진은 '받는 중'이라고 하지 않는다 (계속 기다리게 만들지 않게)
+    if (p.stuck) return '<p class="hint">사진을 아직 받지 못했어요. 다시 받아 보고 있어요. 급하면 통신 업체 사이트의 문자 내역에서 볼 수 있어요.</p>';
+    if (p.status === 'pending') return '<p class="hint">사진을 받는 중이에요. 조금 뒤에 다시 열어 주세요.</p>';
+    return '<p class="hint">사진이 있던 문자예요.</p>'; // 정리가 끝난 문자의 사진은 여기서 다시 보여 주지 않는다
+  }).join('');
+  // 길어서 나뉘어 온 문자를 이어 붙였으면 알려 주고, 나뉜 그대로도 볼 수 있게 한다
+  const pieces = m.joined ? `<details class="pieces"><summary>${m.unsure ? '나뉘어 온 문자를 이어 붙였는데 순서가 확실하지 않아요. 나뉜 그대로 보기' : `길어서 ${m.parts.length}건으로 나뉘어 온 문자를 이어 붙였어요. 나뉜 그대로 보기`}</summary>${m.parts.map((p) => `<p class="piece">${esc(p.body)}</p>`).join('')}</details>` : '';
+  // 사진 문자인데 사진 주소가 오지 않은 경우를 알린다 (통신 업체가 사진 없이 넘긴 것이라 우리 쪽에서는 받을 길이 없다)
+  const lost = m.type === 'mms' && !media.length ? '<p class="hint">사진 문자인데 사진이 같이 오지 않았어요. 통신 업체 사이트의 문자 내역에서 확인해 주세요.</p>' : '';
+  const body = m.body ? `<p class="body">${esc(m.body)}</p>` : (media.length || lost ? '' : '<p class="hint">내용이 없는 문자예요.</p>');
+  return `${m.subject ? `<p class="subject">${esc(m.subject)}</p>` : ''}
+${body}
+${photos ? `<div class="photos">${photos}</div>` : ''}${lost}
+${pieces}`;
+}
+
+// 손님에게 연락하는 단추. 폰에서는 문자앱과 전화가 손님 번호가 채워진 채로 열리고, PC에서는 번호를 복사한다.
+export function contactButtons(from) {
+  const digits = digitsOf(from), phone = formatPhone(from);
+  if (digits.length < 8) return ''; // 번호가 아닌 것(붙여 넣은 글 등)에는 단추를 달지 않는다
+  return `<div class="acts">
+<a class="btn touch" href="sms:${esc(digits)}">문자 보내기</a>
+<a class="btn touch" href="tel:${esc(digits)}">전화 걸기</a>
+<button class="btn plain desk" type="button" data-copy="${esc(phone)}">번호 복사</button>
+</div>`;
+}
+
+/* ---------- 문자함 ---------- */
+
+// 문자 한 통
+function messageCard(m) {
+  return `<article class="msg">
+<header><span class="phone">${esc(whoLabel(m.from))}</span><time>${m.settled ? '<span class="tag">정리 끝</span> ' : ''}${esc(clock(m.at))}</time></header>
+${messageBody(m)}
+${contactButtons(m.from)}
+</article>`;
+}
+
+// 문자가 제대로 들어오고 있는지 맨 위에 알릴 말. 문제가 없으면 빈 글자.
+function healthNotice(shop, now) {
+  const where = '통신 업체 사이트의 문자 내역에서도 문자를 볼 수 있어요.';
+  if (!shop.api_key_enc || !shop.signing_enc) return `<p class="notice">아직 통신 업체와 이어지지 않아 문자가 들어오지 않아요. <a href="/settings">설정</a>에서 이어 주세요.</p>`;
+  if (/^맞춰 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">통신 업체의 문자 목록과 맞춰 보지 못하고 있어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  if (shop.last_sync_at && now - shop.last_sync_at > 40 * 60 * 1000) return `<p class="notice">통신 업체의 문자 목록과 맞춰 본 지 오래됐어요(${esc(whenLabel(shop.last_sync_at))}). 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  return '';
+}
+
+// 문자함. items는 그날의 문자(이은 뒤), count는 그날 받은 문자 건수(잇기 전)다.
+// older는 아직 정리하지 않은 지난 문자 { n(건수), day(가장 오래된 날) }다. 오늘 화면에서만 알린다.
+export function inboxPage({ shop, day, today, items, count, older, now }) {
+  const isToday = day === today;
+  const empty = isToday ? '오늘은 아직 온 문자가 없어요.' : '이날은 온 문자가 없어요.';
+  const olderNote = isToday && older && older.n
+    ? `<p class="notice">아직 정리하지 않은 지난 문자가 ${older.n}건 있어요. <a href="/?day=${esc(older.day)}">${esc(dayLabel(older.day))} 문자 보기</a> · <a href="/orders">주문 정리로 가기</a></p>` : '';
+  return layout(`${shop.name} 문자함`, `${topBar(shop, 'inbox')}
+${healthNotice(shop, now)}${olderNote}
 <nav class="days">
 <a class="btn small" href="/?day=${addDays(day, -1)}">전날</a>
 <strong>${esc(dayLabel(day))}${isToday ? ' (오늘)' : ''}</strong>
@@ -155,6 +198,11 @@ ${providerForm('/settings/provider', shop, hookUrl)}
 <h2>이 기기에서 나가기</h2>
 <p>나가면 이 기기에서는 시작 링크를 다시 받아야 문자함이 열려요.</p>
 <form method="post" action="/settings/logout"><button class="btn plain" type="submit">나가기</button></form>
+</section>
+<section class="box">
+<h2>다른 기기 모두 내보내기</h2>
+<p>폰을 잃어버렸거나 시작 링크가 다른 사람에게 갔을 때 눌러 주세요. 이 기기만 남고, 다른 기기와 아직 안 쓴 링크는 모두 쓸 수 없게 돼요.</p>
+<form method="post" action="/settings/logout-others"><button class="btn plain" type="submit">다른 기기 모두 내보내기</button></form>
 </section>`);
 }
 
@@ -169,20 +217,46 @@ ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
 </form>
 </div>`);
 
-export function adminPage({ shops, origin, link, notice }) {
-  const shopBox = (s) => `<section class="box">
+// 가게별 설정 칸: 읽는 모델, 품목 표기 목록, 보관 기간, 빨간 표시가 남으면 마감을 막을지
+function configForm(s, models, defaultModel) {
+  const picked = models.includes(s.model) ? s.model : defaultModel;
+  return `<form method="post" action="/admin/shops/${esc(s.id)}/config" class="form">
+<label>읽는 AI 모델<select name="model">${models.map((m) => `<option value="${esc(m)}"${m === picked ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+<label>품목 표기 목록 (AI가 품목을 이 표기로 적어요. 쉼표나 줄바꿈으로 나눠요)<textarea name="products" rows="3" maxlength="2000">${esc(s.products)}</textarea></label>
+<label>내보낸 뒤 문자와 주문을 두는 날수 (4~60)<input name="keep_days" type="number" min="4" max="60" value="${esc(s.keep_days)}"></label>
+<label>단골 주소록을 마지막 주문 뒤 두는 날수 (30~730)<input name="book_days" type="number" min="30" max="730" value="${esc(s.book_days)}"></label>
+<label class="check"><input type="checkbox" name="strict_marks" value="1"${s.strict_marks ? ' checked' : ''}> 빨간 확인 표시가 남은 주문이 있으면 파일을 만들지 않기</label>
+<button class="btn" type="submit">저장</button>
+</form>`;
+}
+
+// shops의 가게마다 messages(받은 문자 수), stuck(읽지 못한 손님 수), stats(최근 30일의 마감 숫자)가 붙어 온다
+export function adminPage({ shops, origin, link, notice, models, defaultModel, hasAI }) {
+  const shopBox = (s) => {
+    const st = s.stats || { closes: 0, rows: 0, fields: 0, changed: 0, filled: 0, manualRows: 0 };
+    const rate = st.fields ? `${Math.round((st.changed / st.fields) * 1000) / 10}%` : '아직 없음';
+    return `<section class="box">
 <h2>${esc(s.name)}</h2>
 <p>받은 문자 ${s.messages}건 · 마지막으로 들어온 때: ${esc(whenLabel(s.last_hook_at))}</p>
 <p>맞춰 본 때: ${esc(whenLabel(s.last_sync_at))}${s.last_sync_note ? ` · ${esc(s.last_sync_note)}` : ''}</p>
+<p>최근 30일: 마감 ${st.closes}번, 내보낸 주문 ${st.rows}건 (손으로 넣은 주문 ${st.manualRows}건)</p>
+<p>되돌린 비율: ${esc(rate)} (AI가 채운 칸 ${st.fields}개 가운데 사람이 고친 칸 ${st.changed}개, 빈칸을 사람이 채운 칸 ${st.filled}개)${s.stuck ? ` · <span class="no">읽지 못한 손님 ${s.stuck}명</span>` : ''}</p>
 ${link && link.shopId === s.id ? `<p class="link">시작 링크 (24시간, 한 번): <code>${esc(link.url)}</code></p><button class="btn" type="button" data-copy="${esc(link.url)}">링크 복사</button>` : ''}
 <div class="row">
 <form method="post" action="/admin/shops/${esc(s.id)}/link"><button class="btn" type="submit">시작 링크 만들기</button></form>
 <form method="post" action="/admin/shops/${esc(s.id)}/sync"><button class="btn plain" type="submit">지금 맞춰 보기</button></form>
 </div>
 <details><summary>통신 업체 연결</summary>${providerForm(`/admin/shops/${s.id}/provider`, s, `${origin}/hook/${s.id}`)}</details>
+<details><summary>가게 설정</summary>${configForm(s, models, defaultModel)}</details>
+<details><summary>기기 내보내기</summary>
+<p class="hint">이 가게의 모든 기기에서 로그인이 풀리고, 아직 안 쓴 시작 링크도 쓸 수 없게 돼요. 사장에게 새 시작 링크를 보내 주세요.</p>
+<form method="post" action="/admin/shops/${esc(s.id)}/logout-all"><button class="btn plain" type="submit">모든 기기 내보내기</button></form>
+</details>
 </section>`;
+  };
   return layout('관리자', `<div class="top"><h1>관리자</h1><form method="post" action="/admin/logout"><button class="btn small" type="submit">나가기</button></form></div>
 ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
+${hasAI ? '' : '<p class="notice">서버에 AI 키(ANTHROPIC_API_KEY)가 없어요. 문자는 쌓이지만 주문으로 읽지 못해요.</p>'}
 ${shops.map(shopBox).join('\n')}
 <section class="box">
 <h2>가게 더하기</h2>

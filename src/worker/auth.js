@@ -43,8 +43,22 @@ export async function sessionOf(request, env, kind, now) {
   // 하루에 한 번만 '쓴 때'를 적고 기한을 늘린다 (요청마다 DB에 쓰지 않으려고)
   if (now - row.seen_at > DAY) {
     await env.DB.prepare('UPDATE sessions SET seen_at = ?, expires_at = ? WHERE token_hash = ?').bind(now, now + SESSION_MS, hash).run();
+    // 기기의 쿠키도 같은 기한으로 다시 심는다. DB의 기한만 늘리면 매일 써도 처음 로그인한 지 1년 뒤에 풀린다.
+    row.renew = setCookie(kind, token, Math.floor(SESSION_MS / 1000));
   }
   return row;
+}
+
+// 가게의 다른 기기를 모두 내보낸다: 남아 있는 로그인과 아직 안 쓴 시작 링크를 지운다.
+// 폰을 잃어버렸거나 시작 링크가 다른 사람에게 갔을 때 쓴다.
+//   keep  남겨 둘 요청(지금 누른 기기). 주지 않으면 그 가게의 모든 기기가 나간다(관리자가 누를 때).
+export async function endAllSessions(env, shopId, keep) {
+  const token = keep ? cookieOf(keep, COOKIE.shop) : '';
+  const mine = token ? await sha256Hex(token) : '';
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sessions WHERE kind = 'shop' AND shop_id = ? AND token_hash <> ?").bind(shopId, mine),
+    env.DB.prepare('DELETE FROM login_codes WHERE shop_id = ?').bind(shopId),
+  ]);
 }
 
 // 이 기기의 로그인을 지운다

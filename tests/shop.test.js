@@ -1,0 +1,212 @@
+// 가게 흐름 규칙 가운데 서버에 올리며 더한 것들의 시험.
+// 두 걸음 읽기(묻기와 반영하기), 되살리기, 빨간 표시가 남은 줄 막기, 칸 모양 확인, 사람이 고친 칸 세기, 문자 제목.
+// 상황 파일(tests/cases)로 도는 흐름 시험과 달리, 여기서는 규칙 하나씩을 작게 본다.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads } from '../src/core/shop.js';
+import { flagsOf } from '../src/core/rows.js';
+import { threadToText } from '../src/core/read.js';
+
+const at = (s) => Date.parse(`${s}+09:00`);
+const NOON = at('2026-12-14T12:00:00');
+const EVENING = at('2026-12-14T17:00:00');
+
+// 가짜 AI: 손님 번호별로 정해 둔 주문을 답한다. 부른 횟수와 순서를 적어 둔다.
+function fakeAI(answers) {
+  const calls = [];
+  const ai = async (payload, thread) => {
+    calls.push(thread.key);
+    const a = answers[thread.key];
+    if (a instanceof Error) throw a;
+    return { stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'record_orders', input: { orders: a || [], summary: '', attention: '' } }] };
+  };
+  return { ai, calls };
+}
+const order = (o = {}) => ({ recipient_name: '김영희', recipient_phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호', items: '갈치 2', box_count: 1, nickname: '', ship_date: '', ship_note: '', flags: [], reason: '', ...o });
+const sms = (id, from, time, body, extra = {}) => ({ id, from, to: '070-0000-0001', type: 'sms', body, media: [], at: at(time), ...extra });
+
+test('묻는 동안에는 가게 자료를 건드리지 않고, 반영할 때 줄이 생긴다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  const before = JSON.stringify(shop);
+  const { ai } = fakeAI({ '01000000001': [order()] });
+  const asked = await askAll(shop, NOON, ai);
+  assert.equal(JSON.stringify(shop), before, '묻기만 했는데 자료가 바뀌면 안 된다');
+  assert.equal(asked.length, 1);
+  const res = applyAnswers(shop, asked, NOON);
+  assert.equal(res.read, 1);
+  assert.equal(shop.rows.length, 1);
+  assert.equal(pendingThreads(shop).length, 0);
+});
+
+test('묻는 사이에 그 손님의 새 문자가 오면 그 답은 버리고 다시 읽는다 (주문이 빠지지 않게)', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  receive(shop, sms('B1', '010-0000-0002', '2026-12-14T10:01:00', '전복 1 박철수 부산시 마바구 사아로 7'));
+  const first = fakeAI({ '01000000001': [order()], '01000000002': [order({ recipient_name: '박철수', recipient_phone: '', address: '부산시 마바구 사아로 7', items: '전복 1' })] });
+  const asked = await askAll(shop, NOON, first.ai);
+  // 답이 오기 전에 첫 손님이 "전복도 추가요"를 보냈다
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:00:05', '전복도 1박스 추가요'));
+  const res = applyAnswers(shop, asked, NOON);
+  assert.deepEqual([res.read, res.stale], [1, 1], '둘째 손님만 반영되고 첫 손님의 답은 버려진다');
+  assert.deepEqual(shop.rows.map((r) => r.name), ['박철수']);
+  // 첫 손님은 아직 읽어야 할 손님으로 남아 있고, 그대로는 마감이 막힌다
+  assert.deepEqual(pendingThreads(shop).map((t) => t.key), ['01000000001']);
+  assert.equal(closeOut(shop, EVENING).reason, 'unread');
+  // 다시 읽으면 두 문자를 함께 읽은 답이 들어간다
+  const second = fakeAI({ '01000000001': [order({ items: '갈치 2, 전복 1', flags: ['merged'] })] });
+  await readAll(shop, EVENING, second.ai);
+  assert.deepEqual(second.calls, ['01000000001']);
+  const res2 = closeOut(shop, EVENING);
+  assert.equal(res2.ok, true);
+  assert.deepEqual(res2.lines.map((l) => l[0]).sort(), ['갈치 2, 전복 1', '전복 1']);
+});
+
+test('묻는 사이에 마감이 끝났으면 늦게 온 답으로 줄이 다시 생기지 않는다 (두 번 나가지 않게)', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  const { ai } = fakeAI({ '01000000001': [order()] });
+  await readAll(shop, NOON, ai);
+  // 같은 문자를 한 번 더 물어 둔 답이 있다고 하자 (다른 기기나 예약 실행이 동시에 읽은 경우)
+  shop.reads['01000000001'].failed = '다시 읽기';
+  const asked = await askAll(shop, NOON, ai);
+  shop.reads['01000000001'].failed = '';
+  assert.equal(closeOut(shop, EVENING).ok, true);
+  const res = applyAnswers(shop, asked, EVENING);
+  assert.equal(res.stale, 1);
+  assert.equal(shop.rows.length, 1);
+  assert.equal(shop.rows[0].exported, true);
+});
+
+test('한 손님의 읽기가 실패해도 나머지는 읽고, 실패한 손님이 남아 있으면 마감이 막힌다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  receive(shop, sms('B1', '010-0000-0002', '2026-12-14T10:01:00', '전복 1'));
+  const { ai } = fakeAI({ '01000000001': new Error('잠깐 밀림'), '01000000002': [order({ recipient_name: '박철수', address: '부산시 마바구 사아로 7' })] });
+  const res = applyAnswers(shop, await askAll(shop, NOON, ai, { parallel: 2 }), NOON);
+  assert.deepEqual([res.read, res.failed], [1, 1]);
+  assert.equal(shop.reads['01000000001'].failed, '잠깐 밀림');
+  assert.equal(closeOut(shop, EVENING).reason, 'failed');
+});
+
+test('한 번에 읽을 손님 수와 동시에 묻는 수를 지킨다', async () => {
+  const shop = newShop();
+  for (let i = 1; i <= 7; i++) receive(shop, sms(`M${i}`, `010-0000-000${i}`, `2026-12-14T10:0${i}:00`, '갈치 1'));
+  let running = 0, peak = 0;
+  const ai = async () => {
+    running += 1; peak = Math.max(peak, running);
+    await new Promise((r) => setTimeout(r, 5));
+    running -= 1;
+    return { content: [{ type: 'tool_use', input: { orders: [], summary: '', attention: '' } }] };
+  };
+  const asked = await askAll(shop, NOON, ai, { limit: 5, parallel: 3 });
+  assert.equal(asked.length, 5);
+  assert.equal(peak, 3);
+  assert.deepEqual(asked.map((a) => a.key), ['01000000001', '01000000002', '01000000003', '01000000004', '01000000005'], '답은 물은 순서대로 돌아온다');
+  applyAnswers(shop, asked, NOON);
+  assert.equal(pendingThreads(shop).length, 2, '남은 손님은 다음에 읽는다');
+});
+
+test('되살리기: 잘못 뺀 줄과 보류한 줄을 다시 보낼 줄로 돌린다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  await readAll(shop, NOON, fakeAI({ '01000000001': [order(), order({ address: '부산시 마바구 사아로 7', ship_date: '2026-12-16' })] }).ai);
+  const [a, b] = shop.rows;
+  assert.equal(restoreRow(shop, a.id, NOON), false, '오늘 보낼 줄은 되살릴 것이 없다');
+  dropRow(shop, a.id);
+  assert.equal(closeOut(shop, EVENING).lines.length, 0);
+  assert.equal(restoreRow(shop, a.id, EVENING), true);
+  assert.equal(a.status, 'today');
+  // 출고일이 뒤인 줄을 뺐다가 되살리면 그날까지 맡아 둔다
+  dropRow(shop, b.id);
+  restoreRow(shop, b.id, EVENING);
+  assert.equal(b.status, 'hold');
+  // 날짜 없이 보류한 줄을 되살리면 오늘 보낼 줄이 된다
+  holdRow(shop, a.id, '');
+  restoreRow(shop, a.id, EVENING);
+  assert.equal(a.status, 'today');
+  assert.equal(closeOut(shop, EVENING + 60000).lines.length, 1);
+});
+
+test('빨간 표시 막기를 켜면, 확인 표시가 남은 줄은 고치거나 눌러서 확인해야 나간다', async () => {
+  const run = async (strictMarks) => {
+    const shop = newShop({ strictMarks });
+    receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 두어 박스'));
+    await readAll(shop, NOON, fakeAI({ '01000000001': [order({ flags: ['check_items'] })] }).ai);
+    return shop;
+  };
+  // 끈 가게: 지금 판처럼 그대로 나간다
+  assert.equal(closeOut(await run(false), EVENING).ok, true);
+  // 켠 가게: 막히고, 표시를 눌러 확인하면 나간다
+  const shop = await run(true);
+  const blocked = closeOut(shop, EVENING);
+  assert.deepEqual([blocked.ok, blocked.reason, blocked.rows.length], [false, 'red', 1]);
+  assert.equal(shop.rows[0].exported, false);
+  dismissMark(shop, shop.rows[0].id, 'check_items');
+  assert.equal(closeOut(shop, EVENING).ok, true);
+  // 켠 가게: 칸을 고쳐도 나간다
+  const shop2 = await run(true);
+  editRow(shop2, shop2.rows[0].id, { items: '갈치 2' }, EVENING);
+  assert.deepEqual(closeOut(shop2, EVENING).lines.map((l) => l[0]), ['갈치 2']);
+});
+
+test('노란 표시와 알림 표시는 빨간 표시 막기를 켜도 막지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  await readAll(shop, NOON, fakeAI({ '01000000001': [order({ recipient_phone: '', flags: ['merged'] })] }).ai);
+  assert.deepEqual(flagsOf(shop.rows[0]).sort(), ['merged', 'phone_from_sender']);
+  assert.equal(closeOut(shop, EVENING).ok, true);
+});
+
+test('칸 모양 확인: 주소가 짧아 보이거나 전화번호 모양이 달라도 사람이 맞다고 확인하면 넘어간다', async () => {
+  const shop = newShop({ strictMarks: true });
+  const row = addRow(shop, { items: '갈치 1', name: '김영희', phone: '123-4567', address: '하귀 바닷가집' }, NOON);
+  assert.deepEqual(flagsOf(row).sort(), ['addr_short', 'phone_invalid']);
+  assert.equal(closeOut(shop, EVENING).reason, 'red');
+  assert.equal(dismissMark(shop, row.id, 'addr_short'), true);
+  assert.equal(dismissMark(shop, row.id, 'phone_invalid'), true);
+  assert.deepEqual(flagsOf(row), []);
+  // 칸을 다시 고치면 처음부터 다시 본다
+  editRow(shop, row.id, { address: '하귀 등대집' }, NOON);
+  assert.deepEqual(flagsOf(row), ['addr_short']);
+  dismissMark(shop, row.id, 'addr_short');
+  assert.equal(closeOut(shop, EVENING).ok, true);
+});
+
+test('칸 모양 확인으로 빈칸을 넘어갈 수는 없다', () => {
+  const shop = newShop({ strictMarks: true });
+  const row = addRow(shop, { items: '갈치 1', name: '김영희', phone: '', address: '' }, NOON);
+  assert.equal(dismissMark(shop, row.id, 'phone_invalid'), false);
+  assert.equal(flagsOf(row).includes('phone_invalid'), true, '빈 전화번호의 표시는 남는다');
+  assert.equal(dismissMark(shop, row.id, 'addr_missing'), false);
+  assert.equal(closeOut(shop, EVENING).reason, 'blank');
+});
+
+test('사람이 고친 칸 세기: AI가 채운 칸 가운데 고친 칸, 비워 둔 칸을 채운 수, 손으로 넣은 줄', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  receive(shop, sms('B1', '010-0000-0002', '2026-12-14T10:01:00', '전복 1'));
+  await readAll(shop, NOON, fakeAI({
+    '01000000001': [order()],
+    '01000000002': [order({ recipient_name: '', recipient_phone: '', address: '부산시 마바구 사아로 7', items: '전복 1' })],
+  }).ai);
+  const [a, b] = shop.rows;
+  editRow(shop, a.id, { items: '갈치 3', phone: '01000000001' }, NOON); // 품목은 고쳤고, 전화번호는 줄표만 뺐다(고친 것이 아니다)
+  editRow(shop, b.id, { name: '박철수' }, NOON);                        // 비어 있던 이름을 채웠다
+  addRow(shop, { items: '문어 1', name: '최민수', phone: '010-0000-0003', address: '인천시 자차구 카타로 9' }, NOON);
+  const res = closeOut(shop, EVENING);
+  assert.equal(res.ok, true);
+  // a: 품목, 이름, 전화, 주소 4칸(출고일은 비어 있었다) 가운데 1칸 고침. b: 품목, 전화(보낸 번호), 주소 3칸, 이름 1칸 채움.
+  assert.deepEqual(res.stats, { aiRows: 2, manualRows: 1, fields: 7, changed: 1, filled: 1 });
+  assert.deepEqual(statsOf([]), { aiRows: 0, manualRows: 0, fields: 0, changed: 0, filled: 0 });
+});
+
+test('문자 제목: 본문 첫머리를 그대로 딴 제목은 빼고, 다른 내용이면 AI에게 같이 보여 준다', () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2박스 보내주세요 주소는 지난번과 같아요', { type: 'lms', subject: '갈치 2박스 보내주세요' }));
+  receive(shop, sms('B1', '010-0000-0002', '2026-12-14T10:01:00', '서울시 가나구 다라로 12 301호 김영희', { type: 'lms', subject: '전복 3키로 주문' }));
+  const text = (key) => threadToText({ msgs: [{ ...shop.messages.find((m) => m.from === key), isNew: true, dir: 'in' }] }, NOON);
+  assert.equal(text('01000000001').includes('제목:'), false);
+  assert.match(text('01000000002'), /제목: 전복 3키로 주문\n서울시 가나구/);
+});

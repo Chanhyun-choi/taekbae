@@ -30,10 +30,13 @@ export async function fetchMedia(env, shop, now, only = {}) {
   const key = await keyOf(env, shop);
   const updates = [];
   let stored = 0, failed = 0;
+  // 기다려 두는 실패: 우리가 고치면 풀리는 까닭(아는 주소 목록에 없는 주소, 키가 틀리거나 권한이 없음)이다.
+  // 이런 것은 다시 받은 횟수에 넣지 않는다. 횟수가 차서 '못 받음'으로 굳으면, 고친 뒤에도 사진이 돌아오지 않는다.
+  const hold = (msg) => Object.assign(new Error(msg), { hold: true });
   for (const r of rows) {
     try {
       const u = new URL(r.url);
-      if (u.protocol !== 'https:' || !KEY_HOSTS.includes(u.hostname)) throw new Error('모르는 주소');
+      if (u.protocol !== 'https:' || !KEY_HOSTS.includes(u.hostname)) throw hold('모르는 주소');
       const auth = { Authorization: `Bearer ${key}` };
       let res = await out(env)(r.url, { headers: auth, redirect: 'manual' });
       // 업체가 다른 주소(보관소)로 넘겨주면 한 번만 따라간다. 허용한 주소가 아니면 키를 떼고 간다 (키가 모르는 곳으로 새지 않게).
@@ -43,8 +46,11 @@ export async function fetchMedia(env, shop, now, only = {}) {
         if (n.protocol !== 'https:') throw new Error('모르는 주소');
         res = await out(env)(n.toString(), { headers: KEY_HOSTS.includes(n.hostname) ? auth : {}, redirect: 'manual' });
       }
+      if (res.status === 401 || res.status === 403) throw hold(`응답 ${res.status} (키나 권한 확인)`);
       if (!res.ok) throw new Error(`응답 ${res.status}`);
       const type = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      // 크기를 미리 알려 주면 받기 전에 본다
+      if (Number(res.headers.get('Content-Length')) > MAX_MEDIA_BYTES) throw new Error('너무 큼');
       const bytes = await res.arrayBuffer();
       if (bytes.byteLength > MAX_MEDIA_BYTES) throw new Error('너무 큼');
       await env.MEDIA.put(mediaKey(shop.id, r.message_id, r.idx), bytes, { httpMetadata: { contentType: type } });
@@ -53,9 +59,11 @@ export async function fetchMedia(env, shop, now, only = {}) {
       stored += 1;
     } catch (e) {
       // 다음에 다시 받는다. 간격을 점점 늘리고, 여러 번 실패하면 그만둔다 (화면에는 '사진을 받지 못했어요'로 보인다)
-      const tries = r.tries + 1;
+      // 기다려 두는 실패는 횟수를 올리지 않고 한 시간 뒤에 다시 본다.
+      const tries = r.tries + (e && e.hold ? 0 : 1);
+      const wait = e && e.hold ? 60 * 60 * 1000 : tries * 10 * 60 * 1000;
       updates.push(env.DB.prepare('UPDATE media SET status = ?, tries = ?, next_try_at = ?, last_error = ? WHERE shop_id = ? AND message_id = ? AND idx = ?')
-        .bind(tries >= MAX_TRIES ? 'failed' : 'pending', tries, now + tries * 10 * 60 * 1000, String((e && e.message) || e).slice(0, 80), shop.id, r.message_id, r.idx));
+        .bind(tries >= MAX_TRIES ? 'failed' : 'pending', tries, now + wait, String((e && e.message) || e).slice(0, 80), shop.id, r.message_id, r.idx));
       failed += 1;
     }
   }
@@ -71,40 +79,57 @@ export async function reconcile(env, shop, now) {
   if (!shop.api_key_enc || !shop.account_id) return null;
   const key = await keyOf(env, shop);
   const since = now - SYNC_DAYS * 24 * 3600 * 1000;
-  let seen = 0, added = 0, note = '';
+  let seen = 0, added = 0, note = '', ok = false;
+  // 사진 주소는 글자로 오거나 { url } 묶음으로 올 수 있다고 보고 둘 다 받는다 (실제 모양은 아직 확인하지 못했다)
+  const urlOf = (u) => (typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : ''));
   try {
-    // 1. 업체의 목록에서 볼 기간의 받은 문자를 모은다
-    const listed = [];
+    // 1. 업체의 목록에서 볼 기간의 받은 문자를 모은다. 목록은 최신 것부터 온다.
+    const listed = new Map(); // 문자 id → 문자. 같은 문자가 두 쪽에 걸쳐 나와도 한 번만 센다.
+    let got = 0;
     for (let page = 0; page < 5; page++) {
       const url = `${API_BASE}/v1/accounts/${encodeURIComponent(shop.account_id)}/messages?status=received&pageSize=100&page=${page}`;
-      const res = await out(env)(url, { headers: { Authorization: `Bearer ${key}` } });
+      // 다른 주소로 넘겨주면 따라가지 않는다 (키가 모르는 곳으로 실려 가지 않게)
+      const res = await out(env)(url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'manual' });
       if (!res.ok) throw new Error(`응답 ${res.status}`);
-      const data = (await res.json()).data || [];
-      let fresh = 0;
+      const body = await res.json();
+      const data = Array.isArray(body && body.data) ? body.data : [];
+      got += data.length;
+      let fresh = 0, repeated = 0;
       for (const m of data) {
+        if (!m || typeof m !== 'object') continue;
         const at = Date.parse(m.dateCreated || '');
-        if (m.direction !== 'inbound' || !m.messageId || !Number.isFinite(at) || at < since) continue;
+        if (String(m.direction || '').toLowerCase() !== 'inbound' || !m.messageId || !Number.isFinite(at) || at < since) continue;
         fresh += 1;
-        listed.push({
-          id: String(m.messageId), from: m.from, to: m.to, type: m.type, subject: m.subject || '', body: m.body || '',
-          media: Array.isArray(m.mediaUrl) ? m.mediaUrl.slice(0, 20) : [], at, source: 'sync',
+        const id = String(m.messageId);
+        if (listed.has(id)) { repeated += 1; continue; }
+        listed.set(id, {
+          id, from: m.from, to: m.to, type: m.type, subject: m.subject, body: m.body,
+          media: (Array.isArray(m.mediaUrl) ? m.mediaUrl : []).map(urlOf).filter(Boolean).slice(0, 20), at, source: 'sync',
         });
       }
-      // 한 쪽이 다 차지 않았거나, 이 쪽에 볼 기간의 문자가 하나도 없으면 끝
-      if (data.length < 100 || !fresh) break;
+      // 끝내는 때: 빈 쪽, 이 쪽에 볼 기간의 문자가 하나도 없음, 앞에서 본 문자만 되풀이됨, 업체가 알려 준 전체 건수를 다 봄.
+      // (한 쪽이 100건보다 적다고 끝내지 않는다. 업체가 한 쪽의 크기를 더 작게 잡을 수 있다)
+      const total = Number(body && body.meta && body.meta.total);
+      if (!data.length || !fresh || repeated === fresh || (Number.isFinite(total) && got >= total)) break;
     }
-    seen = listed.length;
+    seen = listed.size;
     // 2. 우리가 이미 가진 문자를 한 번에 읽어, 없는 것만 한 묶음으로 쌓는다
     const have = new Set((await env.DB.prepare('SELECT id FROM messages WHERE shop_id = ? AND at >= ?')
       .bind(shop.id, since - 24 * 3600 * 1000).all()).results.map((r) => r.id));
-    const missing = listed.filter((m) => !have.has(m.id));
+    // 오래된 것부터 쌓는다. 시각이 같은 문자는 쌓인 순서로 줄을 세우기 때문에,
+    // 최신 것부터 쌓으면 쪼개져 온 문자의 조각이 거꾸로 이어진다.
+    const missing = [...listed.values()].filter((m) => !have.has(m.id)).reverse().sort((a, b) => a.at - b.at);
     if (missing.length) added = (await storeMessages(env, shop.id, missing, now)).length;
     note = added ? `빠진 문자 ${added}건을 채움` : `빠진 문자 없음 (최근 ${SYNC_DAYS}일 ${seen}건 확인)`;
+    if (added < missing.length) note += `, ${missing.length - added}건은 쌓지 못함`;
+    ok = true;
   } catch (e) {
     note = `맞춰 보지 못함: ${String((e && e.message) || e).slice(0, 60)}`;
   }
-  await env.DB.prepare('UPDATE shops SET last_sync_at = ?, last_sync_note = ? WHERE id = ?').bind(now, note, shop.id).run();
-  return { seen, added, note };
+  // 맞춰 본 때는 성공했을 때만 적는다. 실패한 가게가 '방금 맞춰 봄'으로 적히면 다음 차례에 뒤로 밀려 계속 못 돈다.
+  if (ok) await env.DB.prepare('UPDATE shops SET last_sync_at = ?, last_sync_note = ? WHERE id = ?').bind(now, note, shop.id).run();
+  else await env.DB.prepare('UPDATE shops SET last_sync_note = ? WHERE id = ?').bind(note, shop.id).run();
+  return { seen, added, note, ok };
 }
 
 /* ---------- 문자 받을 주소 등록 ---------- */
@@ -117,13 +142,13 @@ export async function registerHook(env, shop, hookUrl) {
   const base = `${API_BASE}/v1/accounts/${encodeURIComponent(shop.account_id)}/webhooks`;
   const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
   try {
-    const list = await out(env)(base, { headers });
+    const list = await out(env)(base, { headers, redirect: 'manual' });
     if (list.ok) {
       const body = await list.json();
       const hooks = Array.isArray(body) ? body : (body.data || body.webhooks || []);
       if (hooks.some((h) => h && h.url === hookUrl && (h.events || []).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
     }
-    const res = await out(env)(base, { method: 'POST', headers, body: JSON.stringify({ url: hookUrl, events: ['message.received'] }) });
+    const res = await out(env)(base, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify({ url: hookUrl, events: ['message.received'] }) });
     if (res.ok) return { ok: true, note: '등록했어요.' };
     if (res.status === 401 || res.status === 403) return { ok: false, note: 'API 키가 맞지 않거나 주소를 등록할 권한이 없어요.' };
     return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}).` };

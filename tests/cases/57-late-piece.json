@@ -109,6 +109,12 @@
       "count": 1
     },
     {
+      "do": "dismiss",
+      "label": "여춘심 전복",
+      "mark": "addr_unclear",
+      "why": "사장이 원문을 보고 주소가 맞다고 눌러 확인한다"
+    },
+    {
       "do": "close",
       "at": "2026-12-14T17:05:00",
       "auto": true

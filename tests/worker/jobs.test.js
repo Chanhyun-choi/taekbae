@@ -127,7 +127,10 @@ test('문자 300건을 맞춰 보고 사진까지 받는 예약 실행이 무료
   const others = (await server.rawDb.prepare("SELECT COUNT(*) AS n FROM shops WHERE id <> ? AND api_key_enc <> ''").bind(shop.id).first()).n;
   server.counter.db = 0; server.counter.out = 0; server.outCalls.length = 0;
   serveList(shop, list);
-  await tick(server.env, now);
+  // 여기서는 맞춰 보기와 사진 받기에 드는 횟수만 센다. 미리 읽기는 AI 키가 없으면 돌지 않는다 (읽기의 한도는 따로 시험한다).
+  const fakeAI = server.env.AI_CALL;
+  server.env.AI_CALL = null;
+  try { await tick(server.env, now); } finally { server.env.AI_CALL = fakeAI; }
   assert.equal((await shop.stored()).length, 300);
   assert.equal((await shop.stored()).some((m) => m.id === 'list-150' && m.source === 'sync'), true, '둘째 쪽의 빠진 문자를 못 채웠다');
   const mine = server.outCalls.filter((c) => c.url.includes(shop.accountId) || c.url.includes('/v1/media/'));

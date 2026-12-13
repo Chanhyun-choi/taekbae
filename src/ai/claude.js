@@ -25,9 +25,13 @@ export function costOf(model, usage) {
 //   effort  생각 깊이(low, medium, high). 모델마다 기본값이 달라서 항상 적어 보낸다.
 //   baseURL AI 서버 주소. 따로 주지 않으면 Anthropic의 공식 주소로 못 박는다.
 //           (SDK는 환경 값 ANTHROPIC_BASE_URL이 있으면 그 주소로 보낸다. 작업 환경에 다른 용도의 주소가 잡혀 있어도 따라가지 않게 하려는 것이다)
-export function makeClaude({ model, effort = 'medium', apiKey, baseURL = 'https://api.anthropic.com' } = {}) {
+//   maxRetries, timeoutMs  서버에서 쓸 때 줄여 잡는다 (요청 하나가 쓸 수 있는 바깥 호출 수와 기다리는 시간에 한도가 있다)
+export function makeClaude({ model, effort = 'medium', apiKey, baseURL = 'https://api.anthropic.com', maxRetries, timeoutMs } = {}) {
   // 키를 따로 주지 않으면 SDK가 환경에서 찾는다. 잠깐 밀린 요청(429, 5xx)은 SDK가 알아서 두 번까지 다시 보낸다.
-  const client = new Anthropic(apiKey ? { apiKey, baseURL } : { baseURL });
+  const opts = apiKey ? { apiKey, baseURL } : { baseURL };
+  if (maxRetries != null) opts.maxRetries = maxRetries;
+  if (timeoutMs != null) opts.timeout = timeoutMs;
+  const client = new Anthropic(opts);
   return async function callClaude(payload) {
     try {
       // 양식(도구)을 강제로 쓰게 하는 설정(tool_choice)은 넣지 않는다. 새 모델은 그 설정을 거절한다.

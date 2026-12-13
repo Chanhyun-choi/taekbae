@@ -73,6 +73,64 @@ export const MIGRATIONS = [
       PRIMARY KEY (shop_id, message_id, idx)
     )`,
   ],
+  // 2번: 주문 (주문 줄, 단골 주소록, 손님별 읽기 기록, 내보낸 파일)
+  [
+    // 가게에 더하는 칸
+    'ALTER TABLE shops ADD COLUMN rev INTEGER NOT NULL DEFAULT 0',           // 주문 자료의 판 번호. 바꿀 때마다 새 값이 된다. 두 곳에서 동시에 바꾸는 것을 막는 데 쓴다.
+    'ALTER TABLE shops ADD COLUMN next_row_id INTEGER NOT NULL DEFAULT 1',   // 다음 주문 줄의 번호
+    'ALTER TABLE shops ADD COLUMN read_no INTEGER NOT NULL DEFAULT 0',       // 몇 번 읽었는지
+    'ALTER TABLE shops ADD COLUMN close_no INTEGER NOT NULL DEFAULT 0',      // 몇 번 마감했는지
+    "ALTER TABLE shops ADD COLUMN products TEXT NOT NULL DEFAULT ''",        // 품목 표기 목록 (AI가 품목을 이 표기로 적는다)
+    "ALTER TABLE shops ADD COLUMN model TEXT NOT NULL DEFAULT ''",           // 읽는 AI 모델. 비어 있으면 기본 모델
+    'ALTER TABLE shops ADD COLUMN book_days INTEGER NOT NULL DEFAULT 365',   // 단골 주소록을 마지막 주문 뒤 며칠 두는지
+    'ALTER TABLE shops ADD COLUMN strict_marks INTEGER NOT NULL DEFAULT 1',  // 빨간 확인 표시가 남은 줄이 있으면 마감을 막을지 (1이면 막는다)
+    // 주문 줄. 줄의 모든 값은 data에 JSON으로 두고, 지울 때 볼 칸만 따로 뺐다.
+    `CREATE TABLE IF NOT EXISTS orders (
+      shop_id TEXT NOT NULL,
+      id INTEGER NOT NULL,                    -- 가게 안에서의 줄 번호
+      status TEXT NOT NULL,                   -- today(오늘 보낼 줄), hold(맡아 둔 줄), drop(뺀 줄)
+      exported INTEGER NOT NULL DEFAULT 0,    -- 내보냈으면 1
+      exported_on TEXT NOT NULL DEFAULT '',   -- 내보낸 날
+      closed_on TEXT NOT NULL DEFAULT '',     -- 뺀 줄이 마감을 지난 날
+      data TEXT NOT NULL,
+      PRIMARY KEY (shop_id, id)
+    )`,
+    // 단골 주소록. 손님(보낸 번호)마다 최근 주소 3개까지.
+    `CREATE TABLE IF NOT EXISTS book (
+      shop_id TEXT NOT NULL,
+      cust_key TEXT NOT NULL,                 -- 손님이 문자를 보낸 번호
+      entries TEXT NOT NULL,                  -- [{ name, phone, address, date }] 최근 것부터 (JSON)
+      last_date TEXT NOT NULL,                -- 마지막으로 주문이 나간 날. 이날부터 book_days가 지나면 지운다
+      PRIMARY KEY (shop_id, cust_key)
+    )`,
+    // 손님별 마지막 읽기. sig는 그때 읽은 새 문자들의 이름표다. 새 문자가 더 오면 이름표가 달라져서 다시 읽는다.
+    `CREATE TABLE IF NOT EXISTS reads (
+      shop_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      sig TEXT NOT NULL,
+      failed TEXT NOT NULL DEFAULT '',        -- 읽지 못했으면 그 이유
+      tries INTEGER NOT NULL DEFAULT 0,       -- 같은 문자를 읽다 실패한 횟수
+      summary TEXT NOT NULL DEFAULT '',
+      attention TEXT NOT NULL DEFAULT '',     -- 주문은 아니지만 사장이 꼭 봐야 할 내용
+      at INTEGER NOT NULL,
+      PRIMARY KEY (shop_id, thread_key)
+    )`,
+    // 마감할 때 내보낸 줄들. 파일을 다시 받을 수 있게 둔다. 기한이 지나면 줄(lines)은 지우고 숫자(stats)만 남긴다.
+    `CREATE TABLE IF NOT EXISTS exports (
+      shop_id TEXT NOT NULL,
+      close_no INTEGER NOT NULL,
+      day TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      count INTEGER NOT NULL,                 -- 내보낸 줄 수
+      lines TEXT NOT NULL,                    -- 내보낸 줄들 (JSON)
+      stats TEXT NOT NULL DEFAULT '{}',       -- AI가 채운 칸 가운데 사람이 고친 칸 수 같은 숫자 (손님 자료 없음)
+      PRIMARY KEY (shop_id, close_no)
+    )`,
+    // 마감 전 문자만 빨리 찾는 색인 (예약 실행이 10분마다 '읽을 것이 있는 가게'를 찾는다)
+    'CREATE INDEX IF NOT EXISTS messages_unsettled ON messages (shop_id, from_no) WHERE settled = 0',
+    // 지킴이 표. 값이 1이 아니면 들어가지 않는다. 묶음 안에서 '조건이 안 맞으면 전부 없던 일로' 만드는 데 쓴다 (store.js).
+    'CREATE TABLE IF NOT EXISTS guard (k TEXT PRIMARY KEY, ok INTEGER NOT NULL CHECK (ok = 1))',
+  ],
 ];
 
 // 틀이 맞춰졌는지는 서버가 떠 있는 동안 한 번만 확인한다
@@ -86,22 +144,38 @@ export function ensureSchema(env) {
 // 시험에서 DB를 새로 만들 때 '확인했음' 표시를 지운다
 export function forgetSchema() { ready = null; }
 
-async function migrate(db) {
-  // 평소에는 이 질의 하나로 끝난다 (무료 요금제는 요청 하나에 DB 질의가 50번까지라 아낀다)
-  let version = 0;
+// 지금 틀이 몇 번까지 맞춰져 있는지 읽는다. 맨 처음이라 표가 없으면 표를 만들고 0을 돌려준다.
+async function versionOf(db) {
   try {
     const row = await db.prepare("SELECT v FROM meta WHERE k = 'schema'").first();
-    version = row ? Number(row.v) : 0;
+    return row ? Number(row.v) || 0 : 0;
   } catch (e) {
-    // 맨 처음이라 표가 아직 없다
+    // 표가 아직 없을 때만 '처음'으로 본다. 잠깐의 DB 오류까지 처음으로 알면, 이미 맞춘 틀을 처음부터 다시 맞추려다
+    // 틀 번호를 낮춰 적고 그 뒤로 모든 요청이 실패한다. 그런 오류는 그대로 올려서 다음 요청이 다시 해 보게 한다.
+    if (!/no such table/i.test(String((e && e.message) || e))) throw e;
     await db.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)').run();
+    return 0;
   }
-  for (; version < MIGRATIONS.length; version++) {
-    // 묶음 하나는 한꺼번에 들어가거나 하나도 안 들어간다
-    await db.batch([
-      ...MIGRATIONS[version].map((sql) => db.prepare(sql)),
-      db.prepare("INSERT INTO meta (k, v) VALUES ('schema', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(String(version + 1)),
-    ]);
+}
+
+async function migrate(db) {
+  // 평소에는 질의 하나로 끝난다 (무료 요금제는 요청 하나에 DB 질의가 50번까지라 아낀다)
+  let version = await versionOf(db);
+  while (version < MIGRATIONS.length) {
+    try {
+      // 묶음 하나는 한꺼번에 들어가거나 하나도 안 들어간다. 틀 번호는 올리기만 하고 낮춰 적지 않는다.
+      await db.batch([
+        ...MIGRATIONS[version].map((sql) => db.prepare(sql)),
+        db.prepare(`INSERT INTO meta (k, v) VALUES ('schema', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v
+          WHERE CAST(meta.v AS INTEGER) < CAST(excluded.v AS INTEGER)`).bind(String(version + 1)),
+      ]);
+      version += 1;
+    } catch (e) {
+      // 다른 요청이 같은 묶음을 먼저 넣었으면 그 사이 틀 번호가 올라가 있다. 그러면 그다음 묶음부터 잇는다.
+      const after = await versionOf(db);
+      if (after <= version) throw e;
+      version = after;
+    }
   }
 }
 
@@ -113,25 +187,45 @@ export const mediaKey = (shopId, messageId, idx) => `${shopId}/${messageId}/${id
 // 문자와 딸린 사진 줄은 한꺼번에 들어가거나 하나도 안 들어간다.
 // 돌려주는 값: 새로 쌓인 문자들 [{ id, media(사진 수) }]
 export async function storeMessages(env, shopId, list, now) {
-  const stmts = [];
-  const heads = []; // 묶음 안에서 문자 줄이 놓인 자리
-  for (const m of list) {
-    const id = String(m.id || '').trim();
-    if (!id || !Number.isFinite(m.at)) continue;
-    const urls = (m.media || []).filter(Boolean);
-    heads.push({ at: stmts.length, id, media: urls.length });
-    stmts.push(env.DB.prepare(
-      `INSERT INTO messages (shop_id, id, from_no, to_no, type, subject, body, num_media, at, received_at, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (shop_id, id) DO NOTHING`,
-    ).bind(shopId, id, localDigits(m.from), localDigits(m.to), String(m.type || 'sms').toLowerCase(), m.subject || '', m.body == null ? '' : String(m.body), urls.length, m.at, now, m.source || 'hook'));
-    urls.forEach((url, i) => stmts.push(env.DB.prepare(
-      'INSERT INTO media (shop_id, message_id, idx, url) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
-    ).bind(shopId, id, i, url)));
-  }
-  if (!stmts.length) return [];
-  const res = await env.DB.batch(stmts);
+  // 업체가 보낸 값이 글자가 아닐 수도 있다(숫자, 빈 값, 묶음). DB에 넣기 전에 글자로 맞춘다.
+  const text = (v) => (v == null || typeof v === 'object' ? '' : String(v));
+  const build = (items) => {
+    const stmts = [];
+    const heads = []; // 묶음 안에서 문자 줄이 놓인 자리
+    for (const m of items) {
+      const id = text(m.id).trim();
+      if (!id || !Number.isFinite(m.at)) continue;
+      const urls = (Array.isArray(m.media) ? m.media : []).map(text).filter(Boolean);
+      heads.push({ at: stmts.length, id, media: urls.length });
+      stmts.push(env.DB.prepare(
+        `INSERT INTO messages (shop_id, id, from_no, to_no, type, subject, body, num_media, at, received_at, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (shop_id, id) DO NOTHING`,
+      ).bind(shopId, id, localDigits(text(m.from)), localDigits(text(m.to)), (text(m.type) || 'sms').toLowerCase(), text(m.subject), text(m.body), urls.length, m.at, now, text(m.source) || 'hook'));
+      urls.forEach((url, i) => stmts.push(env.DB.prepare(
+        'INSERT INTO media (shop_id, message_id, idx, url) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      ).bind(shopId, id, i, url)));
+    }
+    return { stmts, heads };
+  };
   // 줄이 실제로 들어간 문자만 새 문자다
-  return heads.filter((h) => res[h.at].meta.changes > 0).map((h) => ({ id: h.id, media: h.media }));
+  const run = async ({ stmts, heads }) => {
+    if (!stmts.length) return [];
+    const res = await env.DB.batch(stmts);
+    return heads.filter((h) => res[h.at].meta.changes > 0).map((h) => ({ id: h.id, media: h.media }));
+  };
+  try {
+    return await run(build(list));
+  } catch (e) {
+    // 한 건 때문에 묶음 전체가 실패했으면 한 건씩 다시 쌓는다. 이상한 한 건이 나머지 문자를 막지 않게 한다.
+    if (list.length < 2) throw e;
+    const out = [];
+    let bad = 0;
+    for (const m of list) {
+      try { out.push(...await run(build([m]))); } catch (err) { bad += 1; }
+    }
+    if (bad) console.log(`문자 쌓기: ${list.length}건 가운데 ${bad}건을 쌓지 못함 (가게 ${String(shopId).slice(0, 6)})`);
+    return out;
+  }
 }
 
 // 문자 한 건을 쌓는다. 이미 있는 문자면 null을 돌려준다.

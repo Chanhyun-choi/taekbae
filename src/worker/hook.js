@@ -50,10 +50,12 @@ export async function handleHook(request, env, ctx, shop, now) {
     return new Response(null, { status: 204 });
   }
 
-  await env.DB.prepare('UPDATE shops SET last_hook_at = ? WHERE id = ?').bind(now, shop.id).run();
+  // 4. 받은 문자가 아니면(발송 결과, 구독 알림 등) 받았다고만 답한다. 값의 대소문자는 가리지 않는다.
+  const lower = (v) => String(v || '').toLowerCase();
+  if (lower(params.Direction) !== 'inbound' || lower(params.Status) !== 'received' || !params.MessageId) return new Response(null, { status: 204 });
 
-  // 4. 받은 문자가 아니면(발송 결과, 구독 알림 등) 받았다고만 답한다
-  if (params.Direction !== 'inbound' || params.Status !== 'received' || !params.MessageId) return new Response(null, { status: 204 });
+  // '마지막으로 문자가 들어온 때'는 문자가 왔을 때만 적는다
+  await env.DB.prepare('UPDATE shops SET last_hook_at = ? WHERE id = ?').bind(now, shop.id).run();
 
   // 5. 쌓는다
   const stored = await storeMessage(env, shop.id, {
