@@ -294,6 +294,22 @@ test('줄의 "새 문자 있음 - 봤어요"는 화면이 보여 준 문자까�
   });
 });
 
+test('"새 문자 확인 필요 - 이대로 보내요"도 화면이 보여 준 문자까지만 본 것으로 친다 (그사이 다른 기기에서 새 문자를 넘겼을 때)', opts, async () => {
+  const shop = await shopWith([A], { [keyA]: answer([order()]) });
+  await shop.hook({ MessageId: 'wa2', From: A.From, Body: '입금했어요' });
+  assert.equal(loc(await shop.pressThread('skip', keyA)), '/orders?n=skippedrow#r1');
+  const old = markFields(cardOf(await shop.page(), '갈치 2'), 'new_unread'); // 사장이 연 화면의 단추
+  // 그사이 취소 문자가 오고, 다른 기기에서 그 문자를 넘겼다
+  await shop.hook({ MessageId: 'wa3', From: A.From, Body: '죄송해요 취소할게요' });
+  assert.equal(loc(await shop.pressThread('skip', keyA)), '/orders?n=skippedrow#r1');
+  assert.equal(loc(await shop.browser.post('/orders/1/ok', old)), '/orders?n=newmsg#r1');
+  assert.ok((await orderRows(shop))[0].data.marks.includes('new_unread'), '보지 않은 취소 문자의 표시는 남는다');
+  // 다시 연 화면의 단추로는 지워진다
+  const now = markFields(cardOf(await shop.page(), '갈치 2'), 'new_unread');
+  assert.notEqual(now.sig, old.sig);
+  assert.equal(loc(await shop.browser.post('/orders/1/ok', now)), '/orders?c=1#close');
+});
+
 test('"빈칸 저장"은 비어 있는 칸에 적은 것만 받는다. 다른 기기에서 채운 칸을 덮어쓰지 않는다', opts, async () => {
   const shop = await shopWith([A], { [keyA]: answer([order({ recipient_name: '', address: '' })]) });
   // 다른 기기에서 주소를 채웠다

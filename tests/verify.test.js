@@ -537,6 +537,23 @@ test('넘길 때 사람이 손댄 줄, 맡아 둔 줄, 손으로 넣은 줄에�
   assert.equal(skipThread(shop3, KEY, NOON), false);
 });
 
+test('넘긴 줄은 그 문자까지 본 줄로 적는다. 확인한 뒤에 같은 문자를 또 넘겨도 표시가 다시 붙지 않는다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }).ai);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '감사합니다'));
+  assert.equal(skipThread(shop, KEY, EVENING, shownTag(shop, threadOf(shop))), true);
+  const row = shop.rows[0];
+  assert.equal(row.seenSig, 'A1,A2', '줄에 어느 문자까지 봤는지 적는다 (화면의 단추가 이 값을 싣는다)');
+  assert.equal(dismissMark(shop, row.id, 'new_unread'), true);
+  // 사장이 '다시 읽기'를 눌렀는데 AI가 또 읽지 못해서 다시 넘긴다. 문자는 그대로다.
+  rereadThread(shop, KEY, EVENING);
+  await readAll(shop, EVENING, fakeAI({ [KEY]: new Error('거절') }).ai);
+  assert.equal(skipThread(shop, KEY, EVENING, shownTag(shop, threadOf(shop))), true);
+  assert.deepEqual(row.marks, [], '이미 확인한 문자라 표시가 다시 붙지 않는다');
+  assert.equal(closeOut(shop, EVENING).ok, true);
+});
+
 test('뺀 줄이 보관 기간이 지나 지워져도 "뺀 주문과 비슷함"은 사람이 누를 때까지 남는다', async () => {
   const shop = newShop({ strictMarks: false, keepDays: 7 });
   receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 28일에 보내주세요 김영희 서울시 가나구 다라로 12 301호'));
