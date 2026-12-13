@@ -125,6 +125,8 @@ test('아직 안 읽은 새 문자를 "주문이 없는 문자예요"로 넘겨�
     assert.ok(row.data.marks.includes('new_msg') && !row.data.marks.includes('new_unread'));
     const page = await held.page();
     assert.ok(cardOf(page, '김영희').includes('이 손님의 새 문자 있음'));
+    // 맡아 둔 주문이어도 손님 문자가 펼쳐져 있어 새 문자가 바로 보인다
+    assert.ok(cardOf(page, '김영희').includes('<details class="src" open>') && cardOf(page, '김영희').includes('주문 취소할게요'));
     assert.ok(section(page, 'noorder').includes('주문 취소할게요'));
   });
 });

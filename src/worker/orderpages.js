@@ -195,6 +195,8 @@ function orderCard(row, view, kind) {
   const acts = kind === 'today' || kind === 'held';
   const twin = row.maybeOf && row.marks.includes('maybe_same') && view.rowById.get(row.maybeOf);
   const gone = row.droppedOf && row.marks.includes('maybe_dropped') && view.rowById.get(row.droppedOf);
+  // 새 문자 표시가 붙은 줄은 맡아 둔 주문이어도 손님 문자를 펼쳐 둔다 (취소나 변경인지 한 번 덜 누르고 바로 보이게)
+  const newMsg = acts && (row.marks.includes('new_unread') || row.marks.includes('new_msg'));
   const ship = row.shipDate ? `<p class="ship">출고일 ${esc(dayLabel(row.shipDate))}${row.shipNote ? ` · 손님 말: ${esc(row.shipNote)}` : ''}</p>`
     : (kind === 'held' ? '<p class="ship">날짜 없이 보류했어요. 다음 파일을 만든 뒤에 다시 나와요.</p>' : (row.shipNote ? `<p class="ship">손님 말: ${esc(row.shipNote)}</p>` : ''));
   // 주소가 빈 줄: 이 손님에게 지난번에 보낸 주소가 있으면 눌러서 고르게 한다
@@ -219,7 +221,7 @@ ${acts ? hintsOf(row, view).map((t) => `<p class="why">${esc(t)}</p>`).join('\n'
 ${twin ? `<p class="hint"><a href="#r${twin.id}">비슷한 주문 보기: ${esc(twin.items)} · ${esc(twin.name)}</a></p>` : ''}
 ${gone ? `<p class="hint"><a href="#r${gone.id}">뺀 주문 보기: ${esc(gone.items)} · ${esc(gone.name)}</a></p>` : ''}
 ${acts && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}
-${kind === 'sent' ? '' : sourceOf(row, view, red)}
+${kind === 'sent' ? '' : sourceOf(row, view, red || newMsg)}
 ${buttons ? `<div class="row">${buttons}</div>` : ''}
 </article>`;
 }
