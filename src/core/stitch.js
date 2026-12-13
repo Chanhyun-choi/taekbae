@@ -129,14 +129,20 @@ function joined(parts, unsure) {
 //  손님이 따로 보낸 두 통이 잘못 붙었을 때도 "…로 15" + "2층이에요"가 "152층"이 된다)
 // 세 글자만 보는 까닭: 이음 자리가 주소의 맨 앞이나 맨 끝 가까이에 있어도 잡으려는 것이다.
 // 길게 보면 "…아파트 3" + "01호입니다"처럼 주소가 이음 자리 바로 뒤에서 끝날 때 놓친다.
-export function seamKeys(msg) {
-  const keys = [];
-  if (!msg.joined) return keys;
+export const seamKeys = (msg) => seamsOf(msg).flatMap((s) => s.keys);
+
+// 이은 문자의 이음 자리들. 자리마다 { keys(이음 자리에 걸친 글자들), before(앞 조각의 글), after(뒤 조각의 글) }
+// 화면이 "어느 자리에서 나뉘었는지"를 보여 줄 때 before와 after를 쓴다.
+export function seamsOf(msg) {
+  const out = [];
+  if (!msg.joined) return out;
   for (let i = 0; i < msg.parts.length - 1; i++) {
     const a = [...msg.parts[i].body.replace(/\s/g, '')];
     const b = [...msg.parts[i + 1].body.replace(/\s/g, '')];
+    const keys = [];
     if (a.length >= 2 && b.length >= 1) keys.push(a.slice(-2).join('') + b[0]);
     if (a.length >= 1 && b.length >= 2) keys.push(a[a.length - 1] + b.slice(0, 2).join(''));
+    out.push({ keys, before: msg.parts[i].body, after: msg.parts[i + 1].body });
   }
-  return keys;
+  return out;
 }

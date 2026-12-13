@@ -121,7 +121,10 @@ export function inboxPage({ shop, day, today, items, count, pasted, shots, older
   const isToday = day === today;
   const empty = isToday ? '오늘은 아직 온 문자가 없어요.' : '이날은 온 문자가 없어요.';
   const olderNote = isToday && older && older.n
-    ? `<p class="notice">아직 정리하지 않은 지난 문자가 ${older.n}건 있어요. <a href="/?day=${esc(older.day)}">${esc(dayLabel(older.day))} 문자 보기</a> · <a href="/orders">주문 정리로 가기</a></p>` : '';
+    ? `<p class="notice">아직 정리하지 않은 지난 문자가 ${older.n}건 있어요. 이 화면에는 오늘 온 문자만 보여요. <a href="/?day=${esc(older.day)}">${esc(dayLabel(older.day))} 문자 보기</a> · <a href="/orders">주문 정리에서 모아 보기</a></p>` : '';
+  // 길어서 나뉘어 온 문자는 이어서 한 통으로 보여 주므로, 받은 건수와 보이는 통 수가 다를 수 있다. 다르면 까닭을 적는다.
+  const shown = items.filter((m) => m.type !== 'paste' && m.type !== 'shot').length;
+  const joinedNote = shown < count ? ` (길어서 나뉘어 온 문자는 이어 붙여서 ${shown}통으로 보여요)` : '';
   return layout(`${shop.name} 문자함`, `${topBar(shop, 'inbox')}
 ${healthNotice(shop, now)}${olderNote}
 <nav class="days">
@@ -129,14 +132,14 @@ ${healthNotice(shop, now)}${olderNote}
 <strong>${esc(dayLabel(day))}${isToday ? ' (오늘)' : ''}</strong>
 ${isToday ? '<span class="btn small off">다음날</span>' : `<a class="btn small" href="/?day=${addDays(day, 1)}">다음날</a>`}
 </nav>
-<p class="count">받은 문자 ${count}건${pasted ? ` · 붙여 넣은 글 ${pasted}건` : ''}${shots ? ` · 올린 캡처 ${shots}건` : ''}${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
+<p class="count">받은 문자 ${count}건${joinedNote}${pasted ? ` · 붙여 넣은 글 ${pasted}건` : ''}${shots ? ` · 올린 캡처 ${shots}건` : ''}${isToday ? '' : ' · <a href="/">오늘로 가기</a>'}</p>
 <main${isToday ? ' data-live' : ''}>
 ${items.length ? items.map(messageCard).join('\n') : `<p class="empty">${empty}</p>`}
 </main>
 <p class="refresh"><a class="btn wide" href="/${isToday ? '' : `?day=${day}`}">새 문자 확인</a></p>
 <footer>
 <p>마지막으로 문자가 들어온 때: ${esc(whenLabel(shop.last_hook_at))}</p>
-<p>통신 업체 목록과 맞춰 본 때: ${esc(whenLabel(shop.last_sync_at))}${shop.last_sync_note ? ` · ${esc(shop.last_sync_note)}` : ''}</p>
+<p>빠진 문자가 없는지 통신 업체와 맞춰 본 때: ${shop.last_sync_at ? esc(whenLabel(shop.last_sync_at)) : '아직 맞춰 보지 않았어요'}${shop.last_sync_note ? ` · ${esc(shop.last_sync_note)}` : ''}</p>
 </footer>`);
 }
 

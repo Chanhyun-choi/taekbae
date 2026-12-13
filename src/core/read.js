@@ -194,7 +194,7 @@ export function jsonFromText(text) {
 // 둘 다 아니면 무엇이 왔는지 알 수 있게 오류에 적어 준다. 못 읽은 대화는 '읽지 못한 대화'로 남아 내보내기를 막는다.
 export function extractResult(data) {
   // 안전 장치가 답을 거절한 경우. 내용이 없거나 믿을 수 없으니 읽지 못한 것으로 친다.
-  if (data && data.stop_reason === 'refusal') throw new ReadError('refusal', 'AI가 이 문자의 읽기를 거절했어요. 직접 확인해 주세요.');
+  if (data && data.stop_reason === 'refusal') throw new ReadError('refusal', 'AI가 이 문자를 읽지 않겠다고 했어요.');
   const blocks = Array.isArray(data && data.content) ? data.content : [];
   for (const b of blocks) if (b && b.type === 'tool_use' && b.input && Array.isArray(b.input.orders)) return tidy(b.input);
   const text = blocks.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n');

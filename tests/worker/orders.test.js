@@ -228,7 +228,7 @@ test('읽지 못한 문자가 있으면 마감이 막힌다. 다시 읽거나, �
   assert.equal(shop.readNote, '/orders?n=read&r=1&f=1&l=0#first');
   let page = await shop.page();
   const first = section(page, 'first');
-  assert.ok(first.includes('이 손님의 문자를 읽지 못했어요. AI가 이 문자의 읽기를 거절했어요.'));
+  assert.ok(first.includes('이 손님의 문자를 읽지 못했어요.') && first.includes('읽지 못한 까닭: AI가 이 문자의 읽기를 거절했어요.'));
   assert.ok(first.includes(B.Body), '읽지 못한 문자의 원문이 보인다');
   assert.ok(page.includes('읽지 못한 문자 1명'));
   assert.equal(page.includes('name="seen"'), false, '막혀 있을 때는 마감 단추가 눌리지 않는다');

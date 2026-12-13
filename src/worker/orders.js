@@ -12,7 +12,7 @@
 //   POST /orders/shots          대화 화면을 캡처한 사진을 올려 읽히기
 //   GET·POST /orders/번호/edit   줄 고치기
 //   POST /orders/번호/hold·drop·restore·today·ok      보류, 빼기, 되살리기, 오늘 보내기, 표시 확인
-//   POST /orders/thread/skip·reread                    손님 문자를 읽히지 않고 넘기기, 다시 읽기
+//   POST /orders/thread/skip·reread·seen               손님 문자를 읽히지 않고 넘기기, 다시 읽기, 꼭 봐야 할 문자를 봤다고 적기
 
 import { html, redirect, notFound, formOf } from './http.js';
 import { mutate, loadShop } from './store.js';
@@ -21,7 +21,7 @@ import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js'
 import { storeMessages } from './db.js';
 import { shotsOf, shotIdOf, putShots } from './shots.js';
 import { messagePage } from './pages.js';
-import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf, pasteIdOf, memoryOf, fillFromBook } from '../core/shop.js';
+import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, pasteIdOf, memoryOf, fillFromBook } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
 import { exportXlsx, exportFileName, XLSX_TYPE } from '../core/xlsx.js';
 import { clean, dayOf, digitsOf } from '../core/util.js';
@@ -71,13 +71,21 @@ export function viewOf(state, now) {
   // 새 문자가 있는 손님 가운데, 읽은 결과가 지금 문자와 맞는 손님
   const freshRead = (t) => { const rd = state.reads[t.key]; return rd && !rd.failed && rd.sig === sigOf(t) ? rd : null; };
   const withNew = threads.filter((t) => sigOf(t));
-  const attention = withNew.filter((t) => freshRead(t) && freshRead(t).attention).map((t) => ({ thread: t, text: freshRead(t).attention }));
+  // 꼭 봐야 할 문자: 읽은 결과에 사장이 봐야 할 내용이 적힌 손님. 사람이 '봤어요'를 누를 때까지 남긴다.
+  // 파일을 만들어 문자가 끝난 문자로 넘어간 뒤에도 남는다 (답이 필요한 문자가 마감과 함께 사라지지 않게). old는 그런 지난 문자다.
+  const noted = (t) => { const rd = state.reads[t.key]; const sig = sigOf(t); return rd && !rd.failed && rd.attention && (!sig || rd.sig === sig) ? rd : null; };
+  const attention = threads.filter(noted).map((t) => ({ thread: t, text: noted(t).attention, old: !sigOf(t) }));
   // 주문이 없다고 읽은 손님: 새 문자가 있고 읽기도 끝났는데 그 문자에서 나온 줄이 없다. 원문을 그대로 보여 줘서 놓친 주문이 없는지 보게 한다.
   // (사장이 그 문자를 보고 손으로 넣은 줄이 있으면 주문이 있는 것으로 친다)
   const sigByKey = new Map(withNew.map((t) => [t.key, sigOf(t)]));
   const hasRow = new Set(live.filter((r) => r.open || (r.source === 'manual' && r.seenSig && r.seenSig === sigByKey.get(r.threadKey))).map((r) => r.threadKey));
   const noOrder = withNew.filter((t) => freshRead(t) && !freshRead(t).attention && !hasRow.has(t.key))
     .map((t) => ({ thread: t, summary: freshRead(t).summary }));
+  // 손님 문자를 보면서 사장이 손으로 넣은 주문 수 (지금 와 있는 문자를 보고 넣은 것만. 뺀 줄은 세지 않는다)
+  const manualBy = new Map();
+  for (const r of live) {
+    if (r.source === 'manual' && r.status !== 'drop' && r.seenSig && r.seenSig === sigByKey.get(r.threadKey)) manualBy.set(r.threadKey, (manualBy.get(r.threadKey) || 0) + 1);
+  }
   // 지금 마감을 누르면 막히는 까닭들 (closeOut이 보는 것과 같은 것을 센다)
   const blockers = {
     failed: failed.length, unread: unread.length,
@@ -88,7 +96,8 @@ export function viewOf(state, now) {
   return {
     today, threads: new Map(threads.map((t) => [t.key, t])), rowById: new Map(state.rows.map((r) => [r.id, r])),
     memory: (row) => memoryOf(state, row), // 주소가 빈 줄에 보여 줄 지난번 주소들
-    failed: failed.map((t) => ({ thread: t, why: state.reads[t.key].failed })), unread, attention, noOrder,
+    failed: failed.map((t) => ({ thread: t, why: state.reads[t.key].failed, manual: manualBy.get(t.key) || 0 })), unread, attention, noOrder,
+    manualOf: (key) => manualBy.get(key) || 0, // 그 손님의 문자를 보고 손으로 넣은 주문 수
     fix, ready, held, dropped, sentToday, blockers,
     unsettled: state.messages.filter((m) => !m.settled).length,
     canClose: !Object.values(blockers).some(Boolean),
@@ -220,8 +229,17 @@ export async function handleOrders(request, env, url, session, now) {
     const form = await formOf(request);
     const fields = patchOf(form, { boxes: 0 });
     if (!clean(fields.items) && !clean(fields.name) && !clean(fields.address)) return back('?n=empty');
-    const done = await mutate(env, shopId, now, (state) => addRow(state, { ...fields, threadKey: keyOf(form.key || '') }, now).id);
-    return done ? back('?n=added', `#r${done.out}`) : notFound();
+    const key = keyOf(form.key || '');
+    let open = false; // 보고 넣은 문자가 아직 읽지 못했거나 안 읽은 문자인지
+    const done = await mutate(env, shopId, now, (state) => {
+      const id = addRow(state, { ...fields, threadKey: key }, now).id;
+      open = !!key && pendingThreads(state).some((t) => t.key === key);
+      return id;
+    });
+    if (!done) return notFound();
+    // 읽지 못한 문자를 보고 넣었으면 그 문자 카드로 돌아간다. 카드가 넣은 주문 수와 남은 일('다 넣었어요')을 알려 준다.
+    // (줄로 보내면 맨 위의 카드에는 "읽지 못했어요"만 남아 있어, 안 들어간 줄 알고 또 넣게 된다)
+    return open ? back('?n=addedopen', `#t${key}`) : back('?n=added', `#r${done.out}`);
   }
 
   // 카카오톡 같은 곳에서 받은 주문 글을 붙여 넣는다. 글은 문자처럼 쌓아 두고(원문이 남는다) 바로 읽힌다.
@@ -260,14 +278,19 @@ export async function handleOrders(request, env, url, session, now) {
     return res.read ? back('?n=shots') : back('?n=shotfail', '#first');
   }
 
-  // 손님 문자를 읽히지 않고 넘기기, 다시 읽기
-  const th = path.match(/^\/orders\/thread\/(skip|reread)$/);
+  // 손님 문자를 읽히지 않고 넘기기, 다시 읽기, 꼭 봐야 할 문자를 봤다고 적기
+  const th = path.match(/^\/orders\/thread\/(skip|reread|seen)$/);
   if (th && post) {
     const key = keyOf((await formOf(request)).key || '');
-    const done = await mutate(env, shopId, now, (state) => (th[1] === 'skip' ? skipThread(state, key, now) : rereadThread(state, key, now)));
+    const done = await mutate(env, shopId, now, (state) => {
+      if (th[1] === 'skip') return skipThread(state, key, now);
+      if (th[1] === 'seen') return seenThread(state, key);
+      return rereadThread(state, key, now);
+    });
     if (!done) return notFound();
     if (!done.out) return back('?n=gone');
     if (th[1] === 'skip') return back('?n=skipped');
+    if (th[1] === 'seen') return back('?n=seen');
     // 다시 읽기는 그 손님만 바로 읽는다
     const res = await readPending(env, shopId, now, { limit: 1, only: (t) => t.key === key });
     return res ? back(readNote(res)) : notFound();
@@ -288,9 +311,11 @@ export async function handleOrders(request, env, url, session, now) {
   if (!post) return notFound();
 
   const form = await formOf(request);
+  let wasRed = false; // 누르기 전에 '확인할 주문'에 있던 줄인지
   const done = await mutate(env, shopId, now, (state) => {
     const row = state.rows.find((r) => r.id === id && !r.exported);
     if (!row) return false;
+    wasRed = row.status === 'today' && hasRed(row);
     if (act === 'edit') {
       const patch = patchOf(form, row);
       return Object.keys(patch).length ? editRow(state, id, patch, now) : true;
@@ -308,6 +333,11 @@ export async function handleOrders(request, env, url, session, now) {
   });
   if (!done) return notFound();
   // 줄이 없으면: 그사이 손님의 새 문자가 와서 다시 읽혔거나, 다른 기기에서 이미 내보냈다
-  if (!done.state.rows.some((r) => r.id === id && !r.exported)) return back('?n=gone');
-  return back(act === 'edit' ? '?n=saved' : '', `#r${id}`);
+  const row = done.state.rows.find((r) => r.id === id && !r.exported);
+  if (!row) return back('?n=gone');
+  // 확인할 주문이던 줄이 끝났고 확인할 주문이 더 남아 있으면, 다음 줄을 바로 보게 확인할 주문으로 돌아간다.
+  // (끝난 줄은 아래 칸으로 내려가서, 그 줄로 따라가면 다음에 볼 줄을 다시 올라가 찾아야 한다)
+  const stillRed = row.status === 'today' && hasRed(row);
+  const hash = wasRed && !stillRed && todayRowsOf(done.state).some(hasRed) ? '#fix' : `#r${id}`;
+  return back(act === 'edit' ? '?n=saved' : '', hash);
 }

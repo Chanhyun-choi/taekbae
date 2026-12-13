@@ -440,6 +440,16 @@ export function skipThread(state, key, now) {
   return true;
 }
 
+// 봤어요: AI가 '사장이 꼭 봐야 한다'고 적어 둔 내용을 사람이 봤다고 누르면 그 알림만 거둔다.
+// 읽은 기록은 그대로라 다시 읽을 손님이 되지 않는다. 그 손님의 새 문자가 오면 새로 읽으면서 알림도 새로 정해진다.
+// 문자는 건드리지 않는다. 원문은 문자함에 그대로 남는다.
+export function seenThread(state, key) {
+  const last = state.reads[key];
+  if (!last || last.failed || !last.attention) return false;
+  last.attention = '';
+  return true;
+}
+
 // 다시 읽기: 이미 읽은 손님의 문자를 한 번 더 읽게 한다 (AI가 주문을 놓친 것 같을 때 사장이 누른다)
 export function rereadThread(state, key, now) {
   const thread = threadsOf(state).find((t) => t.key === key);

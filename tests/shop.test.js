@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread, receivePaste, threadsOf, memoryOf, fillFromBook } from '../src/core/shop.js';
+import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread, seenThread, receivePaste, threadsOf, memoryOf, fillFromBook } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
 import { threadToText, buildPayload } from '../src/core/read.js';
 
@@ -385,4 +385,31 @@ test('사람이 적어 둔 이름과 번호는 기억한 주소를 골라도 바
   // 내보냈거나 뺀 줄에는 고를 것을 보여 주지 않는다
   const dropped = Object.assign({}, row, { address: '', status: 'drop' });
   assert.deepEqual(memoryOf(shop, dropped), []);
+});
+
+/* ---------- 꼭 봐야 할 문자를 봤다고 적기 ---------- */
+
+test('봤어요: 꼭 봐야 할 내용을 사람이 봤다고 누르면 알림만 거둔다. 읽은 기록과 문자는 그대로다', async () => {
+  const shop = newShop();
+  receive(shop, sms('m1', '010-0000-0001', '2026-12-14T09:00:00', '어제 받은 꽃게가 녹아서 왔어요'));
+  const ai = async () => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'record_orders', input: { orders: [], summary: '항의', attention: '꽃게가 녹았다고 해요' } }] });
+  await readAll(shop, NOON, ai);
+  assert.equal(shop.reads['01000000001'].attention, '꽃게가 녹았다고 해요');
+  // 알림이 없는 손님, 없는 손님에게는 아무 일도 없다
+  assert.equal(seenThread(shop, '01000000009'), false);
+  assert.equal(seenThread(shop, '01000000001'), true);
+  assert.equal(shop.reads['01000000001'].attention, '');
+  assert.equal(shop.reads['01000000001'].summary, '항의');
+  assert.equal(seenThread(shop, '01000000001'), false, '이미 본 것을 또 누르면 바뀌는 것이 없다');
+  // 다시 읽을 손님이 되지 않는다 (알림을 거뒀다고 AI에게 또 묻지 않는다)
+  assert.equal(pendingThreads(shop).length, 0);
+  assert.equal(shop.messages.length, 1);
+});
+
+test('봤어요: 읽지 못한 손님에게는 누를 것이 없다', async () => {
+  const shop = newShop();
+  receive(shop, sms('m1', '010-0000-0001', '2026-12-14T09:00:00', '갈치 2'));
+  await readAll(shop, NOON, async () => { throw new Error('거절'); });
+  assert.equal(seenThread(shop, '01000000001'), false);
+  assert.equal(pendingSplit(shop).failed.length, 1);
 });

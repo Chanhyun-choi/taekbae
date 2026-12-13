@@ -160,3 +160,16 @@ label .mark { font-size: 14px; padding: 1px 8px; margin-left: 4px; }
 .sheet th, .sheet td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .sheet th { background: var(--bg); white-space: nowrap; }
 .sheet td:nth-child(2), .sheet td:nth-child(3), .sheet td:nth-child(5) { white-space: nowrap; }
+
+/* 파일 만들기 칸에서 한 번 더 보라고 알리는 것들 */
+.nudges { margin: 12px 0 0; padding-left: 20px; color: var(--soft); font-size: 15px; }
+.nudges li { margin: 4px 0; }
+
+/* 좁은 화면에서는 결과 표를 줄마다 세로로 쌓고, 칸 이름을 값 앞에 적는다 (옆으로 밀지 않아도 다 보이게) */
+@media (max-width: 640px) {
+  .sheet thead { display: none; }
+  .sheet tr { display: block; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .sheet td { display: block; padding: 2px 0; border: 0; }
+  .sheet td:nth-child(2), .sheet td:nth-child(3), .sheet td:nth-child(5) { white-space: normal; }
+  .sheet td::before { content: attr(data-th) ": "; color: var(--soft); font-size: 14px; }
+}
