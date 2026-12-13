@@ -1039,3 +1039,36 @@ test('손으로 넣은 줄이 둘이고 AI가 읽은 줄도 둘이면 하나씩 
   dropRow(shop, m2.id);
   assert.deepEqual(read.map((r) => r.marks.includes('maybe_same')), [true, false]);
 });
+
+test('손으로 넣었다가 뺀 줄이 둘이고 AI가 읽은 줄도 둘이면 하나씩 짝지어진다 (한 줄에 몰리지 않는다)', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '새우 1 서울로, 병어 2 부산으로'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: new Error('거절') }).ai);
+  const m1 = addRow(shop, { threadKey: KEY, items: '새우 1', ...FULL3, seen: 'A1', wasOpen: true }, NOON);
+  const m2 = addRow(shop, { threadKey: KEY, items: '병어 2', ...FULL3, address: '부산시 마바구 사아로 7', seen: 'A1', wasOpen: true }, NOON);
+  skipThread(shop, KEY, NOON, shownTag(shop, T3(shop)));
+  dropRow(shop, m1.id); // 손님이 전화로 둘 다 취소했다
+  dropRow(shop, m2.id);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '입금했어요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '대하 1' }), order({ items: '덕자 2', address: '부산시 마바구 사아로 7' })] }).ai);
+  const read = shop.rows.filter((r) => r.source === 'ai');
+  assert.deepEqual(read.map((r) => [r.marks.includes('maybe_dropped'), r.droppedOf]), [[true, m1.id], [true, m2.id]]);
+  // 둘째 뺀 줄을 되살리면 둘째 AI 줄만 '이미 받아 둔 주문일 수 있음'으로 바뀐다
+  restoreRow(shop, m2.id, NOON);
+  assert.deepEqual(read.map((r) => r.marks.filter((m) => BLOCKING.includes(m))), [['maybe_dropped'], ['maybe_same']]);
+});
+
+test('지난(정리된) 문자를 보고 손으로 넣었다가 뺀 줄과는 견주지 않는다 (새 문자의 다른 주문에 표시가 붙지 않는다)', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '저번에 말한 그거 하나 더요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [] }).ai);
+  assert.equal(closeOut(shop, EVENING).ok, true); // 문자가 정리됐다
+  // 다음 날 사장이 지난 문자를 보고 주문을 넣었다가, 아니다 싶어 뺐다 (이 줄은 마감 전 문자를 하나도 보지 않았다)
+  const hand = addRow(shop, { threadKey: KEY, items: '새우 1', ...FULL3 }, NOON + DAY);
+  assert.equal(hand.seenSig, '');
+  dropRow(shop, hand.id);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-15T13:00:00', '병어 3 보내주세요'));
+  await readAll(shop, NOON + DAY, fakeAI({ [KEY]: [order({ items: '병어 3' })] }).ai);
+  const read = shop.rows.find((r) => r.source === 'ai');
+  assert.deepEqual([read.marks.filter((m) => BLOCKING.includes(m)), read.droppedOf], [[], 0]);
+});
