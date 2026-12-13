@@ -66,9 +66,11 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 /* 기본은 문자와 전화 단추를 보인다. 마우스를 쓰는 PC가 분명할 때만 번호 복사 단추로 바꾼다.
    (기기가 자기를 잘못 알려도 폰에서 문자 보내기 단추가 사라지는 일은 없게 이쪽을 기본으로 둔다) */
 .desk { display: none; }
+.deskhint { display: none; } /* PC에서만 보이는 안내 (붙여 넣기, 끌어다 놓기) */
 @media (hover: hover) and (pointer: fine) {
   .touch { display: none; }
   .desk { display: inline-flex; }
+  .deskhint { display: block; }
   .acts .desk { flex: 0 0 auto; }
 }
 

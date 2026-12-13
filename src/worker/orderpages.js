@@ -278,8 +278,10 @@ ${!row && !thread ? `<section class="box">
 <section class="box">
 <h2>캡처 사진 올리기</h2>
 <p class="hint">카카오톡 대화 화면을 캡처한 사진을 올려도 돼요. AI가 사진을 읽어서 주문으로 정리해요. 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요.</p>
-<form method="post" action="/orders/shots" enctype="multipart/form-data" class="form" data-wait="올리고 읽는 중이에요…" data-shrink>
+<form method="post" action="/orders/shots" enctype="multipart/form-data" class="form" data-wait="올리고 읽는 중이에요…" data-shrink data-max="${SHOTS_MAX}">
 <label>캡처 사진<input type="file" name="shots" accept="image/*" multiple required></label>
+<p class="hint deskhint">캡처를 복사해서 이 화면에 붙여 넣거나(Ctrl+V), 사진 파일을 이 화면으로 끌어다 놓아도 돼요.</p>
+<p class="hint" data-picked aria-live="polite"></p>
 <div class="row"><button class="btn" type="submit">올려서 주문으로 만들기</button></div>
 </form>
 </section>

@@ -57,6 +57,45 @@ document.addEventListener('submit', (e) => {
   })();
 });
 
+// PC에서 캡처를 파일로 저장하지 않고 넣기: 복사한 캡처를 화면에 붙여 넣거나(Ctrl+V) 사진 파일을 끌어다 놓으면
+// 사진 고르기 칸에 담긴다. 올라가는 것은 단추를 눌렀을 때다. 글을 붙여 넣는 것은 건드리지 않는다.
+const shotForm = document.querySelector('form[data-shrink]');
+if (shotForm && window.DataTransfer) {
+  const input = shotForm.querySelector('input[type=file]');
+  const picked = shotForm.querySelector('[data-picked]');
+  const max = Number(shotForm.dataset.max) || 10;
+  const tell = (text) => { if (picked) picked.textContent = text; };
+  // 지금 담긴 사진 수를 알려 준다. 한도를 넘으면 올리기 전에 알려 준다.
+  const count = (verb) => {
+    const n = input.files.length;
+    if (!n) return '';
+    return n > max ? `사진이 ${n}장이에요. 한 번에 ${max}장까지만 올릴 수 있어요. 사진을 다시 골라 주세요.` : `사진 ${n}장을 ${verb}. 아래 단추를 누르면 올라가요.`;
+  };
+  // 이미 골라 둔 사진 뒤에 새 사진을 더한다
+  const addShots = (files) => {
+    const images = [...files].filter((f) => (f.type || '').startsWith('image/'));
+    if (!images.length) return false;
+    const bag = new DataTransfer();
+    for (const f of input.files) bag.items.add(f);
+    for (const f of images) bag.items.add(f);
+    input.files = bag.files;
+    tell(count('담았어요'));
+    return true;
+  };
+  input.addEventListener('change', () => tell(count('골랐어요')));
+  document.addEventListener('paste', (e) => {
+    if (e.clipboardData && addShots(e.clipboardData.files)) e.preventDefault();
+  });
+  // 끌어다 놓은 파일을 브라우저가 새 화면으로 열어 버리지 않게 막고 사진만 담는다
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (!addShots(e.dataTransfer.files)) tell(`사진 파일만 담을 수 있어요.${input.files.length ? ` 지금 담긴 사진은 ${input.files.length}장이에요.` : ''}`);
+  });
+}
+
 // 시간이 걸리는 단추(지금 읽기, 파일 만들기): 누르면 글을 바꾸고, 끝나기 전에 또 눌리지 않게 한다
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('form[data-wait]');

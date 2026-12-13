@@ -64,6 +64,9 @@ test('올린 캡처가 주문으로 정리되고 사진이 같이 보인다. AI�
   // 넣는 화면에 사진을 올리는 칸이 있다
   const form = await page(shop, '/orders/new');
   assert.ok(form.includes('action="/orders/shots"') && form.includes('enctype="multipart/form-data"') && form.includes('type="file" name="shots"'));
+  // 화면 코드가 쓰는 표시: 올리기 전에 줄이기, 한 번에 올리는 한도, 담긴 사진 수를 알리는 자리
+  assert.ok(form.includes('data-shrink data-max="10"') && form.includes('data-picked'));
+  assert.ok(form.includes('붙여 넣거나(Ctrl+V)'));
   const a = pic(1), b = pic(2, 500, JPG_HEAD);
   const res = await upload(shop.browser, [a, b]);
   assert.equal(res.status, 303);
