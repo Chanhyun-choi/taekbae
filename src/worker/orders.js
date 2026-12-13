@@ -340,7 +340,7 @@ export async function handleOrders(request, env, url, session, now) {
     //  한 장이 빠질 수 있었고, 문자를 쌓다 실패하면 지워지지 않는 주인 없는 사진이 남았다. 12-14 검증에서 찾음)
     const stored = await storeMessages(env, shopId, [{
       id, from: key, to: '', type: 'shot', body: '', media: [], at: now, source: 'shot',
-      files: got.files.map((f) => ({ type: f.type, size: f.bytes.byteLength })),
+      files: got.files.map((f) => ({ type: f.type, size: f.bytes.byteLength, hash: f.hash })),
     }], now);
     if (!stored.length) {
       // 이미 올라와 있는 캡처다. 다만 사진이 없어서 읽지 못하고 있는 캡처면("캡처를 다시 올려 주세요"라고 안내한 것)
@@ -348,7 +348,9 @@ export async function handleOrders(request, env, url, session, now) {
       // 읽지 못하고 있을 때만 하는 것은, 먼저 올린 쪽이 아직 사진을 두는 중일 때 끼어들지 않으려는 것이다. 정리가 끝난 캡처도 건드리지 않는다.
       const had = await env.DB.prepare(`SELECT m.settled, r.failed FROM messages m LEFT JOIN reads r ON r.shop_id = m.shop_id AND r.thread_key = m.from_no
         WHERE m.shop_id = ? AND m.id = ?`).bind(shopId, id).first();
-      if (!had || had.settled || !had.failed || !(await restoreShots(env, shopId, id, got.files))) return back('?n=shotdup');
+      const restored = had && !had.settled && had.failed ? await restoreShots(env, shopId, id, got.files) : null;
+      if (!restored) return back('?n=shotdup');
+      got.files = restored; // 처음 올린 순서로 읽힌다
       const again = await mutate(env, shopId, now, (state) => rereadThread(state, key, now));
       if (!again) return notFound();
       if (!again.out) return back('?n=shotdup');

@@ -221,3 +221,45 @@ test('"새 문자 확인 필요"로 막힌 줄을 파일 만들기 칸이 맞는
   assert.ok(box.includes('손님의 새 문자를 확인해야 하는 주문 1건'), box.slice(0, 200));
   assert.equal(box.includes('같은 주문일 수 있는 주문'), false);
 });
+
+/* ---------- 세 번째 검증(캡처 쪽): 한 번의 읽기에서 같은 주문이 두 줄, 끝났다는 알림 ---------- */
+
+test('한 번에 읽은 문자에서 받는 곳과 품목이 같은 주문이 두 줄 나오면 파일이 막히고, 까닭이 카드에 보인다', opts, async () => {
+  // 손님이 같은 문자를 두 번 보냈고 AI가 두 줄로 읽었다
+  const shop = await shopWith([FISH, { ...FISH, MessageId: 'wa2' }], { [KEY]: answer([order(), order({ items: '갈치 2박스' })]) });
+  const rows = await rowsOf(shop);
+  assert.deepEqual(rows.map((r) => [r.marks.includes('maybe_same'), r.maybeOf]), [[false, 0], [true, 1]], await marksOf(shop));
+  const page = await shop.page();
+  assert.equal(canClose(page), false);
+  assert.ok(closeBox(page).includes('같은 주문일 수 있는 주문 1건'));
+  const card = rowCard(page, 2);
+  assert.ok(strip(card).includes('이 손님의 문자에서 받는 곳과 품목이 같은 주문이 두 줄 읽혔어요'), strip(card).slice(0, 300));
+  assert.ok(card.includes('href="#r1"'), '짝이 된 줄로 가는 링크가 있다');
+  assert.equal(await shop.close(), null);
+  // 같은 주문이라 한쪽을 뺀다: 한 번만 나간다
+  assert.equal(loc(await shop.browser.post('/orders/2/drop')), '/orders?c=2#close');
+  assert.equal((await shop.close()).status, 303);
+  assert.deepEqual(await linesOf(shop), [['갈치 2']]);
+});
+
+test('빨간 표시를 막지 않는 가게에서 빨간 표시가 남아 있으면 "확인할 것이 모두 끝났어요"라고 하지 않는다', opts, async () => {
+  // 한 줄은 이름이 비어 파일을 막고, 다른 줄은 AI가 주소에 확인 표시를 붙였다
+  const other = '+821000000102';
+  const shop = await shopWith([FISH, { MessageId: 'wb1', From: other, Body: '대하 1 서울시 가나구 다라로 99' }], {
+    [KEY]: answer([order({ recipient_name: '' })]),
+    '01000000102': answer([order({ recipient_name: '박철수', items: '대하 1', address: '서울시 가나구 다라로 99', flags: ['addr_unclear'] })]),
+  });
+  await server.rawDb.prepare('UPDATE shops SET strict_marks = 0 WHERE id = ?').bind(shop.id).run();
+  const blank = (await rowsOf(shop)).find((r) => !r.name);
+  const where = loc(await shop.browser.post(`/orders/${blank.id}/edit`, { only: 'blank', name: '김영희' }));
+  assert.equal(where, `/orders?n=saved&c=${blank.id}#close`);
+  const page = await text(await shop.browser.get(where.split('#')[0]));
+  assert.equal(canClose(page), true, '막지 않는 설정이라 파일은 만들 수 있다');
+  assert.equal(strip(page).includes('확인할 것이 모두 끝났어요'), false, '빨간 표시가 남았는데 끝났다고 하면 안 본 채 넘어간다');
+  assert.ok(closeBox(page).includes('이제 파일을 만들 수 있어요. 다만 빨간 표시가 남은 주문 1건'), closeBox(page).slice(0, 200));
+  assert.ok(page.includes('<a href="#fix">빨간 표시가 남은 주문 1건</a>'), '남은 줄로 가는 링크가 있다');
+  // 빨간 표시를 확인하고 나면 끝났다고 알린다
+  const red = (await rowsOf(shop)).find((r) => r.marks.includes('addr_unclear'));
+  await shop.browser.post(`/orders/${red.id}/ok`, markFields(rowCard(page, red.id), 'addr_unclear'));
+  assert.ok(closeBox(await text(await shop.browser.get(`/orders?c=${red.id}`))).includes('확인할 것이 모두 끝났어요'));
+});

@@ -14,7 +14,7 @@ import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
 import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
-import { maybeSame, maybeSent, maybeDropped } from './dedupe.js';
+import { maybeSame, maybeSent, maybeDropped, maybeTwice } from './dedupe.js';
 
 /* ---------- 가게 자료 ---------- */
 
@@ -326,6 +326,9 @@ export function applyRead(state, thread, answer, now, sig) {
     }
   }
 
+  //    같은 읽기에서 나온 줄끼리도 받는 곳까지 같으면 같은 주문을 두 번 읽은 것일 수 있다 (겹치게 나눠 올린 긴 캡처, 두 번 보낸 문자).
+  markTwice(added, today);
+
   // 4. 이 손님의 줄 가운데 이번 읽기에서 새로 나온 것이 아닌 줄에는, 그 줄이 본 문자보다 새 문자가 왔으면 '새 문자 있음'을 붙인다.
   //    예전 마감에서 넘어온 줄(맡아 둔 주문), 사람이 손대서 그대로 둔 줄, 문자를 보고 손으로 넣은 줄이 여기에 든다.
   //    새 문자가 취소나 변경일 수 있어서다. AI가 어떻게 읽었든 상관없이 붙인다.
@@ -340,7 +343,8 @@ export function applyRead(state, thread, answer, now, sig) {
 }
 
 // 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다.
-// 같은 읽기에서 함께 나온 줄끼리는 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
+// 같은 읽기에서 함께 나온 줄끼리는 여기서 견주지 않는다 (한 손님이 주소 두 곳으로 같은 물건을 보내는 것은 흔하다).
+// 그런 줄끼리는 받는 곳까지 같을 때만 아래의 markTwice가 따로 본다.
 //   skip     견주지 않을 줄들 (이번 읽기로 바뀌어 없어질 줄)
 //   wide     내보낸 줄을 어제와 오늘 것만이 아니라 보관 중인 것 전부와 견줄지 (붙여 넣은 글과 캡처에서 나온 줄)
 //   dropped  이번 마감에서 사장이 뺀 줄과도 견줄지 (다시 읽어서 나온 줄일 때)
@@ -360,6 +364,19 @@ function markOverlaps(state, added, today, skip, { wide = false, dropped = true 
   }
 }
 
+// 같은 읽기에서 함께 나온 줄끼리: 받는 곳과 출고일이 같고 품목이 비슷하면 같은 주문을 두 번 읽은 것일 수 있다.
+// 뒤에 나온 줄에 '이미 받아 둔 주문일 수 있음'을 붙여 마감을 막고, 앞 줄을 짝으로 적어 둔다 (앞 줄을 빼면 표시가 거둬진다).
+// 다른 겹침 표시가 이미 붙은 줄은 건드리지 않는다.
+function markTwice(added, today) {
+  added.forEach((r, j) => {
+    if (r.marks.some((m) => m === 'maybe_same' || m === 'maybe_sent' || m === 'maybe_dropped')) return;
+    const first = added.slice(0, j).find((x) => maybeTwice(x, r, today));
+    if (!first) return;
+    r.marks.push('maybe_same');
+    r.maybeOf = first.id || 0;
+  });
+}
+
 // 읽기 결과가 어떤 줄이 되는지만 본다. 가게 자료는 건드리지 않는다.
 // 진짜 AI의 답을 채점할 때 쓴다. 보낸 번호 채우기, 주소록 채우기, 겹친 주문 표시까지 끝난 줄을 정답과 견준다.
 // (겹친 주문 표시까지 붙여야 '다시 보낸 문자가 주문으로 읽혔을 때 마감이 막히는지'를 진짜 AI의 답으로도 잴 수 있다)
@@ -373,6 +390,7 @@ export function rowsOfAnswer(state, thread, answer, now) {
   // 이 손님의 마감 전 문자에서 지난번에 읽어 둔, 사람이 손대지 않은 줄은 이번 읽기로 바뀔 줄이라 견주지 않는다
   const replaced = state.rows.filter((r) => r.source === 'ai' && r.threadKey === thread.key && r.open && !r.exported && !r.touched);
   markOverlaps(state, rows, today, replaced, { wide: thread.pasted });
+  markTwice(rows, today);
   return rows;
 }
 

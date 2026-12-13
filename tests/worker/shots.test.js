@@ -277,19 +277,27 @@ test('사진이 사라져 읽지 못한 캡처는 같은 캡처를 다시 올리
   assert.ok((await page(shop)).includes('캡처를 다시 올려 주세요'));
   assert.equal(server.aiCalls.length, 0);
   // 안내대로 같은 캡처를 다시 올린다. 이번에는 순서를 바꿔 골랐다.
-  const res = await upload(shop.browser, [b, a]);
+  // 비어 있는 자리(둘째)에 그 자리의 사진(b)만 다시 둔다. 남아 있는 첫째 자리는 건드리지 않는다.
+  // (묶음째 새 순서로 다시 두면, 먼저 올린 쪽이 아직 사진을 두는 중일 때 두 순서가 섞여 한 장이 빠질 수 있다. 12-14 세 번째 검증)
+  const puts = [];
+  const res = await withMedia((real, key, bytes, o) => {
+    puts.push(`${key.split('/').pop()}=${new Uint8Array(bytes)[299] === 71 ? 'a' : 'b'}`);
+    return real.put(key, bytes, o);
+  }, () => upload(shop.browser, [b, a]));
   assert.equal(res.headers.get('Location'), '/orders?n=shots');
+  assert.deepEqual(puts, ['1=b']);
   // 캡처는 여전히 하나이고, 사진 두 장이 다시 있고, 주문은 한 번만 생겼다
   assert.equal((await shop.stored()).length, 1);
   assert.equal((await server.env.MEDIA.list({ prefix: `${shop.id}/` })).objects.length, 2);
   assert.equal((await orderRows(shop)).length, 1);
   // AI에게는 한 번, 사진 두 장이 다 갔다
   assert.equal(server.aiCalls.length, 1);
-  const sent = imagesIn(server.aiCalls[0].payload).map((i) => i.source.data).sort();
-  assert.deepEqual(sent, [Buffer.from(a).toString('base64'), Buffer.from(b).toString('base64')].sort());
-  // 보관소의 자리와 사진 줄(종류, 크기)이 새로 올린 순서와 맞는다. 화면에서 열면 그 사진이 그 종류로 나온다
-  assert.deepEqual((await mediaRows(shop)).map((m) => [m.idx, m.status, m.content_type, m.size]), [[0, 'stored', 'image/jpeg', 500], [1, 'stored', 'image/png', 300]]);
-  for (const [i, bytes, type] of [[0, b, 'image/jpeg'], [1, a, 'image/png']]) {
+  // 처음 올린 순서(a, b)로 간다. 길게 이어 찍은 캡처를 나눈 장들은 차례가 바뀌면 안 된다.
+  const sent = imagesIn(server.aiCalls[0].payload).map((i) => i.source.data);
+  assert.deepEqual(sent, [Buffer.from(a).toString('base64'), Buffer.from(b).toString('base64')]);
+  // 보관소의 자리와 사진 줄(종류, 크기)은 처음 올린 순서 그대로다. 화면에서 열면 그 사진이 그 종류로 나온다
+  assert.deepEqual((await mediaRows(shop)).map((m) => [m.idx, m.status, m.content_type, m.size]), [[0, 'stored', 'image/png', 300], [1, 'stored', 'image/jpeg', 500]]);
+  for (const [i, bytes, type] of [[0, a, 'image/png'], [1, b, 'image/jpeg']]) {
     const shown = await shop.browser.get(`/m/${stored.id}/${i}`);
     assert.equal(shown.headers.get('Content-Type'), type);
     assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), bytes);
@@ -521,4 +529,30 @@ test('통신 업체가 종류를 shot이라고 적어 보내도 손님 문자로
   assert.equal(stored.type, 'sms');
   assert.equal(stored.from_no, '01000000701');
   assert.match(await page(shop, '/'), /받은 문자 1건(?! · 올린 캡처)/);
+});
+
+test('사진 줄의 지문과 맞지 않는 사진으로는 되살리지 않는다 (다른 사진이 제자리가 아닌 곳에 들어가지 않는다)', opts, async () => {
+  const shop = await server.makeShop();
+  ai({ shots: new Error('시험용 오류') });
+  const a = pic(91), b = pic(92);
+  await upload(shop.browser, [a, b]);
+  const stored = (await shop.stored())[0];
+  // 사진 줄에는 사진 내용의 지문이 적혀 있다
+  const rows = await mediaRows(shop);
+  assert.deepEqual(rows.map((m) => /^[0-9a-f]{64}$/.test(m.url)), [true, true]);
+  assert.notEqual(rows[0].url, rows[1].url);
+  await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 0));
+  await shop.pressThread('reread', stored.from_no);
+  // 지문이 지워진 줄이면 어느 자리의 사진인지 알 수 없다. 아무것도 두지 않고 이미 있는 캡처라고 답한다.
+  await server.rawDb.prepare("UPDATE media SET url = '' WHERE shop_id = ? AND idx = 0").bind(shop.id).run();
+  let puts = 0;
+  await withMedia((real, ...x) => { puts += 1; return real.put(...x); }, async () => {
+    assert.equal((await upload(shop.browser, [b, a])).headers.get('Location'), '/orders?n=shotdup');
+  });
+  assert.equal(puts, 0);
+  // 지문이 있으면 빈 자리(첫째)에 첫째 사진(a)이 들어간다
+  await server.rawDb.prepare('UPDATE media SET url = ? WHERE shop_id = ? AND idx = 0').bind(rows[0].url, shop.id).run();
+  ai();
+  assert.equal((await upload(shop.browser, [b, a])).headers.get('Location'), '/orders?n=shots');
+  assert.deepEqual(new Uint8Array(await (await server.env.MEDIA.get(mediaKey(shop.id, stored.id, 0))).arrayBuffer()), a);
 });

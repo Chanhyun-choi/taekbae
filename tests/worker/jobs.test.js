@@ -94,6 +94,37 @@ test('보낸 문자와 사흘보다 오래된 문자는 채우지 않는다', op
   assert.deepEqual((await shop.stored()).map((m) => m.id), ['list-0']);
 });
 
+test('서버 건수는 맞춰 본 기간(최근 3일)의 문자만 센다. 그보다 오래된 문자는 세지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  const now = Date.now();
+  const old = (id, ago) => ({ id, from: '01000002050', to: '07000000001', type: 'sms', subject: '', body: '지난 문자', media: [], at: now - ago, source: 'hook' });
+  // 사흘하고 반나절 전 문자 한 건, 이틀 전 문자 한 건이 서버에 있다. 업체 목록에는 이틀 전 것만 기간 안에 든다.
+  await storeMessages(server.env, shop.id, [old('old-1', 3.5 * DAY), old('list-0', 2 * DAY)], now);
+  serveList(shop, [listed(shop, 0, { dateCreated: new Date(now - 2 * DAY).toISOString() }), listed(shop, 1, { messageId: 'old-1', dateCreated: new Date(now - 3.5 * DAY).toISOString() })]);
+  const res = await reconcile(server.env, await shopRow(shop), now);
+  // 오래된 문자까지 세면 "업체 목록 1건, 서버 2건"이 되어 문자가 빠진 것처럼 보인다
+  assert.equal(res.note, '빠진 문자 없음 (최근 3일: 업체 목록 1건, 서버 1건)');
+});
+
+test('최근 3일의 문자가 볼 수 있는 쪽 수를 넘으면 "빠진 문자 없음"이라고 하지 않고, 다 보지 못했다고 적는다', opts, async () => {
+  const shop = await server.makeShop();
+  const now = Date.now();
+  // 사흘 동안 520건 (다섯 쪽은 500건까지다). 하나도 받지 못한 채다.
+  const list = Array.from({ length: 520 }, (_, i) => listed(shop, i, { dateCreated: new Date(now - i * 60000).toISOString() }));
+  serveList(shop, list);
+  const res = await reconcile(server.env, await shopRow(shop), now);
+  assert.equal(res.added, 500);
+  assert.equal(res.note, '빠진 문자 500건을 채움. 문자가 많아 최근 3일을 끝까지 보지 못함 (업체 목록은 최신 500건까지 봄, 서버 500건)');
+  // 한 번 더 돌려도 뒤쪽 20건은 보지 못한다. 채운 것이 없어도 "빠진 문자 없음"이라고 하지 않는다.
+  const again = await reconcile(server.env, await shopRow(shop), now);
+  assert.equal(again.note, '문자가 많아 최근 3일을 끝까지 보지 못함 (업체 목록은 최신 500건까지 봄, 서버 500건)');
+  assert.equal(again.ok, true, '본 데까지는 맞춰 본 것으로 적는다 (다음 차례에 뒤로 밀린다)');
+  // 딱 500건이면 끝까지 본 것이다
+  const exact = await server.makeShop();
+  serveList(exact, Array.from({ length: 500 }, (_, i) => listed(exact, i, { dateCreated: new Date(now - i * 60000).toISOString() })));
+  assert.equal((await reconcile(server.env, await shopRow(exact), now)).note, '빠진 문자 500건을 채움 (최근 3일: 업체 목록 500건, 서버 500건)');
+});
+
 test('업체가 답하지 않으면 그렇다고 적고, 쌓인 문자는 그대로 둔다', opts, async () => {
   const shop = await server.makeShop();
   await shop.hook({ MessageId: 'kept' });

@@ -205,7 +205,8 @@ export async function storeMessages(env, shopId, list, now) {
       // 업체가 보낸 문자가 종류를 paste나 shot이라고 적어 와도 그렇게 치지 않는다.
       const pasted = isPasted(m.source);
       const kind = (text(m.type) || 'sms').toLowerCase();
-      // 올린 캡처의 사진은 이미 R2에 들어 있다(files: [{ type, size }]). 받을 주소가 없으니 처음부터 '받음'으로 적는다.
+      // 올린 캡처의 사진은 우리가 R2에 둔다(files: [{ type, size, hash }]). 받을 주소가 없으니 처음부터 '받음'으로 적는다.
+      // 주소 칸에는 사진 내용의 지문을 적어 둔다. 사라진 사진을 되살릴 때 어느 자리의 사진인지 가리는 데 쓴다.
       const files = m.source === 'shot' && Array.isArray(m.files) ? m.files : [];
       heads.push({ at: stmts.length, id, media: urls.length + files.length });
       stmts.push(env.DB.prepare(
@@ -213,8 +214,8 @@ export async function storeMessages(env, shopId, list, now) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (shop_id, id) DO NOTHING`,
       ).bind(shopId, id, pasted ? text(m.from).trim() : localDigits(text(m.from)), localDigits(text(m.to)), pasted ? m.source : (isPasted(kind) ? 'sms' : kind), text(m.subject), text(m.body), urls.length + files.length, m.at, now, text(m.source) || 'hook'));
       files.forEach((f, i) => stmts.push(env.DB.prepare(
-        "INSERT INTO media (shop_id, message_id, idx, url, status, content_type, size) VALUES (?, ?, ?, '', 'stored', ?, ?) ON CONFLICT DO NOTHING",
-      ).bind(shopId, id, i, text(f.type), Number(f.size) || 0)));
+        "INSERT INTO media (shop_id, message_id, idx, url, status, content_type, size) VALUES (?, ?, ?, ?, 'stored', ?, ?) ON CONFLICT DO NOTHING",
+      ).bind(shopId, id, i, text(f.hash), text(f.type), Number(f.size) || 0)));
       urls.forEach((url, i) => stmts.push(env.DB.prepare(
         'INSERT INTO media (shop_id, message_id, idx, url) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
       ).bind(shopId, id, i, url)));

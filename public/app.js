@@ -25,12 +25,14 @@ if (document.querySelector('[data-live]')) {
 // 캡처 사진 올리기: 올리기 전에 사진을 줄인다 (긴 쪽 1568점, JPEG). 글자는 읽히고 올리는 양은 크게 준다.
 // 줄이지 못하는 브라우저나 사진이면 고른 그대로 올린다 (크기와 종류는 서버가 다시 본다).
 // 길게 이어 찍은 캡처(스크롤 캡처)는 통째로 줄이면 글자가 뭉개져서 AI도 사람도 읽을 수 없다 (12-14 검증에서 찾음).
-// 세로가 가로의 2.7배를 넘으면 위에서부터 가로의 2배 높이로 잘라 여러 장으로 만든다.
+// 세로가 가로의 2.7배를 넘으면 위에서부터 같은 높이로 잘라 여러 장으로 만든다. 한 장은 가로의 2배를 넘지 않는다.
 // 잘린 자리에 걸친 글이 한쪽에서는 온전히 보이게, 이웃한 장을 조금씩 겹쳐 자른다.
+// 겹치는 높이는 장수와 상관없이 같다. 전에는 한 장을 늘 가로의 2배로 잘라서, 두 장으로 나뉠 때는 절반 넘게 겹쳤다.
+// 그러면 겹친 자리의 주문이 두 번 읽히기 쉽다 (12-14 세 번째 검증에서 찾음. 두 번 읽힌 줄은 서버가 표시를 붙여 막는다).
 const SHOT_MAX_SIDE = 1568;
 const SHOT_TALL = 2.7;      // 세로가 가로의 이 배수를 넘으면 나눈다 (서버는 3.2배를 넘는 사진을 받지 않는다)
-const SHOT_PIECE = 2;       // 나눈 한 장의 높이 (가로의 몇 배)
-const SHOT_OVERLAP = 0.15;  // 이웃한 장이 겹치는 높이 (가로의 몇 배)
+const SHOT_PIECE = 2;       // 나눈 한 장의 높이는 이것을 넘지 않는다 (가로의 몇 배)
+const SHOT_OVERLAP = 0.4;   // 이웃한 장이 겹치는 높이 (가로의 몇 배). 주문 한 건의 말풍선이 한쪽에 온전히 들어갈 만큼 잡았다 (어림)
 // 사진 하나를 줄인다. 길게 이어 찍은 캡처면 여러 장으로 나눈다. 돌려주는 값은 파일들의 배열이다.
 async function shrinkShot(file) {
   const bmp = await createImageBitmap(file);
@@ -38,9 +40,11 @@ async function shrinkShot(file) {
   // 자를 자리들: [위에서 몇 점, 높이]
   const cuts = [];
   if (h > w * SHOT_TALL) {
-    const piece = Math.round(w * SHOT_PIECE), over = Math.round(w * SHOT_OVERLAP);
-    const n = Math.ceil((h - over) / (piece - over));
-    for (let i = 0; i < n; i++) cuts.push([Math.round((i * (h - piece)) / (n - 1)), piece]);
+    const most = Math.round(w * SHOT_PIECE), over = Math.round(w * SHOT_OVERLAP);
+    // 장수를 먼저 정하고, 겹치는 높이는 그대로 둔 채 모든 장의 높이를 똑같이 맞춘다. 마지막 장은 사진의 맨 아래에 맞춘다.
+    const n = Math.ceil((h - over) / (most - over));
+    const piece = Math.ceil((h + over * (n - 1)) / n);
+    for (let i = 0; i < n; i++) cuts.push([i === n - 1 ? h - piece : i * (piece - over), piece]);
   } else cuts.push([0, h]);
   const out = [];
   for (const [top, high] of cuts) {
@@ -73,7 +77,13 @@ document.addEventListener('submit', (e) => {
     let bag = null;
     try {
       bag = new DataTransfer();
-      for (const f of input.files) for (const piece of await shrinkShot(f)) bag.items.add(piece);
+      for (const f of input.files) {
+        // 줄이지 못한 사진(깨졌거나 브라우저가 모르는 종류)만 고른 그대로 올린다. 나머지는 줄이고, 긴 캡처는 나눈다.
+        // (전에는 한 장만 못 줄여도 전부 고른 그대로 올려서, 같이 고른 긴 캡처가 나뉘지 못한 채 서버에서 거절됐다)
+        let pieces;
+        try { pieces = await shrinkShot(f); } catch (err) { pieces = [f]; }
+        for (const piece of pieces) bag.items.add(piece);
+      }
     } catch (err) { bag = null; /* 고른 그대로 올린다 */ }
     // 긴 캡처를 나눴더니 한 번에 올릴 수 있는 장수를 넘으면, 올리지 않고 까닭을 알린다
     const max = Number(form.dataset.max) || 10;
@@ -121,7 +131,15 @@ if (shotForm && window.DataTransfer) {
     if (!clip) return;
     // 글이 같이 실려 있으면 글 붙여 넣기로 보고 건드리지 않는다.
     // (엑셀 칸처럼 글과 그림이 같이 실리는 복사가 있다. 그림만 담고 글을 버리면 글 칸에 아무것도 안 들어간다. 12-14 검증에서 찾음)
-    if ((clip.getData('text/plain') || '').trim()) return;
+    if ((clip.getData('text/plain') || '').trim()) {
+      // 글 칸이 아닌 곳에 붙여 넣었으면 아무 일도 일어나지 않는다. 그림이 같이 실려 있었으면 까닭을 알려 준다.
+      const box = document.activeElement;
+      const typing = box && (box.tagName === 'TEXTAREA' || (box.tagName === 'INPUT' && box.type !== 'file'));
+      if (!typing && [...clip.files].some((f) => (f.type || '').startsWith('image/'))) {
+        tell('글과 그림이 같이 복사돼 있어서 담지 않았어요. 글을 넣으려면 위의 글 칸을 누른 뒤에 붙여 넣고, 캡처를 넣으려면 그림만 복사해서 붙여 넣어 주세요.');
+      }
+      return;
+    }
     if (addShots(clip.files)) e.preventDefault();
   });
   // 끌어다 놓은 파일을 브라우저가 새 화면으로 열어 버리지 않게 막고 사진만 담는다

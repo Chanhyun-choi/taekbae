@@ -182,6 +182,12 @@ function hintsOf(row, view) {
   if (flags.includes('maybe_same') && view.rowById.get(row.maybeOf) && view.rowById.get(row.maybeOf).source === 'ai' && row.source === 'manual') {
     out.push('이 주문을 적는 사이에 AI가 같은 문자를 읽어 주문을 만들어 두었어요. 같은 주문이면 한쪽을 빼 주세요.');
   }
+  // 한 번에 읽은 문자나 캡처에서 받는 곳과 품목이 같은 주문이 두 줄 나왔다 (겹쳐 찍힌 캡처, 두 번 보낸 문자)
+  const pair = flags.includes('maybe_same') && view.rowById.get(row.maybeOf);
+  if (pair && pair.source === 'ai' && row.source === 'ai' && pair.threadKey === row.threadKey && pair.readNo === row.readNo) {
+    const thread = view.threads.get(row.threadKey);
+    out.push(`${thread && thread.shots ? '올린 캡처' : (thread && thread.pasted ? '붙여 넣은 글' : '이 손님의 문자')}에서 받는 곳과 품목이 같은 주문이 두 줄 읽혔어요. ${thread && thread.shots ? '캡처가 겹쳐 찍힌 자리의 주문을 두 번 읽은 것일 수 있어요.' : '같은 주문을 두 번 읽은 것일 수 있어요.'} 같은 주문이면 한쪽을 빼 주세요. 따로 보낼 주문이면 '다른 주문이에요'를 눌러 주세요.`);
+  }
   if (flags.includes('new_msg')) out.push('이 주문을 받아 둔 뒤에 손님이 새 문자를 보냈어요. 취소나 변경이 아닌지 봐 주세요.');
   if (flags.includes('new_unread')) out.push("이 주문을 읽어 둔 뒤에 손님의 새 문자가 왔는데, 그 문자는 AI가 읽지 않고 넘긴 문자예요. 새 문자가 이 주문을 취소하거나 바꾸는 내용이 아닌지 손님 문자를 보고, 그대로 보낼 주문이면 '이대로 보내요'를 눌러 주세요. 바뀌었으면 고치거나 빼 주세요.");
   return out;
@@ -262,6 +268,11 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   // 방금 한 일로 막던 것이 모두 풀렸다는 표시 (주소 뒤의 c=줄 번호, 문자를 넘겨서 풀렸으면 c=t). 지금도 파일을 만들 수 있을 때만 알린다.
   const cleared = query.has('c') && view.canClose && total > 0;
   const clearedRow = cleared && view.rowById.has(Number(query.get('c'))) ? Number(query.get('c')) : 0;
+  // 빨간 표시를 막지 않는 가게에서는, 파일을 막던 것이 다 풀려도 빨간 표시가 남은 주문이 있을 수 있다.
+  // 그때 "모두 끝났어요"라고 하면 남은 표시를 안 보고 넘어가게 된다 (12-14 세 번째 검증에서 찾음).
+  const clearedWord = view.fix.length
+    ? `이제 파일을 만들 수 있어요. 다만 <a href="#fix">빨간 표시가 남은 주문 ${view.fix.length}건</a>이 있어요. 한 번 보고 만들어 주세요.`
+    : '';
 
   // 1. 먼저 볼 것: 읽지 못한 문자, 아직 안 읽은 문자, 사장이 꼭 봐야 할 문자
   const thing = (thread) => (thread.shots ? '캡처' : thread.pasted ? '글' : '문자');
@@ -362,7 +373,7 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
     closeBody = `<p>아래를 먼저 정리하면 파일을 만들 수 있어요.</p><ul class="blockers">${why}</ul>
 <button class="btn wide big" type="button" disabled>대한통운 파일 만들기 (${total}건)</button>`;
   } else if (total) {
-    closeBody = `${cleared ? `<p class="notice good">확인할 것이 모두 끝났어요. 위의 주문을 한 번 훑어보고 파일을 만들어 주세요.${clearedRow ? ` <a href="#r${clearedRow}">방금 본 주문 다시 보기</a>` : ''}</p>` : ''}
+    closeBody = `${cleared ? `<p class="notice good">${clearedWord || '확인할 것이 모두 끝났어요. 위의 주문을 한 번 훑어보고 파일을 만들어 주세요.'}${clearedRow ? ` <a href="#r${clearedRow}">방금 본 주문 다시 보기</a>` : ''}</p>` : ''}
 <form method="post" action="/orders/close" data-wait="만드는 중이에요…">${hidden}<button class="btn wide big" type="submit">대한통운 파일 만들기 (${total}건)</button></form>
 <p class="hint">누르면 위의 주문 ${total}건이 엑셀 파일로 만들어져 이 기기에 내려받아져요. 대한통운에는 그 파일을 직접 올려 주세요. 지금까지 온 문자는 정리가 끝난 것으로 넘어가요.</p>`;
   } else if (view.unsettled) {
@@ -380,7 +391,7 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
 
   return layout(`${shop.name} 주문 정리`, `${topBar(shop, 'orders')}
 ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
-${cleared ? '<p class="notice good">확인할 것이 모두 끝났어요. <a href="#close">파일 만들기로 가기</a></p>' : ''}
+${cleared ? `<p class="notice good">${clearedWord || '확인할 것이 모두 끝났어요.'} <a href="#close">파일 만들기로 가기</a></p>` : ''}
 ${blocked ? `<p class="notice">파일을 만들지 않았어요. ${esc(blocked)}</p>` : ''}
 <p class="sum">
 <a href="${view.fix.length ? '#fix' : '#today'}">오늘 보낼 주문 <b>${total}</b>건</a>

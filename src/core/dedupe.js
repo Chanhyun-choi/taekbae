@@ -60,3 +60,16 @@ export function maybeSent(x, r) {
 // 출고일은 보지 않는다. 뺀 주문이 날짜만 달리 다시 읽혀("내일 보내주세요") 표시 없이 되살아나면 안 된다 (12-14 검증에서 찾음).
 export const maybeDropped = (x, r) => sameCustomer(x, r) && likeItems(x.items, r.items)
   && (likeText(addrKey(x.address), addrKey(r.address)) || likeText(addrKey(String(x.orig || '').split('|')[1] || ''), addrKey(r.address)));
+
+// 한 번의 읽기에서 같이 나온 두 줄이 같은 주문을 두 번 읽은 것일 수 있는지: 받는 곳과 출고일이 같고 품목이 비슷하다.
+// 겹치게 나눠 올린 긴 캡처에서 겹친 자리의 주문이 두 줄로 읽히거나, 손님이 같은 문자를 두 번 보냈을 때다 (12-14 세 번째 검증에서 찾음).
+// 받는 주소가 다르면 견주지 않는다. 한 손님이 두 곳으로 같은 물건을 보내는 것은 흔하다.
+// 둘 다 주소가 없으면 받는 사람 이름이 같을 때만 같은 곳으로 본다 (번호는 보낸 번호로 채운 것일 수 있어서 이름을 본다).
+export function maybeTwice(x, r, today) {
+  if (!sameShip(x, r, today) || !likeItems(x.items, r.items)) return false;
+  const ax = addrKey(x.address), ar = addrKey(r.address);
+  if (ax || ar) return ar.length >= 8 && ax === ar;
+  const nx = clean(x.name).replace(/\s/g, ''), nr = clean(r.name).replace(/\s/g, '');
+  const px = digitsOf(x.phone), pr = digitsOf(r.phone);
+  return !!nx && nx === nr && (!px || !pr || px === pr);
+}

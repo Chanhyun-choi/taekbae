@@ -88,19 +88,22 @@ export async function shotsOf(request) {
     const size = imageSizeOf(bytes, type);
     if (size && size.h > size.w * MAX_SHOT_TALL) return { error: 'shottall' };
     total += bytes.byteLength;
-    files.push({ bytes, type });
+    files.push({ bytes, type, hash: await shotHashOf(bytes) });
   }
   if (total > MAX_SHOTS_BYTES) return { error: 'shotbig' };
   return { files };
 }
 
+// 사진 내용의 지문. 캡처 묶음의 이름표를 만들 때 쓰고, 사진 줄에도 적어 둔다 (되살릴 때 어느 자리의 사진인지 가린다).
+const hexOf = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, '0')).join('');
+export const shotHashOf = async (bytes) => hexOf(await crypto.subtle.digest('SHA-256', bytes));
+
 // 올린 캡처 묶음의 이름표. 날짜와 사진 내용으로 만든다. 그래서 같은 날 같은 사진들을 또 올리면 같은 이름표가 나온다.
 // (사진을 고른 순서가 달라도 같은 묶음으로 본다)
 export async function shotIdOf(files, now) {
-  const hex = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, '0')).join('');
   const each = [];
-  for (const f of files) each.push(hex(await crypto.subtle.digest('SHA-256', f.bytes)));
-  const all = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${dayOf(now)}\n${each.sort().join('\n')}`)));
+  for (const f of files) each.push(f.hash || await shotHashOf(f.bytes));
+  const all = hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${dayOf(now)}\n${each.sort().join('\n')}`)));
   const tag = all.slice(0, 24);
   return { id: `shot-${tag}`, key: `s${tag}` };
 }
@@ -112,15 +115,21 @@ export const putShots = (env, shopId, id, files) => Promise.all(
 
 // 이미 올라와 있는 캡처 묶음의 사진이 보관소에 없으면, 같은 사진을 다시 올렸을 때 그 사진으로 되살린다.
 // (읽지 못한 까닭이 "사진을 찾지 못했어요. 다시 올려 주세요"인데, 다시 올리면 같은 캡처라고 받지 않던 것. 12-14 검증에서 찾음)
-// 부르는 쪽(orders.js)은 읽지 못하고 있는 캡처에만 부른다. 없는 사진이 없으면 아무것도 하지 않고 false. 되살렸으면 true.
-// 이름표가 같으면 사진 묶음이 같다. 고른 순서가 달라도 묶음째 다시 두므로 빠지는 사진이 없다. 사진 줄의 종류와 크기도 새 순서에 맞춘다.
+// 부르는 쪽(orders.js)은 읽지 못하고 있는 캡처에만 부른다.
+// 없는 사진이 없으면 아무것도 하지 않고 null. 되살렸으면 사진들을 처음 올린 순서대로 돌려준다 (AI에게 그 순서로 보여 준다).
+// 사진 줄에 적어 둔 지문을 보고, 비어 있는 자리에 그 자리의 사진만 둔다. 다시 올린 쪽의 고른 순서는 따르지 않는다.
+// (전에는 묶음째 새 순서로 다시 뒀다. 먼저 올린 쪽이 아직 사진을 두는 중이면 두 순서가 섞여 한 장이 두 번 들어가고
+//  다른 한 장이 빠질 수 있었다. 12-14 세 번째 검증에서 찾음)
 export async function restoreShots(env, shopId, id, files) {
-  const heads = await Promise.all(files.map((f, i) => env.MEDIA.head(mediaKey(shopId, id, i))));
-  if (heads.every(Boolean)) return false;
-  await putShots(env, shopId, id, files);
-  await env.DB.batch(files.map((f, i) => env.DB.prepare("UPDATE media SET status = 'stored', content_type = ?, size = ? WHERE shop_id = ? AND message_id = ? AND idx = ?")
-    .bind(f.type, f.bytes.byteLength, shopId, id, i)));
-  return true;
+  const rows = (await env.DB.prepare('SELECT idx, url FROM media WHERE shop_id = ? AND message_id = ? ORDER BY idx').bind(shopId, id).all()).results;
+  // 자리마다 그 자리의 사진을 찾는다. 하나라도 짝이 없으면 같은 묶음이 아니라서 건드리지 않는다.
+  const byHash = new Map(files.map((f) => [f.hash, f]));
+  const ordered = rows.map((r) => byHash.get(r.url));
+  if (!rows.length || rows.length !== files.length || ordered.some((f) => !f)) return null;
+  const heads = await Promise.all(rows.map((r) => env.MEDIA.head(mediaKey(shopId, id, r.idx))));
+  if (heads.every(Boolean)) return null;
+  await Promise.all(rows.map((r, i) => (heads[i] ? null : env.MEDIA.put(mediaKey(shopId, id, r.idx), ordered[i].bytes, { httpMetadata: { contentType: ordered[i].type } }))));
+  return ordered;
 }
 
 // 바이트를 AI에게 보낼 글자(base64)로 바꾼다. 한꺼번에 바꾸면 큰 사진에서 멈추므로 조금씩 나눠 바꾼다.

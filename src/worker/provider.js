@@ -11,6 +11,7 @@ const KEY_HOSTS = ['api.koreaaitel.com', 'api.claw-ops.com'];
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 사진 한 장의 크기 한도
 const MAX_TRIES = 6;                      // 같은 첨부는 1시간에 10번까지만 받을 수 있다. 그 안에서 다시 받는다.
 const SYNC_DAYS = 3;                      // 맞춰 볼 때 며칠 전 문자까지 보는지
+const SYNC_PAGES = 5;                     // 맞춰 볼 때 업체 목록을 몇 쪽까지 넘겨 보는지 (한 쪽 100건. 바깥 호출 한도 때문에 끝없이 넘기지 않는다)
 
 // 밖으로 나가는 요청. 시험에서는 env.OUT_FETCH에 가짜를 넣는다.
 const out = (env) => env.OUT_FETCH || fetch;
@@ -80,13 +81,14 @@ export async function reconcile(env, shop, now) {
   const key = await keyOf(env, shop);
   const since = now - SYNC_DAYS * 24 * 3600 * 1000;
   let seen = 0, added = 0, mine = 0, note = '', ok = false;
+  let cut = false; // 쪽 한도에 걸려 볼 기간의 끝까지 가지 못했는지
   // 사진 주소는 글자로 오거나 { url } 묶음으로 올 수 있다고 보고 둘 다 받는다 (실제 모양은 아직 확인하지 못했다)
   const urlOf = (u) => (typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : ''));
   try {
     // 1. 업체의 목록에서 볼 기간의 받은 문자를 모은다. 목록은 최신 것부터 온다.
     const listed = new Map(); // 문자 id → 문자. 같은 문자가 두 쪽에 걸쳐 나와도 한 번만 센다.
     let got = 0;
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < SYNC_PAGES; page++) {
       const url = `${API_BASE}/v1/accounts/${encodeURIComponent(shop.account_id)}/messages?status=received&pageSize=100&page=${page}`;
       // 다른 주소로 넘겨주면 따라가지 않는다 (키가 모르는 곳으로 실려 가지 않게)
       const res = await out(env)(url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'manual' });
@@ -111,6 +113,8 @@ export async function reconcile(env, shop, now) {
       // (한 쪽이 100건보다 적다고 끝내지 않는다. 업체가 한 쪽의 크기를 더 작게 잡을 수 있다)
       const total = Number(body && body.meta && body.meta.total);
       if (!data.length || !fresh || repeated === fresh || (Number.isFinite(total) && got >= total)) break;
+      // 마지막 쪽까지 볼 기간의 새 문자로 차 있었다. 그 뒤에 더 있을 수 있는데 보지 못했다.
+      if (page === SYNC_PAGES - 1) cut = true;
     }
     seen = listed.size;
     // 2. 우리가 이미 가진 문자를 한 번에 읽어, 없는 것만 한 묶음으로 쌓는다
@@ -126,6 +130,8 @@ export async function reconcile(env, shop, now) {
     mine = mineRows.filter((r) => r.at >= since && r.source !== 'paste' && r.source !== 'shot').length + added;
     const counts = `최근 ${SYNC_DAYS}일: 업체 목록 ${seen}건, 서버 ${mine}건`;
     note = added ? `빠진 문자 ${added}건을 채움 (${counts})` : `빠진 문자 없음 (${counts})`;
+    // 다 보지 못했으면 "빠진 문자 없음"이라고 하지 않는다. 본 데까지만 맞춰 봤다고 적는다 (12-14 세 번째 검증에서 찾음).
+    if (cut) note = `${added ? `빠진 문자 ${added}건을 채움. ` : ''}문자가 많아 최근 ${SYNC_DAYS}일을 끝까지 보지 못함 (업체 목록은 최신 ${seen}건까지 봄, 서버 ${mine}건)`;
     if (added < missing.length) note += `, ${missing.length - added}건은 쌓지 못함`;
     ok = true;
   } catch (e) {
