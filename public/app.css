@@ -46,12 +46,14 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 .top form { margin: 0; }
 .days { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .days strong { font-size: 19px; text-align: center; }
+.days .btn { white-space: nowrap; } /* 좁은 폰에서 '전날', '다음날'이 글자 중간에서 갈리지 않게 */
 .count { color: var(--soft); margin: 10px 2px; }
 
 /* 문자 한 통 */
 .msg { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 0 0 12px; }
 .msg header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.msg .phone { font-size: 20px; font-weight: 700; }
+.msg .phone { font-size: 20px; font-weight: 700; white-space: nowrap; }
+.tel { white-space: nowrap; } /* 전화번호는 줄 중간에서 갈리지 않게 */
 .msg time { color: var(--soft); white-space: nowrap; }
 .msg .subject { font-weight: 600; }
 .msg .body { white-space: pre-wrap; margin: 10px 0; font-size: 19px; }
@@ -79,6 +81,7 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 .refresh { margin: 20px 0; }
 .hint { color: var(--soft); font-size: 16px; }
 .notice { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 10px 14px; }
+.notice.good { background: #eaf2fb; color: #1f5fa8; } /* 좋은 소식(확인할 것이 모두 끝났어요)은 경고와 다른 색으로 */
 .ok { color: #166534; font-size: 15px; }
 .no { color: var(--warn); font-size: 15px; }
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin: 0 0 14px; }

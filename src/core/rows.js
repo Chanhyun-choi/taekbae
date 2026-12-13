@@ -19,7 +19,7 @@ export const FLAG = {
   check_phone: ['전화번호 확인 필요', 'red', 'phone'],
   check_date: ['출고일 확인 필요', 'red', 'ship'],
   check: ['확인 필요', 'red', '*'],
-  phone_from_sender: ['보낸 번호로 채움', 'yellow', 'phone'],
+  phone_from_sender: ['전화번호를 보낸 번호로 채움', 'yellow', 'phone'],
   addr_from_old: ['예전 주소 사용', 'yellow', 'address'],
   addr_from_memory: ['지난번 주소', 'yellow', 'address'],
   dup: ['중복 가능', 'yellow', '*'],

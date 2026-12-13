@@ -137,7 +137,7 @@ test('넘기기는 화면에 보인 문자에만 한다. 그사이 온 새 문�
   assert.equal(page.includes('name="seen"'), false, '파일은 막혀 있다');
   assert.ok(page.includes('대하 2키로도 같이 보내 주세요'));
   // 새 문자까지 보인 화면에서 누르면 넘어간다
-  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped');
+  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped&c=t');
   page = await shop.page();
   assert.match(page, /대한통운 파일 만들기 \(1건\)/);
 });
@@ -366,7 +366,7 @@ test('문자를 보면서 주문을 넣어 둔 손님은 한꺼번에 읽을 때
   assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
   assert.equal(page.includes('name="seen"'), false, '사람이 다 넣었다고 하기 전에는 파일이 막혀 있다');
   assert.deepEqual((await orderRows(shop)).map((r) => r.data.items), ['전복 1', '갈치 2'], '둘째 손님의 주문이 두 벌이 되지 않는다');
-  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped');
+  assert.equal(loc(await shop.pressThread('skip', keyB)), '/orders?n=skipped&c=t');
   assert.match(await text(await shop.browser.get('/orders')), /대한통운 파일 만들기 \(2건\)/);
 });
 

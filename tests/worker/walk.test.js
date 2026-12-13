@@ -74,7 +74,7 @@ test('읽지 못한 문자를 보면서 주문을 넣으면, 그 문자 카드�
   assert.ok(page.includes('읽지 못한 문자 1명'));
 
   // 다 넣었어요
-  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
   page = await shop.page();
   assert.equal(section(page, 'first').includes(B.Body), false);
   assert.equal(page.includes('주문이 없다고 읽은 문자'), false, '주문을 넣은 문자는 주문 없는 문자로 가지 않는다');
@@ -100,7 +100,7 @@ test('아직 안 읽은 문자를 보면서 넣어도 같다. "다 넣었어요"
   assert.equal(res.headers.get('Location'), `/orders?n=addedopen#t${keyB}`);
   const card = cardOf(section(await page(), 'first'), B.Body);
   assert.ok(card.includes('이 문자를 보고 넣은 주문이 1건 있어요') && card.includes('다 넣었어요'));
-  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
   assert.match(await page(), /대한통운 파일 만들기 \(1건\)/);
   assert.equal(server.aiCalls.length, 0);
 });
@@ -275,7 +275,7 @@ test('프로그램이 붙인 출고일 표시에는 까닭이 적힌다', opts, 
 
 /* ---------- 표시를 누른 뒤 가는 곳 ---------- */
 
-test('확인할 주문이 더 남아 있으면 표시를 누른 뒤 확인할 주문으로 돌아온다. 다 끝나면 그 줄로 간다', opts, async () => {
+test('확인할 주문이 더 남아 있으면 표시를 누른 뒤 확인할 주문으로 돌아온다. 다 끝나면 파일 만들기 칸으로 간다', opts, async () => {
   const C = { MessageId: 'wc1', From: '+821000000105', Body: '대하 1 최가을 대전시 가나구 다라로 9' };
   const shop = await shopWith([A, B, C], {
     [keyA]: answer([order({ flags: ['check_items'] })]),
@@ -294,9 +294,72 @@ test('확인할 주문이 더 남아 있으면 표시를 누른 뒤 확인할 �
   // 이 줄은 끝났고 확인할 주문이 더 있으면 확인할 주문으로 간다
   assert.equal((await shop.browser.post(`/orders/${idB}/ok`, { mark: 'check_items' })).headers.get('Location'), '/orders#fix');
   assert.equal(cardOf(await shop.page(), '박철수').includes('읽은 방법'), false);
-  // 마지막 줄까지 끝나면 그 줄을 보여 준다
+  // 마지막 줄까지 끝나 막던 것이 모두 풀리면 파일 만들기 칸으로 간다. 거기서 끝났다고 알리고, 방금 본 줄로 돌아가는 링크를 준다.
+  // (마지막 표시를 지운 뒤에 무엇을 하면 되는지 몰라 긴 화면을 헤맸다. 12-14 두 번째 사용 시험)
+  const last = await shop.browser.post(`/orders/${idA}/ok`, { mark: 'check_items' });
+  assert.equal(last.headers.get('Location'), `/orders?c=${idA}#close`);
+  const after = await text(await shop.browser.get(`/orders?c=${idA}`));
+  assert.match(after, /대한통운 파일 만들기 \(3건\)/);
+  assert.ok(section(after, 'close').includes(`확인할 것이 모두 끝났어요. 이제 파일을 만들 수 있어요. <a href="#r${idA}">방금 본 주문 다시 보기</a>`));
+  assert.ok(after.includes('확인할 것이 모두 끝났어요. <a href="#close">파일 만들기로 가기</a>'), '맨 위에도 알린다');
+  // 그냥 연 화면에는 그 알림이 없다
+  assert.equal((await shop.page()).includes('확인할 것이 모두 끝났어요'), false);
+  // 주소의 c 값이 줄 번호가 아니면 알림만 보이고 줄 링크는 없다
+  const odd = await text(await shop.browser.get('/orders?c=constructor'));
+  assert.ok(odd.includes('확인할 것이 모두 끝났어요') && !odd.includes('방금 본 주문 다시 보기'));
+  // 이미 풀려 있을 때 한 일은 "끝났어요"로 알리지 않는다 (그 줄로 돌아온다)
+  assert.equal((await shop.browser.post(`/orders/${idC}/edit`, { boxes: '3' })).headers.get('Location'), `/orders?n=saved#r${idC}`);
+});
+
+test('막던 것이 아직 남아 있으면 "확인할 것이 모두 끝났어요"라고 하지 않는다. 문자를 넘겨서 풀리면 맨 위에서 알린다', opts, async () => {
+  const shop = await shopWith([A, B], { [keyA]: answer([order({ flags: ['check_items'] })]), [keyB]: new Error('AI가 이 문자를 읽지 않겠다고 했어요.') });
+  const idA = Number(cardOf(await shop.page(), '김영희').match(/id="r(\d+)"/)[1]);
+  // 줄의 표시는 지웠지만 읽지 못한 문자가 아직 막고 있다: 그 줄에 머물고, 끝났다고 알리지 않는다
   assert.equal((await shop.browser.post(`/orders/${idA}/ok`, { mark: 'check_items' })).headers.get('Location'), `/orders#r${idA}`);
-  assert.match(await shop.page(), /대한통운 파일 만들기 \(3건\)/);
+  // 주소에 c를 손으로 붙여도, 막힌 동안에는 끝났다고 하지 않는다
+  const still = await text(await shop.browser.get(`/orders?c=${idA}`));
+  assert.equal(still.includes('확인할 것이 모두 끝났어요'), false);
+  assert.ok(still.includes('읽지 못한 문자 1명'));
+  // 읽지 못한 문자 카드에는 단추가 무슨 일을 하는지 적혀 있다
+  assert.ok(cardOf(section(still, 'first'), B.Body).includes("'다시 읽기'를 누르면 AI가 한 번 더 읽어 봐요. 그래도 안 되면 문자를 보면서 주문을 직접 넣어 주세요."));
+  // 그 문자를 넘겨서 막던 것이 모두 풀리면 맨 위 알림 옆에서 알린다 (맨 위로 돌아오므로 파일 만들기로 가는 링크를 준다)
+  assert.equal((await shop.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
+  const page = await text(await shop.browser.get('/orders?n=skipped&c=t'));
+  assert.ok(page.includes('확인할 것이 모두 끝났어요. <a href="#close">파일 만들기로 가기</a>'));
+  assert.equal(page.includes('방금 본 주문 다시 보기'), false, '줄을 본 것이 아니라 줄 링크는 없다');
+});
+
+test('막던 줄을 빼서 보낼 주문이 하나도 안 남으면 "이제 파일을 만들 수 있어요"라고 하지 않는다', opts, async () => {
+  const shop = await shopWith([A], { [keyA]: answer([order({ flags: ['check_items'] })]) });
+  const idA = Number(cardOf(await shop.page(), '김영희').match(/id="r(\d+)"/)[1]);
+  assert.equal((await shop.browser.post(`/orders/${idA}/drop`)).headers.get('Location'), `/orders#r${idA}`);
+  assert.equal((await text(await shop.browser.get(`/orders?c=${idA}`))).includes('확인할 것이 모두 끝났어요'), false);
+});
+
+test('파일 만들기 칸과 결과 화면이 파일이 어디로 가는지, 만든 뒤에 틀린 것을 찾으면 어떻게 하는지 알려 준다', opts, async () => {
+  const shop = await shopWith([A, B], {
+    [keyA]: answer([order({ flags: ['check_items'] })]),
+    [keyB]: answer([order({ recipient_name: '박철수', address: '부산시 마바구 사아로 7', items: '전복 1' })]),
+  });
+  let page = await shop.page();
+  // 맨 위의 숫자: 확인할 주문은 오늘 보낼 주문 안에 든 것이라고 적는다 (8건과 2건이 따로인 줄 알았다)
+  assert.match(page, /오늘 보낼 주문 <b>2<\/b>건/);
+  assert.match(page, /그 가운데 확인할 주문 <b>1<\/b>건/);
+  // 확인할 주문의 안내에 빼기가 무엇인지도 적혀 있다
+  assert.ok(section(page, 'fix').includes("주문이 아니거나 취소된 것은 '빼기'예요"));
+  // 꼬리표는 무엇을 채웠는지 말한다. 번호는 줄 중간에서 갈리지 않게 따로 감싼다.
+  assert.ok(cardOf(page, '김영희').includes('전화번호를 보낸 번호로 채움'));
+  assert.ok(cardOf(page, '김영희').includes('<span class="tel">010-0000-0101</span>'));
+  const idA = Number(cardOf(page, '김영희').match(/id="r(\d+)"/)[1]);
+  await shop.browser.post(`/orders/${idA}/ok`, { mark: 'check_items' });
+  page = await shop.page();
+  // 파일은 대한통운으로 저절로 가지 않는다. 내려받아서 직접 올린다고 적는다.
+  assert.ok(section(page, 'close').includes('엑셀 파일로 만들어져 이 기기에 내려받아져요. 대한통운에는 그 파일을 직접 올려 주세요.'));
+  assert.equal((await shop.close()).status, 303);
+  const done = await text(await shop.browser.get('/orders/done/1'));
+  assert.ok(done.includes('만든 뒤에 틀린 것을 찾았으면 받은 엑셀 파일에서 그 칸을 고쳐서 올리면 돼요. 여기서는 이미 내보낸 주문을 고칠 수 없어요.'));
+  // 주문 정리의 오늘 내보낸 주문에도 같은 안내가 있다 (내보낸 줄에는 고치기 단추가 없다)
+  assert.ok(section(await shop.page(), 'sent').includes('이미 파일로 내보낸 주문이라 여기서는 고칠 수 없어요. 틀린 것이 있으면 받은 엑셀 파일에서 고쳐 주세요.'));
 });
 
 /* ---------- 줄과 결과 화면의 글 ---------- */
@@ -322,7 +385,9 @@ test('문자함: 이어 붙인 문자가 있으면 건수 옆에 알리고, 지�
   await shop.hook({ Body: '입금했습니다', From: '+821000000052', Timestamp: at(30) });
   let page = await text(await shop.browser.get('/'));
   assert.match(page, /받은 문자 3건 \(길어서 나뉘어 온 문자는 이어 붙여서 2통으로 보여요\)/);
-  assert.ok(page.includes('빠진 문자가 없는지 통신 업체와 맞춰 본 때: 아직 맞춰 보지 않았어요'));
+  assert.ok(page.includes('빠진 문자가 없는지 통신 업체와 맞춰 본 때: 아직 맞춰 보지 않았어요 (10분마다 저절로 맞춰 봐요)'));
+  // 문자를 다 본 뒤에 어디로 가면 되는지 알려 준다
+  assert.ok(page.includes('택배를 보내기 전에 <a href="/orders">주문 정리</a>에서 주문을 확인하고 대한통운 파일을 만들어요.'));
   // 붙여 넣은 글은 받은 문자가 아니다. 글이 하나 들어와도 이어 붙인 알림의 통 수는 그대로다.
   aiBy({});
   await shop.browser.post('/orders/paste', { text: '카톡 주문: 대하 1키로 최가을 대전시 가나구 다라로 9' });

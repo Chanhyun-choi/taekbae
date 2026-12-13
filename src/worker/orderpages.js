@@ -40,7 +40,7 @@ function noticeOf(q) {
   if (n === 'empty') return '품목, 이름, 주소 가운데 하나는 적어 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return "이 문자는 정리했어요. 주문 없이 넘긴 문자는 아래 '주문이 없다고 읽은 문자'에서 다시 볼 수 있어요.";
-  if (n === 'seen') return '봤다고 적어 두었어요. 문자는 문자함에 그대로 있어요.';
+  if (n === 'seen') return "봤다고 적어 두었어요. 문자는 지워지지 않고 문자함에 그대로 있어요. 주문이 없는 문자는 아래 '주문이 없다고 읽은 문자'에도 보여요.";
   if (n === 'nokey') return '서버에 AI 키가 없어 문자를 읽을 수 없어요. 관리자에게 알려 주세요.';
   if (n === 'badkey') return 'AI 키가 맞지 않아 문자를 읽지 못했어요. 관리자에게 알려 주세요.';
   if (n === 'read') {
@@ -190,7 +190,7 @@ ${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input t
   }[kind];
   return `<article class="order${red ? ' red' : ''}" id="r${row.id}">
 <p class="items">${row.items ? esc(row.items) : '<span class="blank">품목 없음</span>'} <span class="boxes">박스수량 ${esc(row.boxes)}</span></p>
-<p class="who"><b>${row.name ? esc(row.name) : '<span class="blank">이름 없음</span>'}</b> ${row.phone ? esc(formatPhone(row.phone)) : '<span class="blank">전화번호 없음</span>'}${row.nickname ? ` · 닉네임 ${esc(row.nickname)}` : ''}</p>
+<p class="who"><b>${row.name ? esc(row.name) : '<span class="blank">이름 없음</span>'}</b> ${row.phone ? `<span class="tel">${esc(formatPhone(row.phone))}</span>` : '<span class="blank">전화번호 없음</span>'}${row.nickname ? ` · 닉네임 ${esc(row.nickname)}` : ''}</p>
 <p class="addr">${row.address ? esc(row.address) : '<span class="blank">주소 없음</span>'}</p>
 ${pickBox}
 ${acts ? fillBox(row) : ''}
@@ -231,6 +231,9 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   const blocked = Object.hasOwn(BLOCKED, blockKey) ? BLOCKED[blockKey] : '';
   const total = view.fix.length + view.ready.length;
   const firstCount = view.failed.length + view.unread.length + view.attention.length;
+  // 방금 한 일로 막던 것이 모두 풀렸다는 표시 (주소 뒤의 c=줄 번호, 문자를 넘겨서 풀렸으면 c=t). 지금도 파일을 만들 수 있을 때만 알린다.
+  const cleared = query.has('c') && view.canClose && total > 0;
+  const clearedRow = cleared && view.rowById.has(Number(query.get('c'))) ? Number(query.get('c')) : 0;
 
   // 1. 먼저 볼 것: 읽지 못한 문자, 아직 안 읽은 문자, 사장이 꼭 봐야 할 문자
   const thing = (thread) => (thread.shots ? '캡처' : thread.pasted ? '글' : '문자');
@@ -242,7 +245,8 @@ export function ordersPage({ shop, view, query, exports, hasKey }) {
   const enteredButtons = (thread) => `${tForm('skip', thread, '다 넣었어요', '')}${newLink(thread.key, '주문 하나 더 넣기')}`;
   const failed = view.failed.map(({ thread, why, manual }) => (manual ? threadBox(thread, entered(thread, manual), enteredButtons(thread)) : threadBox(thread,
     `<p class="notice">${thread.shots ? '올린 캡처를' : thread.pasted ? '붙여 넣은 글을' : '이 손님의 문자를'} 읽지 못했어요. ${thing(thread)}${thread.pasted && !thread.shots ? '을' : '를'} 보고, 주문이 있으면 직접 넣어 주세요.</p>
-<p class="why">읽지 못한 까닭: ${esc(why)}</p>`,
+<p class="why">읽지 못한 까닭: ${esc(why)}</p>
+<p class="hint">'다시 읽기'를 누르면 AI가 한 번 더 읽어 봐요. 그래도 안 되면 ${thing(thread)}${thread.pasted && !thread.shots ? '을' : '를'} 보면서 주문을 직접 넣어 주세요.</p>`,
     `${tForm('reread', thread, '다시 읽기', '')}${newLink(thread.key)}${tForm('skip', thread, '주문이 없는 문자예요')}`))).join('\n');
   // 읽지 못한 손님이 여럿이면(AI가 한동안 멈췄던 날) 한 번에 다시 읽게 한다. 손으로 넣기 시작한 문자는 다시 읽히지 않게 뺀다.
   const retryable = view.failed.filter((f) => !f.manual).length;
@@ -276,7 +280,7 @@ ${attention}
   // 2. 오늘 보낼 주문: 확인할 주문을 먼저, 그다음 준비된 주문
   const fix = view.fix.length ? `<section id="fix">
 <h2>확인할 주문 ${view.fix.length}건</h2>
-<p class="hint">맞으면 표시 옆의 '맞아요' 단추를, 틀리면 '고치기'를, 오늘 보내지 않을 주문이면 '보류'를 눌러 주세요. 빈칸은 그 자리의 칸에 적고 '빈칸 저장'을 눌러요.</p>
+<p class="hint">맞으면 표시 옆의 '맞아요' 단추를, 틀리면 '고치기'를 눌러 주세요. 오늘 보내지 않고 맡아 둘 주문은 '보류', 주문이 아니거나 취소된 것은 '빼기'예요. 빈칸은 그 자리의 칸에 적고 '빈칸 저장'을 눌러요.</p>
 ${view.fix.map((r) => orderCard(r, view, 'today')).join('\n')}
 </section>` : '';
   const ready = `<section id="today">
@@ -306,6 +310,7 @@ ${view.dropped.map((r) => orderCard(r, view, 'dropped')).join('\n')}
 ${oldFiles.map((e) => `<p class="row"><a class="btn small" href="/orders/file/${e.close_no}">${esc(dayLabel(e.day))} ${esc(clock(e.created_at))}에 만든 파일 (${e.count}건)</a> <a href="/orders/done/${e.close_no}">내역 보기</a></p>`).join('\n')}
 </details>` : '';
   const sent = view.sentToday.length || files.length ? `<details class="fold" id="sent"${files.length ? ' open' : ''}><summary>오늘 내보낸 주문 ${view.sentToday.length}건</summary>
+${view.sentToday.length ? '<p class="hint">이미 파일로 내보낸 주문이라 여기서는 고칠 수 없어요. 틀린 것이 있으면 받은 엑셀 파일에서 고쳐 주세요.</p>' : ''}
 ${files.map((e) => `<p class="row"><a class="btn small" href="/orders/file/${e.close_no}">${esc(clock(e.created_at))}에 만든 파일 다시 받기 (${e.count}건)</a> <a href="/orders/done/${e.close_no}">내역 보기</a></p>`).join('\n')}
 ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
 </details>` : '';
@@ -325,8 +330,9 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
     closeBody = `<p>아래를 먼저 정리하면 파일을 만들 수 있어요.</p><ul class="blockers">${why}</ul>
 <button class="btn wide big" type="button" disabled>대한통운 파일 만들기 (${total}건)</button>`;
   } else if (total) {
-    closeBody = `<form method="post" action="/orders/close" data-wait="만드는 중이에요…">${hidden}<button class="btn wide big" type="submit">대한통운 파일 만들기 (${total}건)</button></form>
-<p class="hint">누르면 위의 주문 ${total}건이 파일로 나가고, 지금까지 온 문자는 정리가 끝난 것으로 넘어가요.</p>`;
+    closeBody = `${cleared ? `<p class="notice good">확인할 것이 모두 끝났어요. 이제 파일을 만들 수 있어요.${clearedRow ? ` <a href="#r${clearedRow}">방금 본 주문 다시 보기</a>` : ''}</p>` : ''}
+<form method="post" action="/orders/close" data-wait="만드는 중이에요…">${hidden}<button class="btn wide big" type="submit">대한통운 파일 만들기 (${total}건)</button></form>
+<p class="hint">누르면 위의 주문 ${total}건이 엑셀 파일로 만들어져 이 기기에 내려받아져요. 대한통운에는 그 파일을 직접 올려 주세요. 지금까지 온 문자는 정리가 끝난 것으로 넘어가요.</p>`;
   } else if (view.unsettled) {
     closeBody = `<p>보낼 주문이 없어요. 지금까지 온 문자 ${view.unsettled}건을 정리가 끝난 것으로 넘길 수 있어요.</p>
 <form method="post" action="/orders/close">${hidden}<input type="hidden" name="empty" value="1"><button class="btn wide plain" type="submit">보낼 주문 없이 문자만 정리하기</button></form>`;
@@ -342,11 +348,12 @@ ${view.sentToday.map((r) => orderCard(r, view, 'sent')).join('\n')}
 
   return layout(`${shop.name} 주문 정리`, `${topBar(shop, 'orders')}
 ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
+${cleared ? '<p class="notice good">확인할 것이 모두 끝났어요. <a href="#close">파일 만들기로 가기</a></p>' : ''}
 ${blocked ? `<p class="notice">파일을 만들지 않았어요. ${esc(blocked)}</p>` : ''}
 <p class="sum">
 <a href="${view.fix.length ? '#fix' : '#today'}">오늘 보낼 주문 <b>${total}</b>건</a>
 ${firstCount ? `<a class="warn" href="#first">먼저 볼 것 <b>${firstCount}</b></a>` : ''}
-${view.fix.length ? `<a class="warn" href="#fix">확인할 주문 <b>${view.fix.length}</b>건</a>` : ''}
+${view.fix.length ? `<a class="warn" href="#fix">그 가운데 확인할 주문 <b>${view.fix.length}</b>건</a>` : ''}
 ${view.held.length ? `<a href="#held">맡아 둔 주문 <b>${view.held.length}</b>건</a>` : ''}
 <a href="#close">파일 만들기로</a>
 </p>
@@ -445,7 +452,8 @@ export function donePage({ exp, lines, name, headers, fresh }) {
 </table></div>` : '';
   const body = has ? `<p><b>${exp.count}건</b>을 대한통운 파일로 만들었어요.</p>
 <p><a class="btn wide big" href="/orders/file/${exp.close_no}"${fresh ? ' data-auto-download' : ''}>파일 받기 (${esc(name)})</a></p>
-<p class="hint">파일이 내려받아지지 않았으면 위 단추를 눌러 주세요. 며칠 동안은 다시 받을 수 있어요.</p>`
+<p class="hint">파일이 내려받아지지 않았으면 위 단추를 눌러 주세요. 며칠 동안은 다시 받을 수 있어요.</p>
+<p class="hint">대한통운에는 이 파일을 직접 올려 주세요. 만든 뒤에 틀린 것을 찾았으면 받은 엑셀 파일에서 그 칸을 고쳐서 올리면 돼요. 여기서는 이미 내보낸 주문을 고칠 수 없어요.</p>`
     : (lines ? '<p>보낼 주문 없이 문자만 정리했어요.</p>' : `<p>${exp.count}건을 내보낸 기록이에요. 보관 기간이 지나 내용은 지워졌어요.</p>`);
   return layout('파일을 만들었어요', `<div class="top"><h1>${has ? '파일을 만들었어요' : '정리했어요'}</h1><a class="btn small" href="/orders">주문 정리로</a></div>
 <section class="box">

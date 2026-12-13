@@ -194,7 +194,7 @@ test('읽지 못한 캡처는 먼저 볼 것에 남고, 다시 읽히거나 사�
   ai({ shots: new Error('시험용 오류') });
   await upload(shop.browser, [pic(22)]);
   const second = (await shop.stored()).find((m) => m.id !== stored.id);
-  assert.equal((await shop.pressThread('skip', second.from_no)).headers.get('Location'), '/orders?n=skipped');
+  assert.equal((await shop.pressThread('skip', second.from_no)).headers.get('Location'), '/orders?n=skipped&c=t');
   html = await page(shop);
   assert.equal(html.includes('올린 캡처를 읽지 못했어요'), false);
   assert.ok((await page(shop, '/')).includes(`/m/${second.id}/0`));

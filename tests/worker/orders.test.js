@@ -249,7 +249,8 @@ test('읽지 못한 문자가 있으면 마감이 막힌다. 다시 읽거나, �
 
   // 넘기기: 끝내 못 읽는 문자는 사장이 직접 보고 넘긴다
   const shop2 = await shopWith([A, B], { [keyA]: answer([order()]), [keyB]: new Error('거절') });
-  assert.equal((await shop2.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped');
+  // 막던 것이 이것뿐이었으므로 "이제 파일을 만들 수 있어요"를 같이 알린다 (c=t)
+  assert.equal((await shop2.pressThread('skip', keyB)).headers.get('Location'), '/orders?n=skipped&c=t');
   page = await shop2.page();
   assert.match(page, /대한통운 파일 만들기 \(1건\)/);
   assert.ok(section(page, 'noorder').includes(B.Body), '넘긴 문자도 원문은 계속 보인다');
@@ -272,7 +273,7 @@ test('빈칸이 있는 주문은 채우거나 보류해야 나간다', opts, asy
   // 빈칸이 없는 줄에는 그 칸이 없다
   assert.equal(cardOf(page, '박철수').includes('fillin'), false);
   // 주소를 채우면 나간다 (그 칸이 보내는 것과 같은 요청)
-  assert.equal((await shop.browser.post(`/orders/${id}/edit`, { address: '서울시 가나구 다라로 12 301호' })).headers.get('Location'), `/orders?n=saved#r${id}`);
+  assert.equal((await shop.browser.post(`/orders/${id}/edit`, { address: '서울시 가나구 다라로 12 301호' })).headers.get('Location'), `/orders?n=saved&c=${id}#close`);
   page = await shop.page();
   assert.equal(cardOf(page, '김영희').includes('fillin'), false, '다 채운 줄에서는 채우는 칸이 사라진다');
   assert.match(page, /대한통운 파일 만들기 \(2건\)/);

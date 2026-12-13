@@ -137,9 +137,10 @@ ${isToday ? '<span class="btn small off">다음날</span>' : `<a class="btn smal
 ${items.length ? items.map(messageCard).join('\n') : `<p class="empty">${empty}</p>`}
 </main>
 <p class="refresh"><a class="btn wide" href="/${isToday ? '' : `?day=${day}`}">새 문자 확인</a></p>
+<p class="hint">택배를 보내기 전에 <a href="/orders">주문 정리</a>에서 주문을 확인하고 대한통운 파일을 만들어요.</p>
 <footer>
 <p>마지막으로 문자가 들어온 때: ${esc(whenLabel(shop.last_hook_at))}</p>
-<p>빠진 문자가 없는지 통신 업체와 맞춰 본 때: ${shop.last_sync_at ? esc(whenLabel(shop.last_sync_at)) : '아직 맞춰 보지 않았어요'}${shop.last_sync_note ? ` · ${esc(shop.last_sync_note)}` : ''}</p>
+<p>빠진 문자가 없는지 통신 업체와 맞춰 본 때: ${shop.last_sync_at ? esc(whenLabel(shop.last_sync_at)) : '아직 맞춰 보지 않았어요 (10분마다 저절로 맞춰 봐요)'}${shop.last_sync_note ? ` · ${esc(shop.last_sync_note)}` : ''}</p>
 </footer>`);
 }
 

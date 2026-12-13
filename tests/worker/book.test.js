@@ -223,7 +223,8 @@ test('기억한 주소가 여럿인 단골: 주문 줄에서 지난번 주소를
   // 고르면 그 주소와 그때의 이름이 채워진다
   const res = await shop.browser.post(`/orders/${row.id}/fill`, { address: moved[3] });
   assert.equal(res.status, 303);
-  assert.equal(res.headers.get('Location'), `/orders#r${row.id}`);
+  // 이 줄의 빈 주소가 마지막으로 막던 것이라, 채우면 파일 만들기 칸으로 간다
+  assert.equal(res.headers.get('Location'), `/orders?c=${row.id}#close`);
   const [filled] = await orderRows(shop);
   assert.deepEqual([filled.address, filled.name, filled.phone, filled.touched], [moved[3], '김영희 어머니', '010-0000-0201', true]);
   assert.ok(filled.marks.includes('addr_from_memory'));

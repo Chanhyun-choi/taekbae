@@ -54,6 +54,22 @@ export function seenOf(state) {
   return `${rows.length}.${tagOf(JSON.stringify(rows.map((r) => [r.id, ...exportLine(r)])))}.${tagOf(JSON.stringify([open, notes]))}`;
 }
 
+// 지금 마감을 누르면 막히는 까닭들을 센다 (closeOut이 보는 것과 같은 것을 센다)
+export function blockersOf(state) {
+  const { failed, unread } = pendingSplit(state);
+  const todayRows = todayRowsOf(state);
+  return {
+    failed: failed.length, unread: unread.length,
+    blank: todayRows.filter(hasBlank).length,
+    maybe: todayRows.filter((r) => !hasBlank(r) && r.marks.some((m) => BLOCKING.includes(m))).length,
+    red: state.cfg.strictMarks ? todayRows.filter((r) => !hasBlank(r) && !r.marks.some((m) => BLOCKING.includes(m)) && hasRed(r)).length : 0,
+  };
+}
+const isBlocked = (state) => Object.values(blockersOf(state)).some(Boolean);
+// 방금 한 일로 막던 것이 모두 풀렸는지: 하기 전에는 막혀 있었고, 지금은 막는 것이 없고, 보낼 주문이 있다.
+// 그때는 "이제 파일을 만들 수 있어요"라고 알려 준다 (마지막 표시를 지운 뒤에 무엇을 하면 되는지 몰라 화면을 헤매지 않게).
+const justCleared = (wasBlocked, state) => wasBlocked && !isBlocked(state) && todayRowsOf(state).length > 0;
+
 // 가게 자료에서 주문 화면에 보일 것들을 고른다. 자료는 건드리지 않는다.
 export function viewOf(state, now) {
   const today = dayOf(now);
@@ -86,13 +102,8 @@ export function viewOf(state, now) {
   for (const r of live) {
     if (r.source === 'manual' && r.status !== 'drop' && r.seenSig && r.seenSig === sigByKey.get(r.threadKey)) manualBy.set(r.threadKey, (manualBy.get(r.threadKey) || 0) + 1);
   }
-  // 지금 마감을 누르면 막히는 까닭들 (closeOut이 보는 것과 같은 것을 센다)
-  const blockers = {
-    failed: failed.length, unread: unread.length,
-    blank: todayRows.filter(hasBlank).length,
-    maybe: todayRows.filter((r) => !hasBlank(r) && r.marks.some((m) => BLOCKING.includes(m))).length,
-    red: state.cfg.strictMarks ? todayRows.filter((r) => !hasBlank(r) && !r.marks.some((m) => BLOCKING.includes(m)) && hasRed(r)).length : 0,
-  };
+  // 지금 마감을 누르면 막히는 까닭들
+  const blockers = blockersOf(state);
   return {
     today, threads: new Map(threads.map((t) => [t.key, t])), rowById: new Map(state.rows.map((r) => [r.id, r])),
     memory: (row) => memoryOf(state, row), // 주소가 빈 줄에 보여 줄 지난번 주소들
@@ -317,7 +328,9 @@ export async function handleOrders(request, env, url, session, now) {
     const key = keyOf(form.key || '');
     // 단추에 실려 온, 화면이 보여 준 것의 이름표. 넘기기와 봤어요는 화면에 보인 문자에만 한다.
     const tag = clean(form.tag);
+    let wasBlocked = false; // 누르기 전에 파일 만들기가 막혀 있었는지
     const done = await mutate(env, shopId, now, (state) => {
+      wasBlocked = isBlocked(state);
       if (th[1] === 'skip') return skipThread(state, key, now, tag);
       if (th[1] === 'seen') return seenThread(state, key, tag);
       return rereadThread(state, key, now);
@@ -326,8 +339,11 @@ export async function handleOrders(request, env, url, session, now) {
     if (!done.out) return back('?n=gone');
     // 화면을 연 뒤에 그 손님의 새 문자가 왔거나 다시 읽혔다. 사람이 보지 않은 문자는 넘기지 않고, 다시 보게 한다.
     if (done.out === 'changed') return back('?n=newmsg', `#t${key}`);
-    if (th[1] === 'skip') return back('?n=skipped');
-    if (th[1] === 'seen') return back('?n=seen');
+    // 이 문자를 넘겨서 막던 것이 모두 풀렸으면 맨 위 알림에 "이제 파일을 만들 수 있어요"를 같이 보여 준다
+    // (c=t. 줄에 한 일은 c=줄 번호라서, 줄 번호와 겹치지 않는 글자를 쓴다)
+    const c = justCleared(wasBlocked, done.state) ? '&c=t' : '';
+    if (th[1] === 'skip') return back(`?n=skipped${c}`);
+    if (th[1] === 'seen') return back(`?n=seen${c}`);
     // 다시 읽기는 그 손님만 바로 읽는다
     const res = await readPending(env, shopId, now, { limit: 1, only: (t) => t.key === key });
     return res ? back(readNote(res)) : notFound();
@@ -349,10 +365,12 @@ export async function handleOrders(request, env, url, session, now) {
 
   const form = await formOf(request);
   let wasRed = false; // 누르기 전에 '확인할 주문'에 있던 줄인지
+  let wasBlocked = false; // 누르기 전에 파일 만들기가 막혀 있었는지
   const done = await mutate(env, shopId, now, (state) => {
     const row = state.rows.find((r) => r.id === id && !r.exported);
     if (!row) return false;
     wasRed = row.status === 'today' && hasRed(row);
+    wasBlocked = isBlocked(state);
     if (act === 'edit') {
       const patch = patchOf(form, row);
       return Object.keys(patch).length ? editRow(state, id, patch, now) : true;
@@ -376,5 +394,7 @@ export async function handleOrders(request, env, url, session, now) {
   // (끝난 줄은 아래 칸으로 내려가서, 그 줄로 따라가면 다음에 볼 줄을 다시 올라가 찾아야 한다)
   const stillRed = row.status === 'today' && hasRed(row);
   const hash = wasRed && !stillRed && todayRowsOf(done.state).some(hasRed) ? '#fix' : `#r${id}`;
+  // 이 줄을 끝으로 막던 것이 모두 풀렸으면 파일 만들기 칸으로 보낸다. 거기에 "확인할 것이 모두 끝났어요"와 방금 본 줄로 가는 링크가 나온다 (c=줄 번호).
+  if (justCleared(wasBlocked, done.state)) return back(`?${act === 'edit' ? 'n=saved&' : ''}c=${id}`, '#close');
   return back(act === 'edit' ? '?n=saved' : '', hash);
 }

@@ -114,6 +114,9 @@ if (auto) {
   const key = `got:${auto.getAttribute('href')}`;
   let got = false;
   try { got = !!sessionStorage.getItem(key); sessionStorage.setItem(key, '1'); } catch (err) { got = false; }
+  // 주소에서 "방금 만들었다"는 꼬리(?new=1)를 뗀다. 이 화면을 새로 읽거나 같은 주소를 다시 열어도 같은 파일이 또 받아지지 않는다.
+  // (폰은 다른 앱에 다녀오면 화면을 새로 읽는 일이 잦다. 위의 기억은 탭이 새로 열리면 사라진다)
+  try { history.replaceState(null, '', location.pathname); } catch (err) { /* 못 떼어도 위의 기억이 한 번은 막는다 */ }
   if (!got) location.href = auto.href;
 }
 
