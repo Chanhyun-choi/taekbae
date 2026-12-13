@@ -16,7 +16,7 @@
 // 그때는 NODE_USE_ENV_PROXY=1 npm run grade 로 돌린다 (Node가 세션의 프록시를 타게 하는 값이다).
 //
 // 채점 방식: 흐름은 정답으로 이어 가고(가짜 AI), 읽을 때마다 같은 문자를 진짜 AI에게도 읽혀 그 답만 채점한다.
-// 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다. 돈이 든다(한 번에 읽기 85번쯤, 기본은 세 번).
+// 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다. 돈이 든다(한 번에 읽기 91번쯤, 기본은 세 번).
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -91,10 +91,10 @@ async function gradeOnce(model, runNo) {
       if (!pass) casePass = false;
       const u = r.real.usage;
       if (u) { for (const k of Object.keys(sum.usage)) sum.usage[k] += u[k] || 0; sum.usd += costOf(model, u); }
-      const who = `${c.id} ${r.step}단계 ${formatPhone(r.from)}`;
+      const who = `${c.id} ${r.step}단계 ${r.who || formatPhone(r.from)}`;
       const problems = r.real.error ? [`${who}: 읽기 실패 (${r.real.error})`] : problemsOf(s, who);
       if (r.real.attnMissed) problems.push(`${who}: 사장이 꼭 봐야 할 내용을 알리지 않음`);
-      const detail = { case: c.id, step: r.step, from: formatPhone(r.from), pass, problems, attention: { want: r.wantAttention, got: !!r.real.attention }, answer: r.real.answer || null, usage: u || null };
+      const detail = { case: c.id, step: r.step, from: r.who || formatPhone(r.from), pass, problems, attention: { want: r.wantAttention, got: !!r.real.attention }, answer: r.real.answer || null, usage: u || null };
       sum.details.push(detail);
       if (!pass) sum.fails.push(detail);
     }

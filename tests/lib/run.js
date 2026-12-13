@@ -9,6 +9,8 @@
 //   seed.book           미리 깔아 둘 단골 주소록 (선택)
 //   seed.old            미리 깔아 둘 끝난 문자 (선택). AI에게 [이전]으로 보인다.
 //   messages            들어올 문자들. 통신 업체가 넘겨주는 것과 같은 칸이다.
+//                       "paste": true인 것은 문자가 아니라 사장이 붙여 넣은 글이다(카카오톡 주문 등). 보낸 번호(from)가 없다.
+//                       정답과 흐름에서 그 글을 가리킬 때는 손님 번호 자리에 "paste:문자 id"를 적는다.
 //   expect              손님별 정답 주문 (한 번 읽었을 때 나와야 하는 것)
 //   attention           '사장이 꼭 봐야 할 내용이 있다'고 꼭 알려야 하는 손님들 (선택). 안 알리면 채점에서 실패다.
 //   attention_or_order  주문 줄로 기록하거나, 아니면 알려야 하는 손님들 (선택). 둘 다 안 하면 실패다.
@@ -34,7 +36,7 @@ import path from 'node:path';
 import { clean, digitsOf, formatPhone } from '../../src/core/util.js';
 import { ReadError, extractResult } from '../../src/core/read.js';
 import { flagsOf } from '../../src/core/rows.js';
-import { newShop, receive, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, addRow, threadsOf, rowsOfAnswer, purge } from '../../src/core/shop.js';
+import { newShop, receive, receivePaste, pasteIdOf, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, addRow, threadsOf, rowsOfAnswer, purge } from '../../src/core/shop.js';
 import { scoreRead, problemsOf, itemsText } from './score.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +97,13 @@ export async function runCase(c, opts = {}) {
   const problems = [];
   const reads = [];
   const msgById = new Map(c.messages.map((m) => [m.id, m]));
+  // 붙여 넣은 글의 이름표 (글과 들어온 날로 정해진다. 서버가 만드는 것과 같은 값이다)
+  const pasteKey = new Map(c.messages.filter((m) => m.paste).map((m) => [m.id, pasteIdOf(m.body, timeOfCase(m.at)).key]));
+  // 상황 파일에서 손님을 가리키는 글자를 묶음의 이름표로 바꾼다: 손님 번호는 숫자만, "paste:문자 id"는 그 글의 이름표
+  const keyOf = (k) => (String(k).startsWith('paste:') ? pasteKey.get(String(k).slice(6)) || String(k) : digitsOf(k));
+  const byKey = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [keyOf(k), v]));
+  // 사람이 읽을 이름: 손님 번호, 또는 "붙여 넣은 글 (문자 id)"
+  const whoOf = (key) => { for (const [id, k] of pasteKey) if (k === key) return `붙여 넣은 글 ${id}`; return formatPhone(key); };
   const toMsg = (m) => ({
     id: m.id, from: m.from, to: m.to || '070-0000-0000', type: m.type || 'sms', body: m.body == null ? '' : m.body,
     media: Array.from({ length: m.media || 0 }, () => ({ url: '' })), at: timeOfCase(m.at),
@@ -126,21 +135,22 @@ export async function runCase(c, opts = {}) {
       for (const id of step.ids) {
         const m = msgById.get(id);
         if (!m) { problems.push(`${n}단계: 문자 ${id}가 자료에 없음`); continue; }
-        receive(state, toMsg(m));
+        if (m.paste) receivePaste(state, m.body, timeOfCase(m.at));
+        else receive(state, toMsg(m));
       }
     } else if (step.do === 'read') {
       const now = timeOfCase(step.at);
-      const expect = byDigits(step.expect === 'case' ? c.expect : step.expect); // "case"라고 적으면 파일 맨 위의 정답을 쓴다
-      const fake = byDigits(step.ai);
+      const expect = byKey(step.expect === 'case' ? c.expect : step.expect); // "case"라고 적으면 파일 맨 위의 정답을 쓴다
+      const fake = byKey(step.ai);
       // 알림 정답: must(꼭 알림), or_order(주문 줄이 없으면 알림), ok(어느 쪽이든), no(알리면 군말)
-      const attn = { must: (step.attention || []).map(digitsOf), orOrder: (step.attention_or_order || []).map(digitsOf), ok: (step.attention_ok || []).map(digitsOf) };
+      const attn = { must: (step.attention || []).map(keyOf), orOrder: (step.attention_or_order || []).map(keyOf), ok: (step.attention_ok || []).map(keyOf) };
       const attnOf = (key) => (attn.must.includes(key) ? 'must' : attn.orOrder.includes(key) ? 'or_order' : attn.ok.includes(key) ? 'ok' : 'no');
       const seen = []; // 이번에 읽힌 손님들
       const ai = async (payload, thread) => {
         const key = thread.key;
         const want = expect[key] || [];
         // 가짜 답을 따로 적어 둔 손님은 '잘못 읽는 AI'를 흉내 낸 것이다. 정답이 같이 적혀 있을 때만 채점한다.
-        const rec = { step: n, from: key, expected: want, wantAttention: attnOf(key), scored: key in expect || !(key in fake) };
+        const rec = { step: n, from: key, who: whoOf(key), expected: want, wantAttention: attnOf(key), scored: key in expect || !(key in fake) };
         seen.push(rec);
         // 정답 그대로의 답 (애매한 주문을 뺀 것과 넣은 것). 알림은 꼭 알려야 할 때만 적는다.
         const idealOf = (list) => asResponse({
@@ -180,18 +190,18 @@ export async function runCase(c, opts = {}) {
         const want = rec.expected.filter((e) => !e.optional);
         const score = scoreRead(want, rows);
         rec.fake = { rows, score };
-        problems.push(...problemsOf(score, `${n}단계 읽기 ${formatPhone(rec.from)}`));
+        problems.push(...problemsOf(score, `${n}단계 읽기 ${rec.who}`));
         for (const pair of score.pairs) {
           for (const [f, d] of Object.entries(pair.detail)) {
-            if (d.startsWith('틀림(표시 있음)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸 ${d}`);
+            if (d.startsWith('틀림(표시 있음)')) problems.push(`${n}단계 읽기 ${rec.who}: "${pair.label}"의 ${f} 칸 ${d}`);
             // 정답대로 답했는데도 표시가 붙는 칸은 프로그램이 늘 표시하는 칸이다. 정답의 must_flag에 적어 두어야
             // 진짜 AI를 채점할 때 '쓸데없는 표시'로 잘못 세지 않는다.
-            if (d.startsWith('맞음(쓸데없는 표시)')) problems.push(`${n}단계 읽기 ${formatPhone(rec.from)}: "${pair.label}"의 ${f} 칸에 프로그램이 표시를 붙이는데 정답의 must_flag에 없음`);
+            if (d.startsWith('맞음(쓸데없는 표시)')) problems.push(`${n}단계 읽기 ${rec.who}: "${pair.label}"의 ${f} 칸에 프로그램이 표시를 붙이는데 정답의 must_flag에 없음`);
           }
         }
       }
       // 정답에 적어 둔 손님인데 읽히지 않았으면 자료가 잘못된 것이다
-      for (const key of Object.keys(expect)) if (!seen.some((r) => r.from === key)) problems.push(`${n}단계 읽기: ${formatPhone(key)}의 새 문자가 없어 읽히지 않음`);
+      for (const key of Object.keys(expect)) if (!seen.some((r) => r.from === key)) problems.push(`${n}단계 읽기: ${whoOf(key)}의 새 문자가 없어 읽히지 않음`);
       reads.push(...seen);
     } else if (step.do === 'check') {
       // 지금 줄들의 상태를 본다
@@ -214,10 +224,10 @@ export async function runCase(c, opts = {}) {
       if (step.threads) {
         // 손님별로 AI에게 보일 문자 본문 (조각을 이은 뒤)
         const threads = threadsOf(state);
-        for (const [from, bodies] of Object.entries(byDigits(step.threads))) {
+        for (const [from, bodies] of Object.entries(byKey(step.threads))) {
           const t = threads.find((x) => x.key === from);
           const got = t ? t.msgs.filter((m) => m.isNew).map((m) => m.body) : [];
-          if (JSON.stringify(got) !== JSON.stringify(bodies)) problems.push(`${n}단계: ${formatPhone(from)}의 새 문자가 ${JSON.stringify(got)} (기대 ${JSON.stringify(bodies)})`);
+          if (JSON.stringify(got) !== JSON.stringify(bodies)) problems.push(`${n}단계: ${whoOf(from)}의 새 문자가 ${JSON.stringify(got)} (기대 ${JSON.stringify(bodies)})`);
         }
       }
     } else if (['edit', 'hold', 'drop', 'dismiss'].includes(step.do)) {

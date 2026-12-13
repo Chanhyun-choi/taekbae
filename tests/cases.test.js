@@ -17,9 +17,9 @@ const cases = loadCases();
 const SITUATIONS = [
   '쪼개져 온 긴 문자', '순서가 바뀐 조각', '사진만 온 문자', '주문이 아닌 질문 문자',
   '주소 없이 품목만 말하는 단골', '한 손님의 여러 주소', '같은 주소의 추가 주문', '날짜 지정',
-  '입금 알림뿐인 문자', '카카오톡 캡처', '여러 통으로 나눠 온 주문', '이틀 연속 같은 주문을 하는 단골',
+  '입금 알림뿐인 문자', '카카오톡 캡처', '붙여 넣은 글', '여러 통으로 나눠 온 주문', '이틀 연속 같은 주문을 하는 단골',
 ];
-// 아직 자리만 잡아 둔 상황 (4단계에서 채운다). 채우면 여기서 뺀다.
+// 아직 자리만 잡아 둔 상황 (캡처 올리기를 만들 때 채운다). 채우면 여기서 뺀다.
 const WAITING = ['카카오톡 캡처'];
 
 /* ---------- 넣으면 안 되는 것 ---------- */
@@ -97,8 +97,13 @@ test('문자마다 이름표가 하나뿐이고 보낸 번호와 시각이 제 �
     for (const m of [...c.messages, ...((c.seed && c.seed.old) || [])]) {
       assert.ok(m.id && !seen.has(m.id), `${c.id}: 문자 ${m.id}가 ${seen.get(m.id) || ''}와 겹친다`);
       seen.set(m.id, c.id);
-      assert.match(m.from, /^010-0000-\d{4}$/, `${c.id}: ${m.id}의 보낸 번호`);
       assert.match(m.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, `${c.id}: ${m.id}의 시각`);
+      // 사장이 붙여 넣은 글은 보낸 번호도 문자 종류도 없다. 글만 있다.
+      if (m.paste) {
+        assert.ok(!('from' in m) && !('type' in m) && String(m.body || '').trim(), `${c.id}: ${m.id}는 붙여 넣은 글인데 보낸 번호나 종류가 있거나 글이 비었다`);
+        continue;
+      }
+      assert.match(m.from, /^010-0000-\d{4}$/, `${c.id}: ${m.id}의 보낸 번호`);
       assert.ok(['sms', 'lms', 'mms'].includes(m.type), `${c.id}: ${m.id}의 종류`);
       // 짧은 문자(sms)가 한 통 길이를 넘으면 자료가 잘못된 것이다 (한글 2, 영문 1로 세어 90까지)
       const bytes = [...m.body].reduce((n, ch) => n + (ch.codePointAt(0) < 0x80 ? 1 : 2), 0);
@@ -109,7 +114,7 @@ test('문자마다 이름표가 하나뿐이고 보낸 번호와 시각이 제 �
 
 test('정답과 흐름이 자료에 있는 손님과 문자만 가리킨다', () => {
   for (const c of cases) {
-    const senders = new Set(c.messages.map((m) => m.from));
+    const senders = new Set(c.messages.map((m) => (m.paste ? `paste:${m.id}` : m.from))); // 붙여 넣은 글은 "paste:문자 id"로 가리킨다
     const ids = new Set(c.messages.map((m) => m.id));
     const expects = [c.expect || {}, ...(c.steps || []).filter((s) => s.do === 'read' && s.expect && s.expect !== 'case').map((s) => s.expect)];
     for (const exp of expects) {
