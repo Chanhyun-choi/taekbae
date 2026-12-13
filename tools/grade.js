@@ -16,7 +16,7 @@
 // 그때는 NODE_USE_ENV_PROXY=1 npm run grade 로 돌린다 (Node가 세션의 프록시를 타게 하는 값이다).
 //
 // 채점 방식: 흐름은 정답으로 이어 가고(가짜 AI), 읽을 때마다 같은 문자를 진짜 AI에게도 읽혀 그 답만 채점한다.
-// 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다. 돈이 든다(한 번에 읽기 91번쯤, 기본은 세 번).
+// 앞에서 틀린 것이 뒤의 채점을 흐리지 않게 하려는 것이다. 돈이 든다(한 번에 읽기 92번쯤, 기본은 세 번).
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';

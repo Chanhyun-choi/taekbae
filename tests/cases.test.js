@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCases, CASES_DIR } from './lib/run.js';
+import { loadCases, CASES_DIR, SHOTS_DIR } from './lib/run.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cases = loadCases();
@@ -19,8 +19,8 @@ const SITUATIONS = [
   '주소 없이 품목만 말하는 단골', '한 손님의 여러 주소', '같은 주소의 추가 주문', '날짜 지정',
   '입금 알림뿐인 문자', '카카오톡 캡처', '붙여 넣은 글', '여러 통으로 나눠 온 주문', '이틀 연속 같은 주문을 하는 단골',
 ];
-// 아직 자리만 잡아 둔 상황 (지어낸 대화 화면 사진을 만들어 진짜 AI에게 읽혀 볼 때 채운다). 채우면 여기서 뺀다.
-const WAITING = ['카카오톡 캡처'];
+// 아직 자리만 잡아 둔 상황. 채우면 여기서 뺀다. (카카오톡 캡처는 지어낸 대화 화면 사진을 그려 채웠다)
+const WAITING = [];
 
 /* ---------- 넣으면 안 되는 것 ---------- */
 
@@ -103,6 +103,20 @@ test('문자마다 이름표가 하나뿐이고 보낸 번호와 시각이 제 �
         assert.ok(!('from' in m) && !('type' in m) && String(m.body || '').trim(), `${c.id}: ${m.id}는 붙여 넣은 글인데 보낸 번호나 종류가 있거나 글이 비었다`);
         continue;
       }
+      // 사장이 올린 캡처는 사진만 있다. 사진은 tests/cases/shots/ 아래에 있어야 하고, 서버가 받는 종류와 크기여야 한다.
+      if (m.shot) {
+        assert.ok(!('from' in m) && !('type' in m) && !('body' in m), `${c.id}: ${m.id}는 올린 캡처인데 보낸 번호나 종류나 글이 있다`);
+        assert.ok(Array.isArray(m.files) && m.files.length >= 1 && m.files.length <= 10, `${c.id}: ${m.id}의 사진은 1~10장이어야 한다`);
+        for (const name of m.files) {
+          assert.match(name, /^[a-z0-9-]+\.(jpg|png)$/, `${c.id}: ${m.id}의 사진 이름 ${name}`);
+          const b = readFileSync(path.join(SHOTS_DIR, name));
+          const jpg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+          const png = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+          assert.ok(name.endsWith('.jpg') ? jpg : png, `${c.id}: ${name}은 이름과 다른 종류의 파일이다`);
+          assert.ok(b.length <= 3500 * 1024, `${c.id}: ${name}이 너무 크다 (서버는 한 장에 3.5MB까지 받는다)`);
+        }
+        continue;
+      }
       assert.match(m.from, /^010-0000-\d{4}$/, `${c.id}: ${m.id}의 보낸 번호`);
       assert.ok(['sms', 'lms', 'mms'].includes(m.type), `${c.id}: ${m.id}의 종류`);
       // 짧은 문자(sms)가 한 통 길이를 넘으면 자료가 잘못된 것이다 (한글 2, 영문 1로 세어 90까지)
@@ -114,7 +128,8 @@ test('문자마다 이름표가 하나뿐이고 보낸 번호와 시각이 제 �
 
 test('정답과 흐름이 자료에 있는 손님과 문자만 가리킨다', () => {
   for (const c of cases) {
-    const senders = new Set(c.messages.map((m) => (m.paste ? `paste:${m.id}` : m.from))); // 붙여 넣은 글은 "paste:문자 id"로 가리킨다
+    // 붙여 넣은 글은 "paste:문자 id"로, 올린 캡처는 "shot:문자 id"로 가리킨다
+    const senders = new Set(c.messages.map((m) => (m.paste ? `paste:${m.id}` : m.shot ? `shot:${m.id}` : m.from)));
     const ids = new Set(c.messages.map((m) => m.id));
     const expects = [c.expect || {}, ...(c.steps || []).filter((s) => s.do === 'read' && s.expect && s.expect !== 'case').map((s) => s.expect)];
     for (const exp of expects) {
@@ -132,6 +147,11 @@ test('정답과 흐름이 자료에 있는 손님과 문자만 가리킨다', ()
   }
 });
 
+test('캡처 사진 폴더에 쓰이지 않는 사진이 없다', () => {
+  const used = new Set(cases.flatMap((c) => c.messages.filter((m) => m.shot).flatMap((m) => m.files)));
+  for (const name of readdirSync(SHOTS_DIR)) assert.ok(used.has(name), `tests/cases/shots/${name}을 쓰는 상황이 없다`);
+});
+
 test('CLAUDE.md에 적힌 상황이 전부 들어 있다', () => {
   const live = new Set(cases.filter((c) => !c.todo).flatMap((c) => c.covers));
   const all = new Set(cases.flatMap((c) => c.covers));
@@ -143,6 +163,9 @@ test('CLAUDE.md에 적힌 상황이 전부 들어 있다', () => {
   }
 });
 
-test('시험 자료 폴더에는 상황 파일만 있다', () => {
-  for (const f of readdirSync(CASES_DIR)) assert.match(f, /^\d{2}-[a-z0-9-]+\.json$/, f);
+test('시험 자료 폴더에는 상황 파일과 캡처 사진 폴더만 있다', () => {
+  for (const f of readdirSync(CASES_DIR)) {
+    if (f === 'shots') continue; // 올린 캡처 상황에 쓰는 지어낸 대화 화면 사진
+    assert.match(f, /^\d{2}-[a-z0-9-]+\.json$/, f);
+  }
 });

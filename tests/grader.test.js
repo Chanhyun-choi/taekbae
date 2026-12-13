@@ -47,6 +47,28 @@ test('정답 그대로 답하는 AI는 전부 통과한다 (애매한 주문도 
   assert.equal(verdict.passed, true, verdict.why.join(', '));
 });
 
+test('올린 캡처 상황은 진짜 AI에게 사진째 간다 (캡처 안내와 함께, 그 캡처의 사진만)', async () => {
+  const seen = [];
+  await gradeWith(async (payload, thread, hint) => { seen.push({ payload, thread }); return hint.ideal; });
+  const shots = seen.filter((x) => x.thread.shots);
+  assert.ok(shots.length >= 1, '올린 캡처 상황이 채점에 들어 있어야 한다');
+  for (const { payload } of shots) {
+    const content = payload.messages[0].content;
+    const images = content.filter((b) => b.type === 'image');
+    assert.ok(images.length >= 1 && images.length <= 10);
+    // 사진은 JPEG나 PNG이고, 글자로 바꾼 것(base64)의 첫머리가 그 종류와 맞는다
+    for (const img of images) {
+      const head = Buffer.from(img.source.data.slice(0, 16), 'base64');
+      assert.equal(img.source.type, 'base64');
+      assert.ok(img.source.media_type === 'image/jpeg' ? head[0] === 0xff && head[1] === 0xd8 : head[0] === 0x89 && head[1] === 0x50);
+    }
+    const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+    assert.ok(text.includes('캡처 1') && text.includes('말풍선'), '캡처 안내와 사진 번호가 붙어야 한다');
+  }
+  // 문자와 붙여 넣은 글에는 사진이 붙지 않는다
+  for (const { payload } of seen.filter((x) => !x.thread.shots)) assert.equal(typeof payload.messages[0].content, 'string');
+});
+
 test('아무 주문도 읽지 않는 AI는 떨어진다', async () => {
   const { sum, verdict } = await gradeWith(async () => answer([]));
   assert.equal(verdict.passed, false);

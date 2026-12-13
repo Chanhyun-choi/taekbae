@@ -11,6 +11,8 @@
 //   messages            들어올 문자들. 통신 업체가 넘겨주는 것과 같은 칸이다.
 //                       "paste": true인 것은 문자가 아니라 사장이 붙여 넣은 글이다(카카오톡 주문 등). 보낸 번호(from)가 없다.
 //                       정답과 흐름에서 그 글을 가리킬 때는 손님 번호 자리에 "paste:문자 id"를 적는다.
+//                       "shot": true인 것은 사장이 올린 캡처 사진이다. "files"에 tests/cases/shots/ 아래의 사진 이름을 적는다.
+//                       글(body)도 보낸 번호도 없다. 정답과 흐름에서는 "shot:문자 id"로 가리킨다. 진짜 AI에게는 사진째 보낸다.
 //   expect              손님별 정답 주문 (한 번 읽었을 때 나와야 하는 것)
 //   attention           '사장이 꼭 봐야 할 내용이 있다'고 꼭 알려야 하는 손님들 (선택). 안 알리면 채점에서 실패다.
 //   attention_or_order  주문 줄로 기록하거나, 아니면 알려야 하는 손님들 (선택). 둘 다 안 하면 실패다.
@@ -36,11 +38,12 @@ import path from 'node:path';
 import { clean, digitsOf, formatPhone } from '../../src/core/util.js';
 import { ReadError, extractResult } from '../../src/core/read.js';
 import { flagsOf } from '../../src/core/rows.js';
-import { newShop, receive, receivePaste, pasteIdOf, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, addRow, threadsOf, rowsOfAnswer, purge } from '../../src/core/shop.js';
+import { newShop, receive, receivePaste, pasteIdOf, askAll, applyAnswers, closeOut, editRow, holdRow, dropRow, dismissMark, addRow, threadsOf, rowsOfAnswer, purge } from '../../src/core/shop.js';
 import { scoreRead, problemsOf, itemsText } from './score.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CASES_DIR = path.join(here, '..', 'cases');
+export const SHOTS_DIR = path.join(CASES_DIR, 'shots'); // 올린 캡처 상황에 쓰는 지어낸 대화 화면 사진 (tools/draw-shots.js가 그린다)
 
 // 시험 상황 파일을 전부 읽는다
 export function loadCases() {
@@ -99,11 +102,28 @@ export async function runCase(c, opts = {}) {
   const msgById = new Map(c.messages.map((m) => [m.id, m]));
   // 붙여 넣은 글의 이름표 (글과 들어온 날로 정해진다. 서버가 만드는 것과 같은 값이다)
   const pasteKey = new Map(c.messages.filter((m) => m.paste).map((m) => [m.id, pasteIdOf(m.body, timeOfCase(m.at)).key]));
-  // 상황 파일에서 손님을 가리키는 글자를 묶음의 이름표로 바꾼다: 손님 번호는 숫자만, "paste:문자 id"는 그 글의 이름표
-  const keyOf = (k) => (String(k).startsWith('paste:') ? pasteKey.get(String(k).slice(6)) || String(k) : digitsOf(k));
+  // 올린 캡처의 이름표 (서버는 날짜와 사진 내용으로 만든다. 여기서는 문자 id로 만든다. 이름표의 모양만 같으면 된다)
+  const shotKey = new Map(c.messages.filter((m) => m.shot).map((m) => [m.id, `s${String(m.id).toLowerCase().replace(/[^a-z0-9]/g, '')}shot`]));
+  const shotFiles = new Map(c.messages.filter((m) => m.shot).map((m) => [shotKey.get(m.id), m.files || []]));
+  // 상황 파일에서 손님을 가리키는 글자를 묶음의 이름표로 바꾼다: 손님 번호는 숫자만, "paste:문자 id"와 "shot:문자 id"는 그것의 이름표
+  const keyOf = (k) => {
+    const t = String(k);
+    if (t.startsWith('paste:')) return pasteKey.get(t.slice(6)) || t;
+    if (t.startsWith('shot:')) return shotKey.get(t.slice(5)) || t;
+    return digitsOf(k);
+  };
   const byKey = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [keyOf(k), v]));
   // 사람이 읽을 이름: 손님 번호, 또는 "붙여 넣은 글 (문자 id)"
-  const whoOf = (key) => { for (const [id, k] of pasteKey) if (k === key) return `붙여 넣은 글 ${id}`; return formatPhone(key); };
+  const whoOf = (key) => {
+    for (const [id, k] of pasteKey) if (k === key) return `붙여 넣은 글 ${id}`;
+    for (const [id, k] of shotKey) if (k === key) return `올린 캡처 ${id}`;
+    return formatPhone(key);
+  };
+  // 올린 캡처의 사진을 AI에게 보낼 모양으로 꺼낸다 (서버의 shotImages가 하는 일)
+  const imagesOf = (thread) => (thread.shots ? (shotFiles.get(thread.key) || []).map((name) => ({
+    mediaType: /\.png$/i.test(name) ? 'image/png' : 'image/jpeg',
+    data: readFileSync(path.join(SHOTS_DIR, name)).toString('base64'),
+  })) : []);
   const toMsg = (m) => ({
     id: m.id, from: m.from, to: m.to || '070-0000-0000', type: m.type || 'sms', body: m.body == null ? '' : m.body,
     media: Array.from({ length: m.media || 0 }, () => ({ url: '' })), at: timeOfCase(m.at),
@@ -136,6 +156,7 @@ export async function runCase(c, opts = {}) {
         const m = msgById.get(id);
         if (!m) { problems.push(`${n}단계: 문자 ${id}가 자료에 없음`); continue; }
         if (m.paste) receivePaste(state, m.body, timeOfCase(m.at));
+        else if (m.shot) receive(state, { id: `shot-${m.id}`, from: shotKey.get(m.id), to: '', type: 'shot', body: '', media: (m.files || []).map(() => ({ url: '' })), at: timeOfCase(m.at) });
         else receive(state, toMsg(m));
       }
     } else if (step.do === 'read') {
@@ -181,7 +202,7 @@ export async function runCase(c, opts = {}) {
         const tell = rec.wantAttention === 'must' || (rec.wantAttention === 'or_order' && orders.length === 0);
         return asResponse({ orders, summary: '', attention: tell ? '사장이 봐야 할 내용이 있음' : '' });
       };
-      await readAll(state, now, ai);
+      applyAnswers(state, await askAll(state, now, ai, { images: imagesOf }), now);
       // 정답 그대로 답했을 때 흐름이 정답과 같은 줄을 만드는지 본다 (정답과 프로그램이 서로 어긋나지 않는지)
       for (const rec of seen) {
         // 사람이 줄을 고치거나 뺀 뒤의 다시 읽기는 줄이 정답과 달라지는 것이 맞다. 그런 단계는 skip_fake_check로 건너뛴다.
