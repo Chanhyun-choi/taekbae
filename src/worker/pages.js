@@ -206,7 +206,7 @@ ${providerForm('/settings/provider', shop, hookUrl)}
 <h2>단골 주소록</h2>
 <p>단골이 품목만 보내도 지난번에 보낸 주소를 찾아 채워 줘요. 주문을 내보낼 때마다 저절로 쌓여요. ${bookCount ? `지금 기억한 손님은 ${esc(bookCount)}명이에요.` : '아직 기억한 손님이 없어요.'}</p>
 <details><summary>지난 대한통운 엑셀로 채우기</summary>
-<p class="hint">전에 대한통운에 올린 엑셀 파일(.xlsx)을 올리면 받는 분의 이름, 전화번호, 주소를 주소록에 넣어요. 한 번에 ${BOOK_FILES_MAX}개까지 올릴 수 있어요. 파일 이름에 날짜(20261201)가 있으면 그 날짜로, 없으면 오늘 날짜로 기억해요. 이미 읽어 둔 주문에는 채워지지 않고, 다음에 읽는 주문부터 쓰여요.</p>
+<p class="hint">전에 대한통운에 올린 엑셀 파일(.xlsx)을 올리면 받는 분의 이름, 전화번호, 주소를 주소록에 넣어요. 한 번에 ${BOOK_FILES_MAX}개까지 올릴 수 있어요. 파일 이름에 날짜(20261201)가 있으면 그 날짜로, 없으면 오늘 날짜로 기억해요. 이미 읽어 둔 주문에는 저절로 채워지지 않아요. 주소가 빈 주문에 '지난번 주소' 단추가 나오니 눌러서 채워 주세요.</p>
 <form method="post" action="/settings/book" enctype="multipart/form-data" class="form" data-wait="읽는 중이에요…">
 <label>엑셀 파일<input type="file" name="files" accept=".xlsx" multiple required></label>
 <div class="row"><button class="btn" type="submit">주소록에 넣기</button></div>

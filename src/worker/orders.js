@@ -21,7 +21,7 @@ import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js'
 import { storeMessages } from './db.js';
 import { shotsOf, shotIdOf, putShots } from './shots.js';
 import { messagePage } from './pages.js';
-import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf, pasteIdOf } from '../core/shop.js';
+import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, threadsOf, pendingSplit, sigOf, pasteIdOf, memoryOf, fillFromBook } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
 import { exportXlsx, exportFileName, XLSX_TYPE } from '../core/xlsx.js';
 import { clean, dayOf, digitsOf } from '../core/util.js';
@@ -87,6 +87,7 @@ export function viewOf(state, now) {
   };
   return {
     today, threads: new Map(threads.map((t) => [t.key, t])), rowById: new Map(state.rows.map((r) => [r.id, r])),
+    memory: (row) => memoryOf(state, row), // 주소가 빈 줄에 보여 줄 지난번 주소들
     failed: failed.map((t) => ({ thread: t, why: state.reads[t.key].failed })), unread, attention, noOrder,
     fix, ready, held, dropped, sentToday, blockers,
     unsettled: state.messages.filter((m) => !m.settled).length,
@@ -273,7 +274,7 @@ export async function handleOrders(request, env, url, session, now) {
   }
 
   // 줄 하나에 하는 일
-  const m = path.match(/^\/orders\/(\d{1,9})\/(edit|hold|drop|restore|today|ok)$/);
+  const m = path.match(/^\/orders\/(\d{1,9})\/(edit|hold|drop|restore|today|ok|fill)$/);
   if (!m) return notFound();
   const id = Number(m[1]);
   const act = m[2];
@@ -294,6 +295,8 @@ export async function handleOrders(request, env, url, session, now) {
       const patch = patchOf(form, row);
       return Object.keys(patch).length ? editRow(state, id, patch, now) : true;
     }
+    // 지난번 주소 고르기: 주소록에 있는 주소만 채워진다
+    if (act === 'fill') return fillFromBook(state, id, form.address);
     if (act === 'hold') return holdRow(state, id, '');
     if (act === 'drop') return dropRow(state, id);
     if (act === 'restore') return restoreRow(state, id, now);

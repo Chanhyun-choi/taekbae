@@ -121,6 +121,10 @@ function orderCard(row, view, kind) {
   const twin = row.maybeOf && row.marks.includes('maybe_same') && view.rowById.get(row.maybeOf);
   const ship = row.shipDate ? `<p class="ship">출고일 ${esc(dayLabel(row.shipDate))}${row.shipNote ? ` · 손님 말: ${esc(row.shipNote)}` : ''}</p>`
     : (kind === 'held' ? '<p class="ship">날짜 없이 보류했어요. 다음 파일을 만든 뒤에 다시 나와요.</p>' : (row.shipNote ? `<p class="ship">손님 말: ${esc(row.shipNote)}</p>` : ''));
+  // 주소가 빈 줄: 이 손님에게 지난번에 보낸 주소가 있으면 눌러서 고르게 한다
+  const picks = acts && view.memory ? view.memory(row) : [];
+  const pickBox = picks.length ? `<div class="picks"><p class="hint">이 손님에게 지난번에 보낸 주소가 있어요. 맞는 주소를 누르면 채워져요.</p>
+${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input type="hidden" name="address" value="${esc(e.address)}"><button class="btn small pick" type="submit">지난번 주소: ${e.name ? `${esc(e.name)} · ` : ''}${esc(e.address)}</button></form>`).join('\n')}</div>` : '';
   const buttons = {
     today: `<a class="btn small" href="/orders/${row.id}/edit">고치기</a>${rowForm(row, 'hold', '보류')}${rowForm(row, 'drop', '빼기')}`,
     held: `${rowForm(row, 'today', '오늘 보내기', '')}<a class="btn small" href="/orders/${row.id}/edit">고치기</a>${rowForm(row, 'drop', '빼기')}`,
@@ -131,6 +135,7 @@ function orderCard(row, view, kind) {
 <p class="items">${row.items ? esc(row.items) : '<span class="blank">품목 없음</span>'} <span class="boxes">박스 ${esc(row.boxes)}</span></p>
 <p class="who"><b>${row.name ? esc(row.name) : '<span class="blank">이름 없음</span>'}</b> ${row.phone ? esc(formatPhone(row.phone)) : '<span class="blank">전화번호 없음</span>'}${row.nickname ? ` · 닉네임 ${esc(row.nickname)}` : ''}</p>
 <p class="addr">${row.address ? esc(row.address) : '<span class="blank">주소 없음</span>'}</p>
+${pickBox}
 ${ship}
 ${markChips(row, acts)}
 ${twin ? `<p class="hint"><a href="#r${twin.id}">비슷한 주문 보기: ${esc(twin.items)} · ${esc(twin.name)}</a></p>` : ''}

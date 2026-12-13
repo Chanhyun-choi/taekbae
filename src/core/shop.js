@@ -269,24 +269,46 @@ export function rowsOfAnswer(state, thread, answer, now) {
 function applyMemory(state, row) {
   if (clean(row.address) || !row.custKey) return;
   const list = state.book[row.custKey] || [];
-  if (list.length === 1) {
-    const e = list[0];
-    row.address = e.address;
-    if (!clean(row.name)) row.name = e.name;
-    // 전화번호가 없어서 보낸 번호로 채워 둔 줄이면, 그 주소로 지난번에 같이 나간 번호를 쓴다 (주소와 번호가 한 짝이다)
-    if (isValidPhone(e.phone) && (!isValidPhone(row.phone) || row.marks.includes('phone_from_sender'))) {
-      row.phone = e.phone;
-      row.marks = row.marks.filter((m) => m !== 'phone_from_sender');
-    }
-    row.marks = row.marks.filter((m) => m !== 'addr_unclear');
-    if (!row.marks.includes('addr_from_memory')) row.marks.push('addr_from_memory');
-    return;
-  }
+  if (list.length === 1) { fillMemory(row, list[0]); return; }
   // 주소가 여럿이라 고르게 둘 때도, 기억한 이름이 모두 같으면 이름은 채워 둔다
   if (list.length > 1 && !clean(row.name)) {
     const names = [...new Set(list.map((e) => clean(e.name)).filter(Boolean))];
     if (names.length === 1) row.name = names[0];
   }
+}
+
+// 기억한 주소 하나를 줄에 채우고 '지난번 주소' 표시를 붙인다. 이름이 비어 있으면 그때의 이름도 채운다.
+function fillMemory(row, e) {
+  row.address = e.address;
+  if (!clean(row.name)) row.name = e.name;
+  // 전화번호가 없어서 보낸 번호로 채워 둔 줄이면, 그 주소로 지난번에 같이 나간 번호를 쓴다 (주소와 번호가 한 짝이다)
+  if (isValidPhone(e.phone) && (!isValidPhone(row.phone) || row.marks.includes('phone_from_sender'))) {
+    row.phone = e.phone;
+    row.marks = row.marks.filter((m) => m !== 'phone_from_sender');
+  }
+  row.marks = row.marks.filter((m) => m !== 'addr_unclear');
+  if (!row.marks.includes('addr_from_memory')) row.marks.push('addr_from_memory');
+}
+
+// 주소가 빈 줄에 보여 줄, 이 손님에게 기억한 주소들 (최근 것부터).
+// 주소가 여럿이라 프로그램이 고르지 않은 줄, 줄을 읽은 뒤에 주소록이 채워진 줄에서 사람이 눌러 고른다.
+// 주소가 있는 줄, 내보냈거나 뺀 줄에는 보여 주지 않는다.
+export function memoryOf(state, row) {
+  if (!row || row.exported || row.status === 'drop' || !row.custKey || clean(row.address)) return [];
+  return state.book[row.custKey] || [];
+}
+
+// 기억한 주소 가운데 사람이 고른 것을 줄에 채운다. 주소록에 그 주소가 없거나 줄에 이미 주소가 있으면 아무것도 하지 않는다.
+export function fillFromBook(state, id, address) {
+  const squash = (a) => clean(a).replace(/\s/g, '');
+  const want = squash(address);
+  const row = rowById(state, id);
+  const e = want && memoryOf(state, row).find((x) => squash(x.address) === want);
+  if (!e) return false;
+  fillMemory(row, e);
+  row.touched = true; // 사람이 고른 줄이다. 다시 읽어도 바꾸지 않는다.
+  crossMarks(state);
+  return true;
 }
 
 // 내보낸 줄의 주소를 손님별로 기억한다 (최근 것부터, 많아야 3개)

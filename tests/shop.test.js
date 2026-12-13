@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread, receivePaste, threadsOf } from '../src/core/shop.js';
+import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread, receivePaste, threadsOf, memoryOf, fillFromBook } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
 import { threadToText, buildPayload } from '../src/core/read.js';
 
@@ -334,4 +334,55 @@ test('같은 날 같은 글을 또 붙여 넣으면 받지 않는다. 다른 날
   assert.equal(shop.messages.length, 3);
   // 글마다 묶음이 따로다 (서로 이어 붙이지 않는다)
   assert.equal(threadsOf(shop).filter((t) => t.pasted).length, 3);
+});
+
+test('기억한 주소가 여럿이면 저절로 채우지 않고, 사람이 고른 주소를 채운다', async () => {
+  const shop = newShop();
+  shop.book['01000000001'] = [
+    { name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호', date: '2026-12-10' },
+    { name: '김영희 어머니', phone: '010-0000-0009', address: '부산시 마바구 사아로 7', date: '2026-12-01' },
+  ];
+  receive(shop, sms('F1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 보내주세요'));
+  const blank = order({ recipient_name: '', recipient_phone: '', address: '' });
+  await readAll(shop, NOON, fakeAI({ '01000000001': [blank] }).ai);
+  const row = shop.rows[0];
+  assert.equal(row.address, '', '여럿 가운데 하나를 프로그램이 고르지 않는다');
+  assert.ok(row.marks.includes('phone_from_sender'));
+  // 고를 수 있는 주소들 (최근 것부터)
+  assert.deepEqual(memoryOf(shop, row).map((e) => e.address), ['서울시 가나구 다라로 12 301호', '부산시 마바구 사아로 7']);
+  // 주소록에 없는 주소로는 채우지 않는다
+  assert.equal(fillFromBook(shop, row.id, '어디에도 없는 주소 1번지'), false);
+  assert.equal(fillFromBook(shop, row.id, ''), false);
+  assert.equal(fillFromBook(shop, 999, '부산시 마바구 사아로 7'), false);
+  assert.equal(row.address, '');
+  assert.equal(row.touched, false);
+  // 고른 주소를 채운다 (빈칸만 다른 것은 같은 주소다). 그 주소로 지난번에 같이 나간 이름과 번호도 채운다.
+  assert.equal(fillFromBook(shop, row.id, '부산시 마바구  사아로 7'), true);
+  assert.deepEqual([row.address, row.name, row.phone], ['부산시 마바구 사아로 7', '김영희 어머니', '010-0000-0009']);
+  assert.ok(row.marks.includes('addr_from_memory') && !row.marks.includes('phone_from_sender'));
+  assert.equal(row.touched, true, '사람이 고른 줄이다');
+  // 주소가 채워진 줄에는 더 고를 것이 없고, 다른 주소로 바꿔 채워지지도 않는다
+  assert.deepEqual(memoryOf(shop, row), []);
+  assert.equal(fillFromBook(shop, row.id, '서울시 가나구 다라로 12 301호'), false);
+  assert.equal(row.address, '부산시 마바구 사아로 7');
+  // 그 손님의 새 문자로 다시 읽혀도 사람이 고른 줄은 그대로 남는다
+  receive(shop, sms('F2', '010-0000-0001', '2026-12-14T13:00:00', '입금했어요'));
+  await readAll(shop, EVENING, fakeAI({ '01000000001': [blank] }).ai);
+  assert.equal(shop.rows.filter((r) => r.address === '부산시 마바구 사아로 7').length, 1);
+});
+
+test('사람이 적어 둔 이름과 번호는 기억한 주소를 골라도 바뀌지 않는다', async () => {
+  const shop = newShop();
+  shop.book['01000000001'] = [
+    { name: '김영희', phone: '010-0000-0001', address: '서울시 가나구 다라로 12 301호', date: '2026-12-10' },
+    { name: '김영희 어머니', phone: '010-0000-0009', address: '부산시 마바구 사아로 7', date: '2026-12-01' },
+  ];
+  receive(shop, sms('G1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 이모댁으로 보내주세요 010-0000-0005'));
+  await readAll(shop, NOON, fakeAI({ '01000000001': [order({ recipient_name: '이모', recipient_phone: '010-0000-0005', address: '' })] }).ai);
+  const row = shop.rows[0];
+  assert.equal(fillFromBook(shop, row.id, '부산시 마바구 사아로 7'), true);
+  assert.deepEqual([row.address, row.name, row.phone], ['부산시 마바구 사아로 7', '이모', '010-0000-0005']);
+  // 내보냈거나 뺀 줄에는 고를 것을 보여 주지 않는다
+  const dropped = Object.assign({}, row, { address: '', status: 'drop' });
+  assert.deepEqual(memoryOf(shop, dropped), []);
 });

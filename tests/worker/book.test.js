@@ -196,3 +196,52 @@ test('주소록 모두 지우기는 "모두 지울게요"에 표시해야만 된
   assert.ok(noticeOf(done).includes('모두 지웠어요') && done.includes('아직 기억한 손님이 없어요'));
   assert.equal(Object.keys(await book(shop)).length, 0);
 });
+
+test('기억한 주소가 여럿인 단골: 주문 줄에서 지난번 주소를 눌러 고른다', opts, async () => {
+  const shop = await server.makeShop();
+  const other = await server.makeShop();
+  const moved = ['갈치 1', '김영희 어머니', '010-0000-0209', '부산시 마바구 사아로 7', 1];
+  // 같은 번호로 나간 주소가 둘이 되게 한다 (둘째 파일의 줄은 받는 분 번호를 첫 손님 번호로 적는다)
+  await upload(shop, [file(`대한통운_${compact(addDays(TODAY, -2))}.xlsx`, xlsx([YOUNG])),
+    file(`대한통운_${compact(addDays(TODAY, -9))}.xlsx`, xlsx([[moved[0], moved[1], YOUNG[2], moved[3], 1]]))]);
+  ai();
+  await shop.hook({ MessageId: 'f1', From: '+821000000201', Body: '갈치 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const [row] = await orderRows(shop);
+  assert.equal(row.address, '');
+  // 주문 줄에 지난번 주소 단추가 둘 보인다 (최근 것부터)
+  const page = await (await shop.browser.get('/orders')).text();
+  const card = page.split(`id="r${row.id}"`)[1].split('</article>')[0];
+  assert.ok(card.includes(`action="/orders/${row.id}/fill"`));
+  const picks = [...card.matchAll(/name="address" value="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(picks, [YOUNG[3], moved[3]]);
+  assert.ok(card.includes('지난번 주소') && card.includes('김영희 어머니'));
+  // 다른 가게는 이 줄을 채울 수 없다. 없는 주소로도 채워지지 않는다.
+  await other.browser.post(`/orders/${row.id}/fill`, { address: moved[3] });
+  await shop.browser.post(`/orders/${row.id}/fill`, { address: '어디에도 없는 주소 1번지' });
+  assert.equal((await orderRows(shop))[0].address, '');
+  // 고르면 그 주소와 그때의 이름이 채워진다
+  const res = await shop.browser.post(`/orders/${row.id}/fill`, { address: moved[3] });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('Location'), `/orders#r${row.id}`);
+  const [filled] = await orderRows(shop);
+  assert.deepEqual([filled.address, filled.name, filled.phone, filled.touched], [moved[3], '김영희 어머니', '010-0000-0201', true]);
+  assert.ok(filled.marks.includes('addr_from_memory'));
+  // 채운 뒤에는 단추가 사라진다
+  const after = await (await shop.browser.get('/orders')).text();
+  assert.equal(after.split(`id="r${row.id}"`)[1].split('</article>')[0].includes('/fill"'), false);
+});
+
+test('주소록을 나중에 채웠을 때: 이미 읽어 둔 빈 주소 줄에 지난번 주소 단추가 나온다', opts, async () => {
+  const shop = await server.makeShop();
+  ai();
+  await shop.hook({ MessageId: 'g1', From: '+821000000201', Body: '갈치 보내주세요' });
+  await shop.browser.post('/orders/read');
+  const [row] = await orderRows(shop);
+  assert.equal((await (await shop.browser.get('/orders')).text()).includes('/fill"'), false);
+  await upload(shop, [file('택배접수.xlsx', xlsx([YOUNG]))]);
+  const page = await (await shop.browser.get('/orders')).text();
+  assert.ok(page.split(`id="r${row.id}"`)[1].split('</article>')[0].includes(`action="/orders/${row.id}/fill"`));
+  await shop.browser.post(`/orders/${row.id}/fill`, { address: YOUNG[3] });
+  assert.equal((await orderRows(shop))[0].address, YOUNG[3]);
+});

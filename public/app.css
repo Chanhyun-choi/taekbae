@@ -85,6 +85,9 @@ code { font: inherit; background: #eef1f4; padding: 2px 6px; border-radius: 6px;
 .box summary { cursor: pointer; padding: 8px 0; color: var(--main); }
 .row { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
 .row form { margin: 0; }
+/* 주문 줄의 '지난번 주소' 단추: 주소가 길어도 줄을 바꿔 다 보이게 한다 */
+.picks form { margin: 6px 0; }
+.btn.pick { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; line-height: 1.4; }
 .link code { display: block; padding: 10px; margin-bottom: 8px; }
 .form label { display: block; margin: 12px 0; font-weight: 600; }
 .form input:not([type=checkbox]), .form textarea, .form select {
