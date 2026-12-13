@@ -238,7 +238,8 @@ test('읽지 못하던 문자를 보면서 적는 사이에 AI가 읽어 냈으�
   aiBy({ [keyA]: answer([order({ items: '은갈치 2' })]) });
   await readPending(server.env, shop.id, Date.now(), {});
   const res = await shop.browser.post('/orders/new', { ...hidden, finish: 'done', items: '칼치 2', ...full });
-  assert.equal(loc(res), '/orders?n=added#r2');
+  // 넣은 줄에 빨간 겹침 표시가 붙었다고 알린다 (12-14 네 번째 검증 뒤)
+  assert.equal(loc(res), '/orders?n=addedtwin#r2');
   const rows = await orderRows(shop);
   assert.deepEqual(rows.map((r) => [r.data.items, r.data.marks.includes('maybe_same'), r.data.maybeOf || 0]), [['은갈치 2', false, 0], ['칼치 2', true, 1]]);
   const page = await shop.page();

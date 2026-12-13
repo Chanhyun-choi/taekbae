@@ -269,7 +269,8 @@ export async function handleOrders(request, env, url, session, now) {
         entered: state.rows.filter((r) => r.threadKey === key && r.source === 'manual' && !r.exported && r.status !== 'drop' && r.seenSig && r.seenSig === sigOf(thread)),
       } : null;
       // 화면이 보여 준 문자의 이름표를 같이 싣는다. 넣은 줄에 '어느 문자까지 보고 넣었는지'를 적는 데 쓴다.
-      return html(orderFormPage({ row: null, thread, today: dayOf(now), finish, sig: thread ? sigOf(thread) : '' }));
+      // 화면을 열 때의 읽기 번호도 싣는다. 적는 사이에 AI가 이 손님의 문자를 읽어 만든 줄과 견주는 데 쓴다.
+      return html(orderFormPage({ row: null, thread, today: dayOf(now), finish, sig: thread ? sigOf(thread) : '', readAt: String(state.readNo) }));
     }
     const form = await formOf(request);
     const fields = patchOf(form, { boxes: 0 });
@@ -280,14 +281,17 @@ export async function handleOrders(request, env, url, session, now) {
     let closed = false; // 넣으면서 그 문자를 끝냈는지
     let stale = false;  // 넣는 화면을 연 뒤에 그 손님의 새 문자가 왔는지
     let late = false;   // 그 새 문자가 이미 읽혔거나 넘겨져서, 넣은 줄에 '새 문자 있음'이 바로 붙었는지
+    let twin = false;   // 넣은 줄이 받아 두었거나 내보낸 주문과 같은 주문일 수 있어 표시가 붙었는지
     const done = await mutate(env, shopId, now, (state) => {
-      open = false; closed = false; stale = false; late = false; // 다시 해 보는 경우를 위해 처음 값으로
+      open = false; closed = false; stale = false; late = false; twin = false; // 다시 해 보는 경우를 위해 처음 값으로
       // 화면이 보여 준 문자까지만 보고 넣은 줄로 적는다 (seen). 화면이 그 문자를 '아직 읽지 않은 문자'로 보여 줬는지도 같이 넘긴다 (wasOpen).
-      const row = addRow(state, { ...fields, threadKey: key, ...('sig' in form ? { seen: clean(form.sig) } : {}), wasOpen: 'tag' in form }, now);
+      const row = addRow(state, { ...fields, threadKey: key, ...('sig' in form ? { seen: clean(form.sig) } : {}), wasOpen: 'tag' in form,
+        ...(/^\d{1,9}$/.test(clean(form.readat)) ? { readAt: Number(clean(form.readat)) } : {}) }, now);
       const thread = key ? threadsOf(state).find((t) => t.key === key) : null;
       open = !!thread && pendingThreads(state).some((t) => t.key === key);
       stale = !!thread && row.seenSig !== sigOf(thread);
       late = row.marks.includes('new_msg');
+      twin = row.marks.includes('maybe_same') || row.marks.includes('maybe_sent');
       // 저장하고 끝내기: 화면에 보였던 문자 그대로일 때만 끝낸다. 그사이 새 문자가 왔으면 주문만 넣고 문자는 남긴다.
       if (open && !stale && finish === 'done') closed = skipThread(state, key, now, clean(form.tag)) === true;
       return row.id;
@@ -305,8 +309,9 @@ export async function handleOrders(request, env, url, session, now) {
     // 읽지 못한 문자를 보고 넣었으면 그 문자 카드로 돌아간다. 카드가 넣은 주문 수와 남은 일('다 넣었어요')을 알려 준다.
     // (줄로 보내면 맨 위의 카드에는 "읽지 못했어요"만 남아 있어, 안 들어간 줄 알고 또 넣게 된다)
     if (open) return back('?n=addedopen', `#t${key}`);
-    // 넣는 화면에 없던 새 문자가 그사이 와서 이미 읽혔으면, 넣은 줄에 붙은 '새 문자 있음'을 보게 알린다
-    return back(late ? '?n=addedlate' : '?n=added', `#r${done.out}`);
+    // 넣는 화면에 없던 새 문자가 그사이 와서 이미 읽혔으면, 넣은 줄에 붙은 '새 문자 있음'을 보게 알린다.
+    // 같은 주문일 수 있는 줄이 있어 표시가 붙었으면 그것도 알린다 (적는 사이에 AI가 같은 문자를 읽어 둔 경우가 많다)
+    return back(`?n=added${late ? 'late' : ''}${twin ? 'twin' : ''}`, `#r${done.out}`);
   }
 
   // 카카오톡 같은 곳에서 받은 주문 글을 붙여 넣는다. 글은 문자처럼 쌓아 두고(원문이 남는다) 바로 읽힌다.
@@ -441,10 +446,17 @@ export async function handleOrders(request, env, url, session, now) {
     // '새 문자' 표시는 화면이 보여 준 문자까지만 본 것으로 친다. 화면을 연 뒤에 그 손님의 새 문자가 더 왔으면 지우지 않고 다시 보게 한다.
     // 이름표가 실리지 않은 요청도 받지 않는다 (넘기기와 같다. 화면이 만든 단추에는 늘 실려 있다).
     if ((mark === 'new_msg' || mark === 'new_unread') && clean(form.sig) !== tagOf(row.seenSig || '')) return 'changed';
+    // '다른 주문이에요'에는 화면이 보여 준 비슷한 줄들이 실려 온다. 그 줄들과의 짝만 지운다.
+    // 그사이 보여 준 줄이 빠지고 다른 줄이 비슷한 줄로 나왔으면 아무것도 지우지 않고 다시 보게 한다.
+    if (mark === 'maybe_same' && 'twins' in form) {
+      const shown = clean(form.twins).split(',').filter((v) => /^\d{1,9}$/.test(v)).map(Number);
+      return dismissMark(state, id, mark, shown) || (row.marks.includes('maybe_same') ? 'twinchanged' : false);
+    }
     return (DISMISSABLE.includes(mark) || CONFIRMABLE.includes(mark)) && dismissMark(state, id, mark);
   });
   if (!done) return notFound();
   if (done.out === 'changed') return back('?n=newmsg', `#r${id}`);
+  if (done.out === 'twinchanged') return back('?n=twinchanged', `#r${id}`);
   if (done.out === 'nofill') return back('?n=nofill', `#r${id}`);
   // 줄이 없으면: 그사이 손님의 새 문자가 와서 다시 읽혔거나, 다른 기기에서 이미 내보냈다
   const row = done.state.rows.find((r) => r.id === id && !r.exported);

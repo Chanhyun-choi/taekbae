@@ -210,7 +210,13 @@ export function extractResult(data) {
   throw new ReadError('parse', `AI 답을 읽지 못했어요. (끝난 이유: ${(data && data.stop_reason) || '모름'}, 받은 조각: ${kinds}${head})`);
 }
 
+// 사장이 꼭 봐야 할 내용(attention)의 길이 한도. 한 줄로 적으라고 시키지만 길게 적어 올 수 있다.
+// 알림은 '봤어요'를 누를 때까지 이어 두는데(600자까지), 알림 하나가 그보다 길면 이어 둘 때 첫머리(무엇에 대한 알림인지)가 덜어진다.
+// 그래서 받을 때 뒤쪽을 덜어 내고 '…'을 붙인다 (12-14 네 번째 검증에서 찾음). 원문은 문자에 그대로 있다.
+export const ATTENTION_MAX = 280;
+const clipTail = (text, max) => { const chars = Array.from(text); return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text; };
+
 // 답의 빈 곳을 채워 뒤에서 다루기 쉽게 한다
 function tidy(r) {
-  return { orders: r.orders.filter((o) => o && typeof o === 'object'), summary: clean(r.summary), attention: clean(r.attention) };
+  return { orders: r.orders.filter((o) => o && typeof o === 'object'), summary: clean(r.summary), attention: clipTail(clean(r.attention), ATTENTION_MAX) };
 }

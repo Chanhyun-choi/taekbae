@@ -187,12 +187,21 @@ test('안 본 알림은 그 손님의 새 문자를 읽지 못하는 동안에�
 });
 
 test('이어 온 알림이 길어도 글자가 깨져 실리지 않는다', opts, async () => {
-  const shop = await shopWith([{ MessageId: 'c1', From: FROM, Body: '환불해 주세요' }], { [KEY]: answer([], { attention: `${'가'.repeat(599)}😀끝까지 봐 주세요` }) });
-  assert.ok((await shop.page()).includes('끝까지 봐 주세요'));
-  await shop.browser.post('/orders/close', { ...closeForm(await shop.page()), empty: '1' }); // 문자만 정리하기
-  await shop.hook({ MessageId: 'c2', From: FROM, Body: '네' });
+  // 알림 하나는 받을 때 280자에서 잘리므로(read.js의 ATTENTION_MAX), 마감 세 번에 걸친 알림 셋이 이어져 600자를 넘게 한다
+  const says = ['😀'.repeat(270), '😀'.repeat(270), `${'가'.repeat(260)}😀끝까지 봐 주세요`];
+  const shop = await shopWith([{ MessageId: 'c1', From: FROM, Body: '환불해 주세요' }], { [KEY]: answer([], { attention: says[0] }) });
+  for (const [i, attention] of says.entries()) {
+    if (i) {
+      await shop.hook({ MessageId: `c${i + 1}`, From: FROM, Body: '환불해 주세요' });
+      aiBy({ [KEY]: answer([], { attention }) });
+      await shop.browser.post('/orders/read');
+    }
+    await shop.browser.post('/orders/close', { ...closeForm(await shop.page()), empty: '1' }); // 문자만 정리하기
+  }
+  await shop.hook({ MessageId: 'c9', From: FROM, Body: '네' });
   aiBy({ [KEY]: answer([]) });
   await shop.browser.post('/orders/read');
+  assert.ok((await shop.page()).includes('끝까지 봐 주세요'));
   const carry = (await readsOf(shop))[0].carry;
   assert.ok(carry.startsWith('…') && carry.endsWith('😀끝까지 봐 주세요'), JSON.stringify(carry.slice(-12)));
   assert.equal(/�|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(carry), false);

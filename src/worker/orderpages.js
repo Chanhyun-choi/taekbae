@@ -5,6 +5,7 @@ import { layout, esc, clock, dayLabel, dayOfMs, topBar, messageBody, contactButt
 import { FLAG, flagsOf, hasRed, CONFIRMABLE, FAR_SHIP_DAYS } from '../core/rows.js';
 import { clean, formatPhone, weekdayOf, tagOf, addDays } from '../core/util.js';
 import { seamsOf } from '../core/stitch.js';
+import { twinsOf } from '../core/shop.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
 export const PASTE_MAX = 4000;
@@ -19,6 +20,8 @@ function noticeOf(q) {
   const num = (k) => Math.max(0, parseInt(q.get(k), 10) || 0);
   if (n === 'saved') return '고친 내용을 저장했어요.';
   if (n === 'added') return '주문을 넣었어요.';
+  if (n === 'addedtwin') return "주문은 넣었어요. 이미 받아 두었거나 내보낸 주문과 같은 주문일 수 있어서 빨간 표시를 붙였어요. 표시 아래의 까닭을 보고, 같은 주문이면 한쪽을 빼 주세요.";
+  if (n === 'addedlatetwin') return "주문은 넣었어요. 적는 사이에 이 손님의 새 문자가 와서 AI가 읽었어요. 넣은 주문이 AI가 만든 주문과 같은 주문일 수 있어서 빨간 표시를 붙였어요. 같은 주문이면 한쪽을 빼 주세요. 새 문자가 취소나 변경이 아닌지도 봐 주세요.";
   if (n === 'addedlate') return "주문은 넣었어요. 적는 사이에 이 손님의 새 문자가 왔어요. 넣은 주문에 '이 손님의 새 문자 있음'을 붙여 두었으니, 새 문자가 취소나 변경이 아닌지 보고 표시를 눌러 주세요.";
   if (n === 'addedopen') return "주문을 넣었어요. 이 문자에 주문이 더 있으면 더 넣고, 다 넣었으면 '다 넣었어요'를 눌러 주세요.";
   if (n === 'addeddone') return '주문을 넣었고, 그 문자는 정리했어요.';
@@ -32,6 +35,7 @@ function noticeOf(q) {
   if (n === 'pastelong') return `붙여 넣은 글이 너무 길어요. 한 번에 ${PASTE_MAX.toLocaleString('ko-KR')}자까지 넣을 수 있어요. 아무것도 넣지 않았어요. 글을 나눠서 넣어 주세요.`;
   if (n === 'pastenone') return '붙여 넣은 글을 읽었는데 주문을 찾지 못했어요. 글은 남겨 두었어요. 주문이 있으면 글을 보면서 직접 넣어 주세요.';
   if (n === 'shotnone') return '올린 캡처를 읽었는데 주문을 찾지 못했어요. 캡처는 남겨 두었어요. 주문이 있으면 캡처를 보면서 직접 넣어 주세요.';
+  if (n === 'twinchanged') return '그사이 비슷한 주문이 바뀌었어요. 아무것도 지우지 않았어요. 비슷한 주문을 다시 보고 눌러 주세요.';
   if (n === 'newmsg') return '그사이 이 손님의 새 문자가 왔거나 문자가 다시 읽혔어요. 아무것도 넘기지 않았어요. 문자를 다시 보고 눌러 주세요.';
   if (n === 'shots') return '올린 캡처를 읽었어요. 아래에서 주문을 확인해 주세요.';
   if (n === 'shotfail') return '올린 캡처를 읽지 못했어요. 캡처는 먼저 볼 것에 남겨 두었어요. 다시 읽거나, 캡처를 보면서 주문을 직접 넣어 주세요.';
@@ -81,7 +85,8 @@ const OK_TEXT = {
 const isBlankFlag = (row, k) => ['name_missing', 'addr_missing', 'items_missing'].includes(k) || (k === 'phone_invalid' && !clean(row.phone));
 
 // 줄에 붙은 표시들. 빨간 표시는 눌러서 확인한다(맞아요). 빈칸 표시와 그 밖의 표시는 글자로만 보인다.
-function markChips(row, acts) {
+//   twins  '다른 주문이에요' 단추에 실을, 화면이 보여 준 비슷한 줄들 (서버는 이 줄들과의 짝만 지운다)
+function markChips(row, acts, twins = []) {
   const chips = flagsOf(row).map((k) => {
     const [label, color] = FLAG[k];
     if (!acts) return `<span class="mark ${color}">${esc(label)}</span>`;
@@ -90,7 +95,8 @@ function markChips(row, acts) {
     const canOk = OK_TEXT[k] && (row.marks.includes(k) || CONFIRMABLE.includes(k)) && (color === 'red' || k === 'new_msg');
     if (!canOk) return `<span class="mark ${color}">${esc(label)}</span>`;
     // '새 문자' 표시에는 이 줄이 어느 문자까지 본 것인지의 이름표를 싣는다. 화면을 연 뒤에 새 문자가 더 왔으면 서버가 지우지 않는다.
-    const seen = k === 'new_msg' || k === 'new_unread' ? `<input type="hidden" name="sig" value="${esc(tagOf(row.seenSig || ''))}">` : '';
+    const seen = k === 'new_msg' || k === 'new_unread' ? `<input type="hidden" name="sig" value="${esc(tagOf(row.seenSig || ''))}">`
+      : (k === 'maybe_same' ? `<input type="hidden" name="twins" value="${esc(twins.map((t) => t.id).join(','))}">` : '');
     return `<form method="post" action="/orders/${row.id}/ok" class="mark ${color} act"><input type="hidden" name="mark" value="${esc(k)}">${seen}<span>${esc(label)}</span><button type="submit">${esc(OK_TEXT[k])}</button></form>`;
   });
   return chips.length ? `<div class="marks">${chips.join('')}</div>` : '';
@@ -168,7 +174,10 @@ function hintsOf(row, view) {
     const thread = view.threads.get(row.threadKey);
     out.push(thread && thread.pasted
       ? `지난 며칠 사이에 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요. ${thread.shots ? '캡처' : '붙여 넣은 글'}에 이미 보낸 주문이 같이 들어 있는 것은 아닌지 봐 주세요.`
-      : '어제나 오늘 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요.');
+      : (row.source === 'manual'
+        // 손으로 넣은 줄: 적는 사이에 AI가 같은 문자를 읽어 만든 주문이 파일로 나갔을 수도 있다 (품목 글자가 달라도 붙는다)
+        ? "어제나 오늘 내보낸 주문과 같은 주문일 수 있어요. 아래 '오늘 내보낸 주문'에서 보고, 같은 주문이면 빼 주세요."
+        : '어제나 오늘 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요.'));
   }
   if (flags.includes('maybe_dropped')) {
     const was = view.rowById.get(row.droppedOf);
@@ -205,7 +214,8 @@ const rowForm = (row, act, label, cls = 'plain') => `<form method="post" action=
 function orderCard(row, view, kind) {
   const red = kind === 'today' && hasRed(row);
   const acts = kind === 'today' || kind === 'held';
-  const twin = row.maybeOf && row.marks.includes('maybe_same') && view.rowById.get(row.maybeOf);
+  // 같은 주문일 수 있는 줄들 (셋 넘게 겹치면 여럿이다. 모두 보여 주고, '다른 주문이에요'는 보여 준 줄들과의 짝만 지운다)
+  const twins = row.marks.includes('maybe_same') ? twinsOf(view.rowById, row) : [];
   const gone = row.droppedOf && row.marks.includes('maybe_dropped') && view.rowById.get(row.droppedOf);
   // 새 문자 표시가 붙은 줄은 맡아 둔 주문이어도 손님 문자를 펼쳐 둔다 (취소나 변경인지 한 번 덜 누르고 바로 보이게)
   const newMsg = acts && (row.marks.includes('new_unread') || row.marks.includes('new_msg'));
@@ -228,9 +238,9 @@ ${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input t
 ${pickBox}
 ${acts ? fillBox(row) : ''}
 ${ship}
-${markChips(row, acts)}
+${markChips(row, acts, twins)}
 ${acts ? hintsOf(row, view).map((t) => `<p class="why">${esc(t)}</p>`).join('\n') : ''}
-${twin ? `<p class="hint"><a href="#r${twin.id}">비슷한 주문 보기: ${esc(twin.items)} · ${esc(twin.name)}</a></p>` : ''}
+${twins.map((twin) => `<p class="hint"><a href="#r${twin.id}">비슷한 주문 보기: ${esc(twin.items)} · ${esc(twin.name)}</a></p>`).join('\n')}
 ${gone ? `<p class="hint"><a href="#r${gone.id}">뺀 주문 보기: ${esc(gone.items)} · ${esc(gone.name)}</a></p>` : ''}
 ${acts && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}
 ${kind === 'sent' ? '' : sourceOf(row, view, red || newMsg)}
@@ -427,7 +437,7 @@ ${nudges ? `<ul class="nudges">${nudges}</ul>` : ''}
 // 이름이나 번호 칸에서 Enter를 치면 브라우저는 폼의 첫 저장 단추를 누른 것으로 친다. 그게 '끝내기'면 누르지도 않았는데 문자가 닫힌다.
 // 그래서 보이지 않는 저장 단추를 맨 앞에 둔다. Enter는 저장만 하고 그 문자의 카드로 돌아간다 (문자를 닫는 것은 사람이 단추를 눌렀을 때만).
 // sig는 이 화면이 보여 준 마감 전 문자의 이름표다. 넣는 줄에 '어느 문자까지 보고 넣었는지'를 적는 데 쓴다.
-export function orderFormPage({ row, thread, today, finish = null, sig = '' }) {
+export function orderFormPage({ row, thread, today, finish = null, sig = '', readAt = '' }) {
   const r = row || { items: '', name: '', phone: thread ? formatPhone(thread.phone) : '', address: '', boxes: 1, shipDate: '' };
   const title = row ? '주문 고치기' : (thread ? '주문 직접 넣기' : '문자가 아닌 주문 넣기');
   const action = row ? `/orders/${row.id}/edit` : '/orders/new';
@@ -467,7 +477,7 @@ ${whole ? `<div class="marks">${whole}</div>` : ''}
 ${row && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>` : ''}
 <form method="post" action="${action}" class="form">
 ${finish ? '<button type="submit" hidden tabindex="-1" aria-hidden="true">저장</button>' : ''}
-${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}"><input type="hidden" name="sig" value="${esc(sig)}">` : ''}
+${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}"><input type="hidden" name="sig" value="${esc(sig)}"><input type="hidden" name="readat" value="${esc(readAt)}">` : ''}
 <label>품목과 수량 ${note('items')}<textarea name="items" rows="2" maxlength="300" placeholder="예: 갈치 2, 대하 1">${esc(r.items)}</textarea></label>
 <label>박스수량<input name="boxes" type="number" inputmode="numeric" min="1" max="99" value="${esc(r.boxes || 1)}"></label>
 <p class="hint">엑셀의 박스수량 칸에 그대로 들어가요.</p>

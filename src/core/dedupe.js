@@ -17,6 +17,9 @@ export const itemWords = (v) => clean(v)
 // 글자 순서가 달라도 같은 물건으로 본다.
 export const likeItems = (a, b) => likeText(itemWords(a), itemWords(b));
 
+// 두 주소가 비슷한지 (한쪽이 비었으면 비슷하다고 본다). 손으로 넣은 줄 가운데 AI가 읽은 줄의 짝을 고를 때 쓴다.
+export const likeAddr = (a, b) => likeText(addrKey(a), addrKey(b));
+
 // 두 글이 비슷한지: 한쪽이 비었거나, 한쪽이 다른 쪽에 들어 있거나, 짧은 쪽 글자의 4분의 3 넘게가 긴 쪽에 있으면 비슷하다고 본다.
 function likeText(x, y) {
   if (!x || !y || x.includes(y) || y.includes(x)) return true;
@@ -29,9 +32,11 @@ function likeText(x, y) {
 
 // 두 줄이 같은 손님의 것인지: 같은 번호에서 온 문자, 같은 받는 번호, 같은 주소 가운데 하나라도 맞으면 그렇다.
 // 받아 둔 줄(x)은 지금 주소와 처음 읽힌 주소 둘 다와 견준다 (사람이 주소를 고쳤어도 알아보게).
+// 붙여 넣은 글과 캡처는 묶음 하나에 여러 손님의 주문이 들어 있어서, 같은 묶음이라는 것만으로는 같은 손님으로 보지 않는다
+// (묶음 이름표가 번호가 아니다. 12-14 네 번째 검증을 반영하다 찾음).
 export function sameCustomer(x, r) {
   const pd = digitsOf(r.phone), ad = addrKey(r.address);
-  return (x.threadKey !== '' && x.threadKey === r.threadKey)
+  return (/^\d+$/.test(x.threadKey) && x.threadKey === r.threadKey)
     || (pd.length >= 9 && digitsOf(x.phone) === pd)
     || (!!r.custKey && x.custKey === r.custKey)
     || (ad.length >= 8 && (addrKey(x.address) === ad || addrKey(String(x.orig || '').split('|')[1] || '') === ad));
@@ -61,14 +66,33 @@ export function maybeSent(x, r) {
 export const maybeDropped = (x, r) => sameCustomer(x, r) && likeItems(x.items, r.items)
   && (likeText(addrKey(x.address), addrKey(r.address)) || likeText(addrKey(String(x.orig || '').split('|')[1] || ''), addrKey(r.address)));
 
-// 한 번의 읽기에서 같이 나온 두 줄이 같은 주문을 두 번 읽은 것일 수 있는지: 받는 곳과 출고일이 같고 품목이 비슷하다.
+// 같은 곳으로 보내는 주소인지 견줄 때 쓰는 열쇠: addrKey에 더해, 맨 앞 시·도 이름의 꼬리(특별시, 광역시, 시, 도)를 뗀다.
+// ("서울특별시 가나구"와 "서울시 가나구"와 "서울 가나구"를 같은 곳으로 본다)
+const CITY = /^(서울|부산|대구|인천|광주|대전|울산|세종|제주|경기|강원)(특별자치시|특별자치도|특별시|광역시|시|도)?/;
+const spotKey = (v) => addrKey(v).replace(CITY, '$1');
+
+// 두 주소가 같은 곳인지: 똑같거나, 한쪽이 다른 쪽의 앞이나 뒤가 잘린 것이다 (짧은 쪽이 8글자 넘을 때만. "12"는 어디에나 들어 있다).
+// 겹쳐 찍힌 캡처의 두 장에서 같은 말풍선이 한쪽은 끝이, 한쪽은 앞이 잘려 읽히는 일이 있다 (12-14 네 번째 검증에서 찾음).
+// "다라로 12 301호"와 "다라로 12 302호"처럼 끝자리만 다른 주소는 같은 곳으로 보지 않는다.
+export function sameSpot(a, b) {
+  const ka = spotKey(a), kb = spotKey(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
+  return short.length >= 8 && (long.startsWith(short) || long.endsWith(short));
+}
+
+// 한 번의 읽기에서 같이 나온 두 줄이 같은 주문을 두 번 읽은 것일 수 있는지: 받는 곳이 같고 품목이 비슷하다.
 // 겹치게 나눠 올린 긴 캡처에서 겹친 자리의 주문이 두 줄로 읽히거나, 손님이 같은 문자를 두 번 보냈을 때다 (12-14 세 번째 검증에서 찾음).
 // 받는 주소가 다르면 견주지 않는다. 한 손님이 두 곳으로 같은 물건을 보내는 것은 흔하다.
 // 둘 다 주소가 없으면 받는 사람 이름이 같을 때만 같은 곳으로 본다 (번호는 보낸 번호로 채운 것일 수 있어서 이름을 본다).
+// 출고일은 둘 다 적혀 있는데 서로 다를 때만 다른 주문으로 본다. 한쪽만 적혀 있으면 같은 말을 한쪽에서만 날짜로 읽은 것일 수 있다
+// (12-14 네 번째 검증에서 찾음. 같은 곳에 오늘 하나, 며칠 뒤 하나를 따로 보내는 주문이면 사장이 '다른 주문이에요'를 한 번 누른다).
 export function maybeTwice(x, r, today) {
-  if (!sameShip(x, r, today) || !likeItems(x.items, r.items)) return false;
+  const dx = clean(x.shipDate) > today ? clean(x.shipDate) : '', dr = clean(r.shipDate) > today ? clean(r.shipDate) : '';
+  if ((dx && dr && dx !== dr) || !likeItems(x.items, r.items)) return false;
   const ax = addrKey(x.address), ar = addrKey(r.address);
-  if (ax || ar) return ar.length >= 8 && ax === ar;
+  if (ax || ar) return sameSpot(x.address, r.address);
   const nx = clean(x.name).replace(/\s/g, ''), nr = clean(r.name).replace(/\s/g, '');
   const px = digitsOf(x.phone), pr = digitsOf(r.phone);
   return !!nx && nx === nr && (!px || !pr || px === pr);
