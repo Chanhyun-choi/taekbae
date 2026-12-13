@@ -15,7 +15,7 @@ import { fetchMedia, reconcile, registerHook } from './provider.js';
 import { seal, randomToken } from './crypto.js';
 import { createSession, sessionOf, endSession, endAllSessions, createLoginCode, peekLoginCode, useLoginCode, adminTokenOk, sameOrigin, INVITE_MS, DEVICE_MS } from './auth.js';
 import { inboxPage, startPage, enterPage, settingsPage, adminLoginPage, adminPage, messagePage } from './pages.js';
-import { html, redirect, notFound, formOf } from './http.js';
+import { html, redirect, notFound, formOf, TooLong } from './http.js';
 import { inboxOf } from './inbox.js';
 import { handleOrders } from './orders.js';
 import { MODELS, DEFAULT_MODEL, hasAI } from './reader.js';
@@ -250,6 +250,8 @@ export default {
     try {
       return await route(request, env, ctx);
     } catch (e) {
+      // 폼에 적은 글이 너무 길면 아무것도 바꾸지 않고 그렇다고 알린다
+      if (e instanceof TooLong) return html(messagePage('적은 내용이 너무 길어요', '아무것도 바뀌지 않았어요. 뒤로 가서 글을 줄인 뒤 다시 저장해 주세요.'), 413);
       // 오류 내용은 서버 기록에만 남기고 화면에는 보이지 않는다. 기록에 손님 자료를 넣지 않는다.
       console.log(`오류: ${new URL(request.url).pathname.split('/').slice(0, 2).join('/')} ${String((e && e.message) || e).slice(0, 200)}`);
       return html(messagePage('잠깐 문제가 생겼어요', '조금 뒤에 다시 열어 주세요. 문자는 통신 업체 사이트의 문자 내역에서도 볼 수 있어요.'), 500);

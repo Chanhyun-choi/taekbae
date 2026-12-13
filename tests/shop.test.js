@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads } from '../src/core/shop.js';
+import { newShop, receive, askAll, applyAnswers, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, statsOf, pendingThreads, pendingSplit, skipThread, rereadThread } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
 import { threadToText } from '../src/core/read.js';
 
@@ -209,4 +209,86 @@ test('문자 제목: 본문 첫머리를 그대로 딴 제목은 빼고, 다른 
   const text = (key) => threadToText({ msgs: [{ ...shop.messages.find((m) => m.from === key), isNew: true, dir: 'in' }] }, NOON);
   assert.equal(text('01000000001').includes('제목:'), false);
   assert.match(text('01000000002'), /제목: 전복 3키로 주문\n서울시 가나구/);
+});
+
+/* ---------- 넘기기, 다시 읽기, 손으로 넣기, 실패 횟수 ---------- */
+
+test('넘기기: 읽지 못한 손님을 사람이 직접 보고 넘기면 마감이 풀린다. 그 뒤에 온 새 문자는 다시 읽는다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '저번이랑 같게 하나 더요'));
+  const { ai } = fakeAI({ '01000000001': new Error('읽기 거절') });
+  await readAll(shop, NOON, ai);
+  assert.equal(closeOut(shop, EVENING).reason, 'failed');
+  assert.equal(skipThread(shop, '01000000001', NOON), true);
+  assert.equal(pendingThreads(shop).length, 0);
+  assert.equal(skipThread(shop, '01000000001', NOON), false, '이미 넘긴 손님은 또 넘길 것이 없다');
+  assert.equal(skipThread(shop, '01000009999', NOON), false, '없는 손님은 넘길 수 없다');
+  // 넘긴 뒤에 그 손님이 새 문자를 보내면 다시 읽을 손님이 된다 (넘기기가 뒤에 올 주문까지 덮지 않는다)
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  assert.deepEqual(pendingSplit(shop).unread.map((t) => t.key), ['01000000001']);
+  assert.equal(closeOut(shop, EVENING).reason, 'unread');
+});
+
+test('넘기기: 아직 읽지 않은 손님도 넘길 수 있다 (AI가 멈춘 날에도 마감할 수 있게)', () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '입금했어요'));
+  assert.equal(closeOut(shop, EVENING).reason, 'unread');
+  assert.equal(skipThread(shop, '01000000001', NOON), true);
+  assert.equal(closeOut(shop, EVENING).ok, true);
+});
+
+test('다시 읽기: 이미 읽은 손님을 다시 읽게 하면, 사람이 손대지 않은 줄만 새로 읽은 줄로 바뀐다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호, 전복 1 박철수 부산시 마바구 사아로 7'));
+  const first = fakeAI({ '01000000001': [order()] }); // 처음에는 주문 하나를 놓쳤다
+  await readAll(shop, NOON, first.ai);
+  assert.equal(shop.rows.length, 1);
+  assert.equal(rereadThread(shop, '01000000001', NOON), true);
+  assert.equal(closeOut(shop, EVENING).reason, 'failed', '다시 읽기를 눌러 놓고 안 읽었으면 마감이 막힌다');
+  const second = fakeAI({ '01000000001': [order(), order({ recipient_name: '박철수', address: '부산시 마바구 사아로 7', items: '전복 1' })] });
+  await readAll(shop, NOON, second.ai);
+  assert.deepEqual(second.calls, ['01000000001']);
+  assert.deepEqual(shop.rows.filter((r) => r.status !== 'drop').map((r) => r.name).sort(), ['김영희', '박철수']);
+  assert.equal(rereadThread(shop, '01000009999', NOON), false);
+});
+
+test('손으로 넣은 줄을 손님 문자에 이어 두면, 그 손님의 새 문자가 왔을 때 알려 준다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '저번이랑 같게 하나 더요'));
+  skipThread(shop, '01000000001', NOON);
+  const row = addRow(shop, { threadKey: '01000000001', items: '갈치 1', name: '김영희', phone: '01000000001', address: '서울시 가나구 다라로 12 301호', boxes: '1' }, NOON);
+  assert.equal(row.threadKey, '01000000001');
+  assert.equal(row.custKey, '01000000001');
+  assert.equal(row.source, 'manual');
+  assert.deepEqual(row.marks, []);
+  // 그 손님이 "취소할게요"를 보냈다. AI가 주문 없음으로 읽어도 손으로 넣은 줄은 남고 표시가 붙는다.
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '죄송해요 취소할게요'));
+  const { ai } = fakeAI({ '01000000001': [] });
+  await readAll(shop, EVENING, ai);
+  const kept = shop.rows.find((r) => r.id === row.id);
+  assert.equal(kept.status, 'today');
+  assert.ok(kept.marks.includes('new_msg'), '손으로 넣은 줄에 새 문자 표시가 붙어야 한다');
+  // 아직 AI가 읽지 않은 문자를 보고 손으로 넣었으면, 뒤에 AI가 같은 문자를 읽어도 '새 문자 있음'이 붙지 않는다 (새 문자가 아니다)
+  receive(shop, sms('C1', '010-0000-0003', '2026-12-14T13:00:00', '전복 2 이순자 대전시 가나구 다라로 9'));
+  const early = addRow(shop, { threadKey: '01000000003', items: '전복 2', name: '이순자', phone: '01000000003', address: '대전시 가나구 다라로 9' }, EVENING);
+  await readAll(shop, EVENING, ai);
+  assert.equal(shop.rows.find((r) => r.id === early.id).marks.includes('new_msg'), false);
+  // 없는 손님 번호를 주면 이어 두지 않고 줄만 넣는다
+  const loose = addRow(shop, { threadKey: '01000009999', items: '전복 1', name: '박철수', phone: '01000000002', address: '부산시 마바구 사아로 7' }, NOON);
+  assert.equal(loose.threadKey, '');
+});
+
+test('같은 문자를 읽다 실패한 횟수를 센다. 새 문자가 오면 다시 1부터 센다', async () => {
+  const shop = newShop();
+  receive(shop, sms('A1', '010-0000-0001', '2026-12-14T10:00:00', '갈치 2'));
+  const { ai } = fakeAI({ '01000000001': new Error('잠깐 밀림') });
+  await readAll(shop, NOON, ai);
+  await readAll(shop, NOON, ai);
+  assert.equal(shop.reads['01000000001'].tries, 2);
+  receive(shop, sms('A2', '010-0000-0001', '2026-12-14T12:30:00', '전복도요'));
+  await readAll(shop, EVENING, ai);
+  assert.equal(shop.reads['01000000001'].tries, 1);
+  // 예약 실행의 only: 실패가 쌓인 손님은 건너뛰게 할 수 있다
+  const asked = await askAll(shop, EVENING, ai, { only: (t, last) => !(last && last.failed && last.tries >= 1) });
+  assert.equal(asked.length, 0);
 });

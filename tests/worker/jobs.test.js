@@ -212,14 +212,14 @@ test('두는 기간은 가게마다 다르게 정할 수 있다', opts, async ()
   const a = await server.makeShop();
   const b = await server.makeShop();
   const now = Date.now();
-  await server.rawDb.prepare('UPDATE shops SET keep_days = 3 WHERE id = ?').bind(b.id).run();
+  await server.rawDb.prepare('UPDATE shops SET keep_days = 4 WHERE id = ?').bind(b.id).run();
   for (const s of [a, b]) {
     await storeMessages(server.env, s.id, [{ id: 'm', from: '01000000082', type: 'sms', body: '닷새 전에 마감', media: [], at: now - 6 * DAY }], now - 6 * DAY);
     await server.rawDb.prepare('UPDATE messages SET settled = 1, settled_on = ? WHERE shop_id = ?').bind(addDays(dayOf(now), -5), s.id).run();
   }
   await purge(server.env, now);
   assert.equal((await a.stored()).length, 1, '7일 두는 가게의 문자가 지워졌다');
-  assert.equal((await b.stored()).length, 0, '3일 두는 가게의 문자가 남았다');
+  assert.equal((await b.stored()).length, 0, '4일 두는 가게의 문자가 남았다');
 });
 
 test('마감하지 않은 채 30일이 지난 문자도 지운다', opts, async () => {

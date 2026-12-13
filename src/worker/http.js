@@ -16,8 +16,11 @@ export const html = (body, status = 200, headers = {}) => new Response(body, { s
 export const redirect = (to, headers = {}) => new Response(null, { status: 303, headers: { Location: to, ...SECURITY, ...headers } });
 export const notFound = () => html(messagePage('없는 주소예요', '주소를 다시 확인해 주세요.'), 404);
 
-// 폼으로 온 값을 읽는다. 너무 긴 것은 받지 않는다.
-export async function formOf(request, max = 20000) {
+// 폼으로 온 값을 읽는다. 너무 긴 것은 받지 않고 '너무 길어요'로 답하게 한다(TooLong).
+// (말없이 빈 폼으로 바꾸면, 긴 품목 목록을 저장하려던 가게의 설정이 통째로 비워진다)
+export class TooLong extends Error {}
+export async function formOf(request, max = 40000) {
   const text = await request.text();
-  return text.length > max ? {} : Object.fromEntries(new URLSearchParams(text));
+  if (text.length > max) throw new TooLong('form too long');
+  return Object.fromEntries(new URLSearchParams(text));
 }
