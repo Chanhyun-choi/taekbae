@@ -882,6 +882,17 @@ export function dropRow(state, id) {
   return true;
 }
 
+// 줄 하나를 빼면 그 줄과 '같은 주문일 수 있음'으로 막혀 있던 살아 있는 줄의 표시가 풀린다 (남은 줄은 겹쳐서 뺀 뒤 남긴 줄일 수 있어서다).
+// 그런데 취소라서 뺀 것이면, 같은 주문의 남은 줄이 표시 없이 나간다. 프로그램은 뺀 까닭을 넘겨짚지 않으므로(겹쳐서 뺀 것이면 남긴 줄이 맞다)
+// 빼기를 누른 바로 뒤에 화면이 그 줄로 데려가 알린다. 여기서는 빼기 전에 막혀 있던 짝을 고르고, 빼고 나서 표시가 풀린 줄만 돌려준다.
+// (한 주문이 세 줄로 읽혀 취소로 두 줄을 빼면, 셋째 줄이 표시 없이 나가는 것을 무작위 누르기에서 봤다. 12-14 아홉 번째 검증을 반영하며 찾음)
+//   before  빼기 전에 twinsHeldBy로 고른 줄들
+export function twinsHeldBy(state, id) {
+  return state.rows.filter((x) => x.id !== id && !x.exported && x.status !== 'drop' && x.marks.includes('maybe_same')
+    && (x.pairs || []).some((p) => p[0] === id && p[1] === 's'));
+}
+export const twinsFreed = (before) => before.filter((x) => x.status !== 'drop' && !x.marks.includes('maybe_same'));
+
 // 표시를 눌러 지운다 (확인했다는 뜻)
 // 칸의 모양을 보고 프로그램이 붙이는 표시(주소가 짧다, 전화번호 모양이 다르다)는 줄에 적힌 표시가 아니라서,
 // '이대로 맞다'고 확인한 것을 줄에 적어 둔다. 빈칸은 확인으로 넘어갈 수 없다.

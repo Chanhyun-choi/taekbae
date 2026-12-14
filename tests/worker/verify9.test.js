@@ -320,6 +320,26 @@ test('카드: 뺀 주문과 받는 주소의 한쪽이 앞이나 뒤가 잘린 �
   assert.match(same, /받는 주소도 같은 곳으로 보여요/);
 });
 
+test('빼기: 같은 주문일 수 있던 줄의 표시가 풀리면, 뺀 뒤에 그 줄로 데려가 취소라서 뺀 것이면 그 줄도 보라고 알린다', opts, async () => {
+  const shop = await server.makeShop();
+  await shop.hook({ MessageId: 'dt1', From: FROM, Body: '대하 1kg 서울시 가나구 다라로 12 301호' });
+  aiBy({ [KEY]: answer([order({ items: '대하 1kg' }), order({ items: '대하 1kg' })]) }); // 같은 주문을 두 번 읽었다
+  await shop.browser.post('/orders/read');
+  const rows = await rowsOf(shop);
+  assert.ok(rows.find((r) => r.id === 2).marks.includes('maybe_same'), JSON.stringify(rows));
+  // 손님이 전화로 취소해서 첫 줄을 뺐다. 둘째 줄은 짝이 빠져 표시가 풀린다
+  const res = await shop.browser.post('/orders/1/drop', { st: 'today' });
+  const loc = res.headers.get('location') || '';
+  assert.match(loc, /n=droptwin&k=1&t=2#r2$/);
+  // 알림은 화면이 내려간 그 줄의 카드 안에 있다 (맨 위에 두면 폰에서 보이지 않는다)
+  const card = strip(cardById(await (await shop.browser.get(loc.replace(/#.*$/, ''))).text(), 2));
+  assert.match(card, /방금 뺀 주문과 같은 주문일 수 있던 이 주문은 짝이 빠져서 빨간 표시가 풀렸어요/);
+  assert.match(card, /손님이 취소해서 뺀 것이면, 이 주문도 같은 주문인지 보고 빼 주세요/);
+  // 표시가 풀리는 줄이 없으면(막힌 줄을 뺀 경우) 이 알림으로 가지 않는다
+  const res2 = await shop.browser.post('/orders/2/drop', { st: 'today' });
+  assert.doesNotMatch(res2.headers.get('location') || '', /droptwin/);
+});
+
 test('확인 E1: 고치기 화면을 연 사이에 새 문자로 그 줄이 다시 읽혀 없어졌으면, 옛 고치기 화면과 빈칸 저장은 저장되지 않았다고 알리고 새 줄을 바꾸지 않는다', opts, async () => {
   const shop = await server.makeShop();
   await shop.hook({ MessageId: 'e1a', From: FROM, Body: '갈치 2 서울시 가나구 다라로 12 301호', Timestamp: new Date(Date.now() - 3600000).toISOString() });

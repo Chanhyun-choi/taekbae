@@ -36,6 +36,8 @@ function noticeOf(q) {
   if (n === 'pastelong') return `붙여 넣은 글이 너무 길어요. 한 번에 ${PASTE_MAX.toLocaleString('ko-KR')}자까지 넣을 수 있어요. 아무것도 넣지 않았어요. 글을 나눠서 넣어 주세요.`;
   if (n === 'pastenone') return '붙여 넣은 글을 읽었는데 주문을 찾지 못했어요. 글은 남겨 두었어요. 주문이 있으면 글을 보면서 직접 넣어 주세요.';
   if (n === 'shotnone') return '올린 캡처를 읽었는데 주문을 찾지 못했어요. 캡처는 남겨 두었어요. 주문이 있으면 캡처를 보면서 직접 넣어 주세요.';
+  // 빼기로 같은 주문일 수 있던 줄의 표시가 풀렸다. 뺀 까닭은 사장만 안다 (12-14 아홉 번째 검증을 반영하며 더함)
+  if (n === 'droptwin') return `뺐어요. 방금 뺀 주문과 같은 주문일 수 있던 이 주문${num('k') > 1 ? `(그리고 다른 주문 ${num('k') - 1}건)` : ''}은 짝이 빠져서 빨간 표시가 풀렸어요. 손님이 취소해서 뺀 것이면, 이 주문도 같은 주문인지 보고 빼 주세요. 같은 주문이 두 줄로 읽혀서 하나를 뺀 것이면 그대로 두세요.`;
   if (n === 'twinchanged') return '그사이 비슷한 주문이 바뀌었어요. 아무것도 지우지 않았어요. 비슷한 주문을 다시 보고 눌러 주세요.';
   if (n === 'newmsg') return '그사이 이 손님의 새 문자가 왔거나 문자가 다시 읽혔어요. 아무것도 넘기지 않았어요. 문자를 다시 보고 눌러 주세요.';
   if (n === 'shots') return '올린 캡처를 읽었어요. 아래에서 주문을 확인해 주세요.';
@@ -295,8 +297,10 @@ ${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input t
     dropped: rowForm(row, 'restore', '되살리기', ''),
     sent: '',
   }[kind];
+  // 방금 한 일로 이 줄을 봐야 할 때의 알림 (빼기로 이 줄의 표시가 풀렸을 때). 화면이 이 줄로 내려오므로 맨 위가 아니라 카드 안에 둔다.
+  const cardNote = view.cardNote && view.cardNote.id === row.id ? `<p class="notice">${esc(view.cardNote.text)}</p>\n` : '';
   return `<article class="order${red ? ' red' : ''}" id="r${row.id}">
-<p class="items">${row.items ? esc(row.items) : '<span class="blank">품목 없음</span>'} <span class="boxes">박스수량 ${esc(row.boxes)}</span></p>
+${cardNote}<p class="items">${row.items ? esc(row.items) : '<span class="blank">품목 없음</span>'} <span class="boxes">박스수량 ${esc(row.boxes)}</span></p>
 <p class="who"><b>${row.name ? esc(row.name) : '<span class="blank">이름 없음</span>'}</b> ${row.phone ? `<span class="tel">${esc(formatPhone(row.phone))}</span>` : '<span class="blank">전화번호 없음</span>'}${row.nickname ? ` · 닉네임 ${esc(row.nickname)}` : ''}</p>
 <p class="addr">${row.address ? esc(row.address) : '<span class="blank">주소 없음</span>'}</p>
 ${pickBox}
@@ -333,8 +337,12 @@ ${blanks.map(([, label, input]) => `<label>${label}${input('')}</label>`).join('
 
 /* ---------- 주문 정리 화면 ---------- */
 
-export function ordersPage({ shop, view, query, exports, hasKey }) {
-  const notice = noticeOf(query);
+export function ordersPage({ shop, view: view0, query, exports, hasKey }) {
+  const notice0 = noticeOf(query);
+  // 빼기로 표시가 풀린 줄로 데려온 알림은 그 줄의 카드 안에 보인다 (맨 위에 두면 폰에서 화면이 그 줄로 내려가 알림이 보이지 않는다)
+  const noteRow = query.get('n') === 'droptwin' && view0.rowById.has(Number(query.get('t'))) ? Number(query.get('t')) : 0;
+  const view = noteRow ? { ...view0, cardNote: { id: noteRow, text: notice0 } } : view0;
+  const notice = noteRow ? '' : notice0;
   // 제 것으로 적어 둔 까닭만 찾는다 (b=constructor 같은 값에 엉뚱한 글이 나오지 않게)
   const blockKey = query.get('b') || '';
   const blocked = Object.hasOwn(BLOCKED, blockKey) ? BLOCKED[blockKey] : '';

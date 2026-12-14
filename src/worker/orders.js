@@ -21,7 +21,7 @@ import { ordersPage, orderFormPage, donePage, PASTE_MAX, rowPrint } from './orde
 import { storeMessages } from './db.js';
 import { shotsOf, shotIdOf, putShots, restoreShots, failedShotOf } from './shots.js';
 import { messagePage } from './pages.js';
-import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, shownTag, readTag, pasteIdOf, memoryOf, fillFromBook, noticeOf, unreadRowsOf } from '../core/shop.js';
+import { raiseDue, closeOut, editRow, holdRow, dropRow, twinsHeldBy, twinsFreed, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, shownTag, readTag, pasteIdOf, memoryOf, fillFromBook, noticeOf, unreadRowsOf } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
 import { exportXlsx, exportFileName, XLSX_TYPE } from '../core/xlsx.js';
 import { clean, dayOf, digitsOf, tagOf, isRealDay } from '../core/util.js';
@@ -452,6 +452,7 @@ export async function handleOrders(request, env, url, session, now) {
   const form = await formOf(request);
   let wasRed = false; // 누르기 전에 '확인할 주문'에 있던 줄인지
   let wasBlocked = false; // 누르기 전에 파일 만들기가 막혀 있었는지
+  let freed = []; // 빼기로 '같은 주문일 수 있음' 표시가 풀린 줄들
   const done = await mutate(env, shopId, now, (state) => {
     const row = state.rows.find((r) => r.id === id && !r.exported);
     if (!row) return false;
@@ -470,7 +471,13 @@ export async function handleOrders(request, env, url, session, now) {
     // 지난번 주소 고르기: 주소록에 있는 주소만 채워진다
     if (act === 'fill') return fillFromBook(state, id, form.address, now);
     if (act === 'hold') return holdRow(state, id, '');
-    if (act === 'drop') return dropRow(state, id);
+    if (act === 'drop') {
+      // 이 줄을 빼서 '같은 주문일 수 있음' 표시가 풀리는 줄이 있으면, 뺀 뒤에 그 줄로 데려가 알린다 (twinsHeldBy 위의 설명)
+      const held = twinsHeldBy(state, id);
+      const ok = dropRow(state, id);
+      freed = twinsFreed(held).map((x) => x.id);
+      return ok;
+    }
     if (act === 'restore') return restoreRow(state, id, now);
     // 오늘 보내기: 출고일이 뒤로 잡힌 줄은 출고일을 지우고, 날짜 없이 보류한 줄은 그대로 되살린다
     // 뺀 줄은 되살리기로만 되살린다 (되살리기는 살아 있는 줄과 다시 견준다)
@@ -501,6 +508,9 @@ export async function handleOrders(request, env, url, session, now) {
   // 고치기와 지난번 주소는 고친 것이 저장되지 않았다고 따로 알린다 (전에는 '목록에 없어요'만 나와서 저장된 줄 알 수 있었다. 12-14 여덟 번째 검증)
   const row = done.state.rows.find((r) => r.id === id && !r.exported);
   if (!row) return back(act === 'edit' || act === 'fill' ? '?n=editgone' : '?n=gone');
+  // 빼서 같은 주문일 수 있던 줄의 표시가 풀렸으면, 취소라서 뺀 것인지 사장이 보게 그 줄로 데려간다 (막힘이 풀린 알림보다 먼저)
+  const left = freed.filter((x) => done.state.rows.some((r) => r.id === x && r.status !== 'drop' && !r.exported));
+  if (act === 'drop' && left.length) return back(`?n=droptwin&k=${left.length}&t=${left[0]}`, `#r${left[0]}`);
   // 확인할 주문이던 줄이 끝났고 확인할 주문이 더 남아 있으면, 다음 줄을 바로 보게 확인할 주문으로 돌아간다.
   // (끝난 줄은 아래 칸으로 내려가서, 그 줄로 따라가면 다음에 볼 줄을 다시 올라가 찾아야 한다)
   const stillRed = row.status === 'today' && hasRed(row);
