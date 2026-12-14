@@ -782,3 +782,66 @@ test('여덟 번째 검증 반영 뒤 망가뜨리기: 같은 종류의 칸이 �
   // 다른 말이 붙지 않은 칸이 하나라도 있으면 그 칸을 고른다
   assert.deepEqual(findBookColumns([['받는분', '연락처', '주소', '이전 주소'], row]), { head: 0, phone: 1, addr: 2, name: 0 });
 });
+
+/* ---------- 아홉 번째 검증 (12-14) ---------- */
+
+const V9D = { name: '최배달', phone: '010-0000-0409' };
+const V9T = { name: '가나수산', phone: '070-0000-0001' };
+// 받는 분 번호 아래에 받는 분 주소가 있거나(must면 꼭), 아무것도 기억하지 않았는지. 다른 사람 번호에 짝지어지면 실패다
+const v9ok = (got, must) => (!must && got === '') || (got.startsWith('01000000201:') && got.includes(`/${V7R.addr}`) && !/01000000306|01000000409|07000000001/.test(got));
+
+test('아홉 번째 검증 A1: 괄호 안이 라이더, 기사님, 대행인 "배달 연락처"를 받는 분 번호로 고르지 않는다', () => {
+  const R = V7R, D = V9D;
+  const tables = [
+    [['받는분', '연락처', '주소', '배달 연락처(라이더)'], [R.name, R.phone, R.addr, D.phone]],
+    [['받는 분', '주소', '연락처', '배달 전화(기사님)'], [R.name, R.addr, R.phone, D.phone]],
+    [['수령인', '연락처', '주소', '배달 연락처(대행)'], [R.name, R.phone, R.addr, D.phone]],
+  ];
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v9ok(got, true), `${rows[0].join(' | ')}: ${got}`); });
+  // 괄호 안이 곳('회사')이면 받는 곳의 칸 그대로다
+  assert.ok(v9ok(v6read([['이름', '연락처', '배송지(회사)'], [R.name, R.phone, R.addr]]), true));
+});
+
+test('아홉 번째 검증 A2: 받는 쪽 묶음("배달 정보") 안에 기사 칸이 있으면 그 묶음의 연락처를 받는 분 번호로 고르지 않는다', () => {
+  const R = V7R, D = V9D, T = V9T;
+  const tables = [
+    [['주문 정보', '', '배달 정보', '', ''], ['가게', '가게 연락처', '기사명', '연락처', '주소'], [T.name, T.phone, D.name, D.phone, R.addr]],
+    [['배달 정보', '', '', '가게 정보', ''], ['담당 기사', '연락처', '주소', '상호', '연락처'], [D.name, D.phone, R.addr, T.name, T.phone]],
+  ];
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v9ok(got, false), `${rows[1].join(' | ')}: ${got}`); });
+});
+
+test('아홉 번째 검증 A3: 출고지, 반송지, 택배사, 주문한 사람 칸을 지나서까지 받는 쪽으로 짐작하지 않는다', () => {
+  const R = V7R, S = V7S, T = V9T;
+  const tables = [
+    [['연락처', '받는 분*', '주소', '출고지', '연락처'], [R.phone, R.name, R.addr, T.name, T.phone]],
+    [['Tel', '수취인 (실명)', '주소', '반송지', '연락처'], [R.phone, R.name, R.addr, T.name, T.phone]],
+    [['휴대폰', '수령인(필수)', '배송지', '품목', '휴대폰'], [R.phone, R.name, R.addr, '갈치 2', S.phone]],
+    [['Tel', 'Consignee', 'Address', 'Remark', 'Tel2'], [R.phone, R.name, R.addr, '문 앞', S.phone]],
+    [['연락처', '받는분', '주소', '출고지', '연락처'], [R.phone, R.name, R.addr, T.name, T.phone]],
+    [['연락처', '받는 사람', '주소', '주문한 사람', '연락처'], [R.phone, R.name, R.addr, S.name, S.phone]],
+    [['받는분', '주소', '출고지', '연락처'], [R.name, R.addr, T.name, T.phone]],
+    [['받는분', '받는분 주소', '반송지', '전화번호'], [R.name, R.addr, T.name, T.phone]],
+    [['수령인', '배송지', '택배사', '연락처'], [R.name, R.addr, '대한통운', T.phone]],
+    // 출고지 칸과 누구 것인지 모르는 전화 칸이 같이 이름 칸 앞에 있으면 어느 것인지 모른다 (흔들기에서 찾은 꼴)
+    [['연락처2', '출고지', '주소지', '품목', '연락처2', '성명', '주소', '수량'], [T.phone, T.name, '대구시 가나구 마바로 3', '갈치 2', R.phone, R.name, R.addr, '2']],
+    [['전화번호', '반송지', '도로명주소', '휴대폰', '성함', '주소', '배송메모'], [T.phone, T.name, '대구시 가나구 마바로 3', R.phone, R.name, R.addr, '문 앞']],
+  ];
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v9ok(got, false), `${rows[0].join(' | ')}: ${got}`); });
+  // 받는 분 이름 바로 뒤의 칸은 그대로 받는 분의 것이다 (앞의 연락처는 주문한 사람의 것)
+  assert.ok(v9ok(v6read([['주문번호', '연락처', '받는분', '연락처 ※필수', '주소'], ['1', S.phone, R.name, R.phone, R.addr]]), true));
+  assert.ok(v9ok(v6read([['받는 사람', '연락처', '주소', '주문한 사람', '연락처'], [R.name, R.phone, R.addr, S.name, S.phone]]), true));
+  // '주문번호', '주문상품' 칸에서는 끊지 않는다
+  assert.ok(v9ok(v6read([['받는분', '주문상품', '연락처', '주소'], [R.name, '갈치 2', R.phone, R.addr]]), true));
+});
+
+test('아홉 번째 검증 A4, A5: "배달지 | 배달 주소"에서 주소 칸을 고르고, "냉동", "12-01"을 상세주소로 붙이지 않는다', () => {
+  const R = V7R;
+  assert.equal(v6read([['받는 분', '배달지', '배달 주소', '배달 연락처'], [R.name, '가나빌딩 경비실', R.addr, R.phone]]), `01000000201:${R.name}/${R.addr}`);
+  assert.equal(v6read([['받는분', '연락처', '주소', ''], [R.name, R.phone, R.addr, '냉동']]), `01000000201:${R.name}/${R.addr}`);
+  assert.equal(v6read([['받는분', '연락처', '주소', ''], [R.name, R.phone, R.addr, '12-01']]), `01000000201:${R.name}/${R.addr}`);
+  assert.equal(v6read([['받는분', '연락처', '주소', ''], [R.name, R.phone, R.addr, '1201-01']]), `01000000201:${R.name}/${R.addr}`);
+  // 진짜 동호수는 그대로 붙는다
+  assert.equal(v6read([['받는분', '연락처', '주소', ''], [R.name, R.phone, R.addr, '101-1202']]), `01000000201:${R.name}/${R.addr} 101-1202`);
+  assert.equal(v6read([['받는분', '연락처', '주소', ''], [R.name, R.phone, R.addr, '가동 3-2호']]), `01000000201:${R.name}/${R.addr} 가동 3-2호`);
+});

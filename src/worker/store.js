@@ -36,7 +36,7 @@ export async function loadShop(env, shopId, now) {
       OR cust_key IN (SELECT json_extract(data, '$.custKey') FROM orders WHERE shop_id = ? AND exported = 0))`).bind(shopId, shopId, shopId),
     // 그제보다 앞서 내보낸 줄의 간추린 모습. 붙여 넣은 글이나 올린 캡처가 마감 전일 때만 꺼낸다(그럴 때가 아니면 빈 답이다).
     // 그런 글에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉬워서, 보관 중인 내보낸 줄 전체와 견준다.
-    env.DB.prepare(`SELECT json_extract(data, '$.items') AS items, json_extract(data, '$.phone') AS phone, json_extract(data, '$.address') AS address
+    env.DB.prepare(`SELECT id, json_extract(data, '$.items') AS items, json_extract(data, '$.phone') AS phone, json_extract(data, '$.address') AS address
       FROM orders WHERE shop_id = ? AND exported = 1 AND exported_on < ?
       AND EXISTS (SELECT 1 FROM messages WHERE shop_id = ? AND settled = 0 AND source IN ('paste', 'shot'))`).bind(shopId, addDays(today, -1), shopId),
   ]);
@@ -62,7 +62,9 @@ export async function loadShop(env, shopId, now) {
     if (r.carry) state.reads[r.thread_key].carry = r.carry; // 지난 문자에서 이어 온, 아직 안 본 알림 (있을 때만)
   }
   for (const b of res[5].results) state.book[b.cust_key] = JSON.parse(b.entries);
-  state.sentOld = res[6].results.map((r) => ({ items: r.items || '', phone: r.phone || '', address: r.address || '' }));
+  // 줄 번호도 같이 꺼낸다. 사장이 '이미 내보낸 주문일 수 있음'을 확인하면 그 번호를 줄에 적어 두어, 줄을 고친 뒤 다시 묻지 않는다
+  // (번호가 없으면 적을 수 없어서, 붙여 넣은 글의 줄을 고칠 때마다 같은 표시가 다시 붙었다. 12-14 아홉 번째 검증에서 찾음)
+  state.sentOld = res[6].results.map((r) => ({ id: r.id, items: r.items || '', phone: r.phone || '', address: r.address || '' }));
   state.nextRowId = shop.next_row_id;
   state.readNo = shop.read_no;
   state.closeNo = shop.close_no;

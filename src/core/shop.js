@@ -14,7 +14,7 @@ import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
 import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
-import { maybeSame, maybeSent, maybeDropped, maybeDroppedStrict, maybeTwice, likeAddr } from './dedupe.js';
+import { maybeSame, maybeSent, maybeDropped, maybeDroppedStrict, maybeTwice, likeAddr, likeItems, sameCustomer, firmSpot } from './dedupe.js';
 
 /* ---------- 가게 자료 ---------- */
 
@@ -316,7 +316,11 @@ export function applyRead(state, thread, answer, now, sig) {
   for (const r of old) if (!r.touched) slots.set(r.orig, [...(slots.get(r.orig) || []), r]);
   const used = new Set();
   const added = [];
-  const take = (r, ok) => { const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && ok(x)); if (k) used.add(k); return !!k; };
+  const take = (r, ok) => { const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && ok(x)); if (k) used.add(k); return k || null; };
+  // 새 줄이 어느 버려지는 줄의 자리를 이었는지 (자리를 이은 새 줄 → 버려지는 줄). 아래에서 그 줄의 짝을 이어받는 데 쓴다.
+  //   same  처음 값이 같아서 이은 자리인지 (비슷해서 이은 자리는 사람이 '다른 주문이에요'로 확인한 것까지 이어받지 않는다)
+  const slotOf = new Map();
+  const sit = (r, d, same) => slotOf.set(r, { d, same });
   const byId = new Map(state.rows.map((x) => [x.id, x]));
   // 버려지는 줄의 자리를 이어받는 새 줄은, 그 줄과 같은 주문일 수 있다던 뺀 줄을 '뺀 주문과 비슷함'의 상대로 보지 않는다.
   // 같은 주문 두 줄 가운데 하나를 빼고 하나를 남긴 뒤 손님의 새 문자로 다시 읽히면, 남은 주문에 그 표시가 붙어
@@ -335,12 +339,17 @@ export function applyRead(state, thread, answer, now, sig) {
   // 표시 없이 들어갔다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
   // 빈 주소와 주소록이 채운 주소를 다리 삼아 다른 곳으로 가는 주문의 자리로 건너가지 않게, 받는 곳을 엄하게 견준다 (12-14 일곱 번째 검증)
   const alike = (a, b) => maybeDroppedStrict(a, b, true) || maybeDroppedStrict(b, a, true);
+  // 짝 따라가기는 표시 없이 자리를 잇게 하므로 받는 곳을 가장 엄하게 본다(firmSpot: 앞이나 뒤가 잘린 주소도 같은 곳으로 치지 않는다).
+  // 호수 없이 잘려 읽힌 301호 주문과 '같은 주문일 수 있음'으로 짝이던 303호 주문을 취소로 뺐는데, 잘린 주소를 같은 곳으로 봐서
+  // 다시 읽힌 303호 주문이 301호 주문의 자리를 표시 없이 이었다 (12-14 아홉 번째 검증에서 찾음).
+  // 짝을 따라가지 못하면 아래 둘째 차례가 새 줄을 넣고 뺀 줄과 '뺀 주문과 비슷함'으로 막는다 (주문은 빠지지 않는다).
+  const chainLike = (a, b) => (sameCustomer(a, b) || sameCustomer(b, a)) && likeItems(a.items, b.items) && firmSpot(a, b, true);
   const dupChain = (k) => {
     const seen = new Set([k]); const queue = [k];
     while (queue.length) {
       const a = queue.shift();
-      for (const list of slots.values()) { const d = list.find((d) => sPaired(a, d) && alike(a, d)); if (d) return { d, chain: [...seen] }; }
-      for (const b of keepers) if (!seen.has(b) && b.status === 'drop' && sPaired(a, b) && alike(a, b)) { seen.add(b); queue.push(b); }
+      for (const list of slots.values()) { const d = list.find((d) => sPaired(a, d) && chainLike(a, d)); if (d) return { d, chain: [...seen] }; }
+      for (const b of keepers) if (!seen.has(b) && b.status === 'drop' && sPaired(a, b) && chainLike(a, b)) { seen.add(b); queue.push(b); }
     }
     return null;
   };
@@ -349,11 +358,12 @@ export function applyRead(state, thread, answer, now, sig) {
   const placed = new Set();
   const later = [];
   const loose = []; // 처음 값이 같은 옛 줄이 없는 새 줄
-  const absorbed = new Set(); // 살아 있는 손댄 줄이 가져가서 넣지 않는 새 줄
+  const absorbed = new Map(); // 살아 있는 손댄 줄이 가져가서 넣지 않는 새 줄 → 가져간 손댄 줄
   for (const r of fresh) {
-    if (take(r, (k) => k.status !== 'drop')) { absorbed.add(r); continue; }
+    const keep = take(r, (k) => k.status !== 'drop');
+    if (keep) { absorbed.set(r, keep); continue; }
     const slot = (slots.get(r.orig) || []).shift();
-    if (slot) { r.quiet = quietOf(slot); placed.add(r); continue; }
+    if (slot) { r.quiet = quietOf(slot); sit(r, slot, true); placed.add(r); continue; }
     const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && x.status === 'drop' && x.seenSig === sig);
     if (k) { used.add(k); later.push([r, k]); continue; }
     loose.push(r);
@@ -378,7 +388,7 @@ export function applyRead(state, thread, answer, now, sig) {
   for (const r of loose) {
     for (const list of slots.values()) {
       const i = list.findIndex((d) => slotLike(r, d) && !fresh.some((f) => f !== r && !absorbed.has(f) && slotLike(f, d)));
-      if (i >= 0) { list.splice(i, 1); break; }
+      if (i >= 0) { sit(r, list.splice(i, 1)[0], false); break; }
     }
     placed.add(r);
   }
@@ -387,30 +397,20 @@ export function applyRead(state, thread, answer, now, sig) {
   //   같은 품목을 두 곳으로 주문했는데 둘 다 주소 없이 읽혀 사장이 한 줄에만 주소를 채운 뒤 다시 읽히면, 주소를 채운 줄이 다른 주문의 새 줄을
   //   가져가고 다른 주문의 줄은 버려져 그 주문이 말없이 사라졌다 (12-14 여덟 번째 검증에서 찾음). 두 줄이던 것이 한 줄로 줄 때
   //   어느 쪽이 없어진 것인지 프로그램은 모른다. 둘 다 남기고 막는다.
-  //   처음 값이 같은 줄이 없어도, 자리를 이을 새 줄 없이 버려지는 줄 가운데 품목과 받는 곳이 비슷한 줄이 있으면 같다
-  //   (그 줄을 AI가 이번에는 손댄 줄과 같은 글자로 읽은 것일 수 있다. '병어 2'로 읽혔던 다른 주문이 '병어 2마리'로 다시 읽혀
-  //   같은 글자의 손댄 줄이 가져가면 그 주문이 사라졌다. 12-14 여덟 번째 검증의 무작위 누르기 씨앗 650).
-  //   비슷해서 잇는 자리는 위처럼 짝(quiet)을 이어받지 않는다.
-  //   여기서는 받는 곳을 느슨하게도 본다(한쪽 주소가 비어도 비슷하다). 엄하게 비슷한 줄을 먼저 찾고, 없으면 느슨하게 비슷한 줄을 찾는다.
-  //   AI가 그 주문의 주소를 이번에는 놓쳐 손댄 줄과 같은 글자(주소 없음)가 되면, 엄하게만 봐서는 그 주문이 사라졌다 (같은 무작위 누르기의 씨앗 645).
-  //   자리를 이을 새 줄이 없이 버려지는 줄이 있을 때만이라서, 잘못 보아도 줄이 하나 더 남아 막힐 뿐 빠지지는 않는다.
-  const looseLike = (a, b) => maybeDropped(a, b) || maybeDropped(b, a);
-  for (const r of fresh) {
-    if (!absorbed.has(r)) continue;
-    const list = slots.get(r.orig);
-    let d = list && list.length ? list.shift() : null;
-    const byLike = !d;
-    for (const like of byLike ? [slotLike, looseLike] : []) {
-      for (const l of slots.values()) {
-        const i = l.findIndex((x) => like(r, x));
-        if (i >= 0) { d = l.splice(i, 1)[0]; break; }
-      }
-      if (d) break;
-    }
-    if (!d) continue;
+  //   막는 짝은 아래에서 손댄 줄과 직접 적는다. 전에는 견주기(markOverlaps)에 맡겨서, 사장이 손댄 줄의 품목이나 주소를 손님 문자대로
+  //   고쳐 두었으면 AI가 적은 새 줄과 비슷하지 않아 둘 다 표시 없이 나갔다 (12-14 아홉 번째 검증에서 찾음).
+  //   여기서는 처음 값이 같은 자리만 잇는다. 비슷해서 잇는 자리는 아래 둘째 차례 뒤에 고른다.
+  const freed = new Map(); // 흡수를 풀어 넣는 새 줄 → 그 새 줄을 가져갔던 손댄 줄
+  const free = (r, d, same) => {
+    freed.set(r, absorbed.get(r));
     absorbed.delete(r);
-    r.quiet = byLike ? [] : quietOf(d);
+    r.quiet = same ? quietOf(d) : [];
+    sit(r, d, same);
     placed.add(r);
+  };
+  for (const r of [...absorbed.keys()]) {
+    const list = slots.get(r.orig);
+    if (list && list.length) free(r, list.shift(), true);
   }
   // 둘째 차례: 뺀 줄을 그대로 다시 읽은 새 줄.
   //   그 뺀 줄이 남겨 둔 줄과 겹쳐서 뺀 것이고 남겨 둔 줄이 이번에 버려지면, 새 줄은 남겨 둔 줄의 자리를 이어받는다.
@@ -421,6 +421,8 @@ export function applyRead(state, thread, answer, now, sig) {
   //   읽으면 뺀 줄이 새 줄을 가져가고 남겨 둔 줄은 버려져 주문이 말없이 사라졌다 (같은 무작위 누르기의 씨앗 384).
   //   뺀 줄이 겹쳐서 뺀 것인지 취소인지는 모르니, 새 줄을 넣고 그 뺀 줄과 '뺀 주문과 비슷함'으로 막아 사장이 고르게 한다.
   //   남은 줄이 없으면(남겨 둔 줄들이 모두 새 줄로 이어졌으면) 예전처럼 넣지 않는다.
+  //   이 차례는 흡수를 풀 때 비슷한 자리를 고르기 전에 본다. 전에는 흡수를 푼 새 줄이 빈 주소를 다리 삼아(느슨한 견주기) 남겨 둔 줄의 자리를
+  //   먼저 가져가서, 남은 자리가 없다고 보고 뺀 줄을 다시 읽은 새 줄을 넣지 않아 그 주문이 사라졌다 (12-14 아홉 번째 검증에서 찾음).
   const goneLike = new Map(); // 새 줄 → 막는 데 쓸 뺀 줄
   for (const [r, k] of later) {
     const hit = dupChain(k);
@@ -428,12 +430,57 @@ export function applyRead(state, thread, answer, now, sig) {
       const list = slots.get(hit.d.orig);
       list.splice(list.indexOf(hit.d), 1);
       r.quiet = quietOf(hit.d, hit.chain);
+      sit(r, hit.d, false);
       placed.add(r);
     } else if ([...slots.values()].some((list) => list.length)) {
       goneLike.set(r, k);
       placed.add(r);
     }
   }
+  //   처음 값이 같은 줄이 없어도, 자리를 이을 새 줄 없이 버려지는 줄 가운데 품목과 받는 곳이 비슷한 줄이 있으면 흡수를 푼다
+  //   (그 줄을 AI가 이번에는 손댄 줄과 같은 글자로 읽은 것일 수 있다. '병어 2'로 읽혔던 다른 주문이 '병어 2마리'로 다시 읽혀
+  //   같은 글자의 손댄 줄이 가져가면 그 주문이 사라졌다. 12-14 여덟 번째 검증의 무작위 누르기 씨앗 650).
+  //   비슷해서 잇는 자리는 위처럼 짝(quiet)을 이어받지 않는다.
+  //   여기서는 받는 곳을 느슨하게도 본다(한쪽 주소가 비어도 비슷하다). 엄하게 비슷한 줄을 먼저 찾고, 없으면 느슨하게 비슷한 줄을 찾는다.
+  //   AI가 그 주문의 주소를 이번에는 놓쳐 손댄 줄과 같은 글자(주소 없음)가 되면, 엄하게만 봐서는 그 주문이 사라졌다 (같은 무작위 누르기의 씨앗 645).
+  //   자리를 이을 새 줄이 없이 버려지는 줄이 있을 때만이라서, 잘못 보아도 줄이 하나 더 남아 막힐 뿐 빠지지는 않는다.
+  const looseLike = (a, b) => maybeDropped(a, b) || maybeDropped(b, a);
+  for (const r of [...absorbed.keys()]) {
+    for (const like of [slotLike, looseLike]) {
+      let d = null;
+      for (const l of slots.values()) {
+        const i = l.findIndex((x) => like(r, x));
+        if (i >= 0) { d = l.splice(i, 1)[0]; break; }
+      }
+      if (d) { free(r, d, false); break; }
+    }
+  }
+  // 버려지는 줄의 자리를 이은 새 줄은, 그 줄에 적혀 있던 짝도 이어받는다 (12-14 아홉 번째 검증에서 찾음).
+  //   살아 있는 줄과의 짝   '이미 받아 둔 주문일 수 있음'으로 막는다. 같은 주문이 두 줄로 읽혀 막혀 있던 사이에 사장이 한 줄의 품목이나
+  //                        주소를 손님 문자대로 고쳐 두면, 다시 읽힌 새 줄은 고친 줄과 글자가 달라 견주기(markOverlaps)에 걸리지 않았다.
+  //                        두 줄이 표시 없이 둘 다 나갔다.
+  //   뺀 줄과의 'd' 짝      '뺀 주문과 비슷함'으로 막는다 (그 줄이 취소한 주문을 다시 읽은 것일 수 있다던 짝이다. 다른 글자로 다시 읽혀도 잊지 않게).
+  //   뺀 줄과의 's' 짝      위의 quiet가 맡는다 (처음 값이 같은 자리일 때만 이어받는다).
+  // 처음 값이 같은 자리를 이었으면, 사람이 '다른 주문이에요'로 확인한 줄도 이어받는다 (같은 주문을 같게 다시 읽은 것이라 다시 묻지 않는다).
+  // 비슷해서 이은 자리는 다른 주문일 수도 있어서 확인한 것은 이어받지 않는다(다시 견줘서 비슷하면 다시 묻는다).
+  const dropped0 = new Set(old.filter((x) => !x.touched).map((x) => x.id)); // 이번에 버려지는 줄들
+  const inherit = (r, { d, same }) => {
+    if (same) {
+      const no = new Set(d.rejected || []);
+      for (const x of state.rows) if ((x.rejected || []).includes(d.id)) no.add(x.id);
+      if (no.size) r.rejected = [...new Set([...(r.rejected || []), ...no])];
+    }
+    const partners = new Map();
+    for (const p of pairsOf(d)) partners.set(p[0], p[1]);
+    for (const x of state.rows) for (const p of x.pairs || []) if (p[0] === d.id && !partners.has(x.id)) partners.set(x.id, p[1]);
+    for (const [id, kind] of partners) {
+      if (dropped0.has(id) || (r.quiet || []).includes(id)) continue;
+      const t = byId.get(id);
+      if (!t) { if (kind === 'd' && !pairsOf(r).some((p) => p[0] === id)) r.pairs.push([id, 'd']); continue; } // 보관 기간이 지나 지워진 뺀 줄
+      if (t.exported || (t.status === 'drop' && kind !== 'd')) continue;
+      linkPair(r, t, kind);
+    }
+  };
   for (const r of fresh) {
     if (!placed.has(r)) continue; // 새 줄의 차례(번호)는 AI가 읽은 차례 그대로 둔다
     r.id = state.nextRowId++;
@@ -444,6 +491,7 @@ export function applyRead(state, thread, answer, now, sig) {
     // 다음에 또 다시 읽힐 때 AI가 뺀 줄과 같은 글자로 읽은 새 줄이 남겨 둔 주문인지 알 수 없어 넣지 않게 되고 주문이 빠진다.
     // 뺀 줄과의 이 짝은 표시를 만들지 않는다. 그 뺀 줄을 되살리면 '이미 받아 둔 주문일 수 있음'이 돌아온다.
     for (const id of r.quiet || []) if (!pairsOf(r).some((p) => p[0] === id)) (r.pairs ||= []).push([id, 's']);
+    if (slotOf.has(r)) inherit(r, slotOf.get(r));
     applyMemory(state, r);
     // 사람에게 처음 보인 값을 적어 둔다. 내보낼 때 견줘서 '사람이 고친 칸'을 센다.
     r.first = { items: r.items, name: r.name, phone: r.phone, address: r.address, shipDate: r.shipDate };
@@ -456,6 +504,8 @@ export function applyRead(state, thread, answer, now, sig) {
   //    둘째 차례에서 넣은 줄(뺀 줄을 그대로 다시 읽었는데 자리를 이을 줄이 남아 넣은 것)은 그 뺀 줄과 '뺀 주문과 비슷함'으로 막는다.
   //    위의 견주기도 대개 같은 짝을 적지만, 어떤 까닭으로 못 견줘도 이 줄이 표시 없이 나가지 않게 직접 적는다.
   for (const [r, k] of goneLike) linkPair(r, k, 'd');
+  //    흡수를 풀어 넣은 새 줄은 그 새 줄을 가져갔던 손댄 줄과 '같은 주문일 수 있음'으로 막는다 (위의 '흡수를 푼다'. 12-14 아홉 번째 검증에서 찾음)
+  for (const [r, k] of freed) linkPair(r, k, k.reborn ? 'd' : 's');
 
   //    사장이 이 손님의 지금 문자를 보면서 손으로 넣어 둔 줄이 있으면, 새로 읽힌 줄은 그 줄과 같은 주문일 수 있다.
   //    AI는 그 문자를 통째로 다시 읽기 때문이다. 품목을 다르게 적었으면(대하와 새우) 위의 견주기로는 걸리지 않아서,
@@ -740,7 +790,10 @@ export function editRow(state, id, patch, now) {
   r.touched = true;
   // 받는 곳이나 품목을 고쳤으면 같은 읽기의 줄과 다시 견준다 (빈 주소를 채우면 같은 주문 두 줄이 드러난다)
   // 뺀 줄과는 받는 곳, 품목, 번호를 고쳤을 때만 다시 견준다 (이름만 고쳤는데 다른 주문인 뺀 줄과 짝지어져 마감이 막혔다. 12-14 일곱 번째 검증)
-  if (['items', 'name', 'phone', 'address', 'shipDate'].some((k) => k in patch)) recheckTwice(state, r, dayOf(now), ['items', 'phone', 'address'].some((k) => k in patch));
+  // 다른 읽기의 살아 있는 줄과는 품목, 번호, 주소, 출고일을 고쳤을 때 다시 견준다 (그 넷이 '같은 주문일 수 있음'을 가른다. recheckLive)
+  if (['items', 'name', 'phone', 'address', 'shipDate'].some((k) => k in patch)) {
+    recheckTwice(state, r, dayOf(now), ['items', 'phone', 'address'].some((k) => k in patch), ['items', 'phone', 'address', 'shipDate'].some((k) => k in patch));
+  }
   crossMarks(state);
   return true;
 }
@@ -749,13 +802,29 @@ export function editRow(state, id, patch, now) {
 // 그래서 사람이 빈 주소를 채우거나 칸을 고친 뒤에 다시 견준다. 겹치게 나눠 올린 긴 캡처의 겹친 자리에서 한쪽만 주소가 잘려 읽히면,
 // 빈칸을 채운 순간 같은 주문 두 줄이 표시 없이 나갈 수 있었다 (12-14 다섯 번째 검증에서 찾음).
 // 이미 짝인 줄과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다 (linkPair).
-function recheckTwice(state, r, today, dropToo = true) {
+function recheckTwice(state, r, today, dropToo = true, liveToo = dropToo) {
   if (dropToo) { recheckDropped(state, r); recheckSent(state, r, today); }
+  if (liveToo) recheckLive(state, r, today);
   if (r.source !== 'ai' || !r.readNo || r.status === 'drop') return;
   for (const x of state.rows) {
     if (x === r || x.source !== 'ai' || x.readNo !== r.readNo || x.threadKey !== r.threadKey || x.exported || x.status === 'drop') continue;
     if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
     if (maybeTwice(x, r, today)) linkPair(r, x, x.reborn ? 'd' : 's');
+  }
+}
+
+// 사람이 품목, 번호, 주소를 고친 뒤에는 다른 읽기의 살아 있는 줄과도 다시 견준다 ('이미 받아 둔 주문일 수 있음').
+// 새 줄을 넣을 때와 같은 규칙(maybeSame: 손님, 출고일, 품목)이다. 같은 읽기의 줄은 위의 받는 곳까지 보는 규칙으로 따로 견준다.
+// 한 주문이 '생선 3'으로 읽혀 사장이 '고등어 3'으로 고쳐 두었는데, 새 문자로 다시 읽혀 나온 '생선 3' 새 줄을 사장이 또 '고등어 3'으로 고치면
+// 두 줄이 같아졌는데도 표시 없이 둘 다 나갔다 (12-14 아홉 번째 검증에서 찾음).
+// 이미 짝인 줄과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다 (linkPair).
+function recheckLive(state, r, today) {
+  if (r.status === 'drop' || r.exported) return;
+  for (const x of state.rows) {
+    if (x === r || x.exported || x.status === 'drop') continue;
+    if (x.source === 'ai' && r.source === 'ai' && x.readNo && x.readNo === r.readNo && x.threadKey === r.threadKey) continue;
+    if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
+    if (maybeSame(x, r, today)) linkPair(r, x, x.reborn ? 'd' : 's');
   }
 }
 
@@ -861,7 +930,11 @@ export function dismissMark(state, id, mark, shown) {
     return true;
   }
   // '이미 내보낸 주문일 수 있음'을 확인했으면 그때 비슷했던 내보낸 줄을 적어 둔다. 줄을 고친 뒤 다시 견줄 때(recheckSent) 다시 묻지 않는다
-  if (mark === 'maybe_sent') r.sentOk = [...new Set([...(r.sentOk || []), ...state.rows.filter((x) => x.exported && maybeSent(x, r)).map((x) => x.id)])];
+  // 그제보다 앞서 내보낸 줄(sentOld, 붙여 넣은 글과 캡처의 줄만 견준다)도 적는다 (12-14 아홉 번째 검증에서 찾음)
+  if (mark === 'maybe_sent') {
+    const hit = [...state.rows.filter((x) => x.exported), ...(state.sentOld || [])].filter((x) => x.id && maybeSent(x, r)).map((x) => x.id);
+    r.sentOk = [...new Set([...(r.sentOk || []), ...hit])];
+  }
   r.marks = r.marks.filter((m) => m !== mark);
   r.touched = true;
   return true;

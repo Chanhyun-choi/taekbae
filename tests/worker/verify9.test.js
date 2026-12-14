@@ -188,3 +188,128 @@ test('관리자 화면에 맞춰 보기로 채운 문자 수가 보이고, 설�
   assert.ok(html.includes(`data-copy="${shop.hookUrl}"`), '문자 받을 주소 복사 단추가 없다');
   assert.ok(ORIGIN);
 });
+
+/* ---------- 아홉 번째 검증의 주문 흐름 쪽 (화면과 요청). 규칙 쪽은 tests/verify9.test.js ---------- */
+
+const DAY = 24 * 3600 * 1000;
+const strip = (html) => textOf(html).trim();
+const order = (o = {}) => ({ recipient_name: '김영희', recipient_phone: '', address: '서울시 가나구 다라로 12 301호', items: '갈치 2', box_count: 1, nickname: '', ship_date: '', ship_note: '', flags: [], reason: '', ...o });
+const answer = (orders) => ({ content: [{ type: 'tool_use', input: { orders, summary: '요약', attention: '' } }] });
+// 가짜 AI: 손님 이름표별로 답한다 (함수를 주면 그 함수가 답을 고른다)
+function aiBy(map) { server.ai = async (payload, thread) => (typeof map === 'function' ? map(thread) : map[thread.key]) || answer([]); }
+const cardById = (page, id) => { const p = page.split(`id="r${id}"`)[1]; return p ? p.split('</article>')[0] : ''; };
+const fieldsIn = (form) => Object.fromEntries([...form.split('</form>')[0].matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+const rowsOf = async (shop) => (await server.rawDb.prepare('SELECT id, status, exported, data FROM orders WHERE shop_id = ? ORDER BY id').bind(shop.id).all()).results.map((r) => ({ id: r.id, status: r.status, ...JSON.parse(r.data) }));
+const FROM = '+821000000911';
+const KEY = '01000000911';
+const SEOUL = '서울시 가나구 다라로 12 301호';
+const BUSAN = '부산시 마바구 사아로 7';
+// 고치기 화면을 열어 폼을 그대로 읽는다 (화면이 싣는 st, fp도 같이)
+async function editForm(shop, id) {
+  const edit = await (await shop.browser.get(`/orders/${id}/edit`)).text();
+  const part = edit.split(`action="/orders/${id}/edit"`)[1].split('</form>')[0];
+  const form = fieldsIn(part);
+  for (const m of part.matchAll(/<textarea[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) form[m[1]] = m[2];
+  return form;
+}
+
+test('카드 K1: 사장이 주소를 바로잡은 뒤 취소로 뺀 주문이 처음과 같은 주소로 다시 읽히면, 카드가 "받는 주소는 달라요"라고 하지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  // 손님 문자에 주소가 둘 있다. AI가 보내는 사람의 주소(부산)를 받는 곳으로 읽었다
+  await shop.hook({ MessageId: 'k1a', From: FROM, Body: '갈치 2 / 저는 부산시 마바구 사아로 7 살고요 받는 곳은 서울시 가나구 다라로 12 301호예요' });
+  aiBy({ [KEY]: answer([order({ address: BUSAN })]) });
+  await shop.browser.post('/orders/read');
+  await shop.browser.post('/orders/1/edit', { ...(await editForm(shop, 1)), address: SEOUL }); // 받는 곳을 서울로 바로잡았다
+  await shop.browser.post('/orders/1/drop', { st: 'today' }); // 손님이 전화로 취소했다
+  await shop.hook({ MessageId: 'k1b', From: FROM, Body: '입금했어요' });
+  aiBy({ [KEY]: answer([order({ address: BUSAN })]) }); // 같은 (취소된) 주문을 같은 실수로 다시 부산으로 읽었다
+  await shop.browser.post('/orders/read');
+  const x = (await rowsOf(shop)).find((r) => r.status !== 'drop');
+  const card = strip(cardById(await (await shop.browser.get('/orders')).text(), x.id));
+  assert.ok(card.includes('뺀 주문과 비슷함'), card);
+  assert.equal(card.includes('받는 주소는 달라요'), false, card);
+  assert.match(card, /주소를 고치기 전에 처음 읽힌 주소로는 같은 곳이에요/);
+});
+
+test('흡수 풀기 H1(서버): 같은 주문 두 줄 가운데 한 줄의 품목을 바로잡은 뒤 새 문자로 다시 읽혀 한 줄만 나오면, 두 줄이 막혀 파일 만들기 폼이 없다', opts, async () => {
+  const shop = await server.makeShop();
+  await shop.hook({ MessageId: 'h1a', From: FROM, Body: '갈치 2 부산 동생네로 부산시 마바구 사아로 7' });
+  aiBy({ [KEY]: answer([order({ items: '생선 2', address: BUSAN }), order({ items: '생선 2', address: BUSAN })]) });
+  await shop.browser.post('/orders/read');
+  await shop.browser.post('/orders/1/edit', { ...(await editForm(shop, 1)), items: '갈치 2' });
+  await shop.hook({ MessageId: 'h1b', From: FROM, Body: '입금했어요' });
+  aiBy({ [KEY]: answer([order({ items: '생선 2', address: BUSAN })]) });
+  await shop.browser.post('/orders/read');
+  const rows = (await rowsOf(shop)).filter((r) => r.status !== 'drop');
+  assert.equal(rows.length, 2, JSON.stringify(rows.map((r) => [r.id, r.items, r.marks])));
+  const fresh = rows.find((r) => r.id !== 1);
+  assert.ok(fresh.marks.includes('maybe_same'), JSON.stringify(fresh));
+  const page = await (await shop.browser.get('/orders')).text();
+  assert.equal(page.includes('action="/orders/close"'), false, '두 줄이 막히지 않고 파일 만들기 폼이 나왔다');
+});
+
+test('K2: 붙여 넣은 글의 줄에 붙은 "이미 내보낸 주문일 수 있음"(사흘 전 주문)을 확인해 지운 뒤 품목을 고쳐도 같은 표시가 다시 붙지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  const real = Date.now;
+  try {
+    Date.now = () => real() - 3 * DAY; // 사흘 전
+    await shop.hook({ MessageId: 'k2a', From: FROM, Body: '갈치 2 서울시 가나구 다라로 12 301호', Timestamp: new Date(Date.now()).toISOString() });
+    aiBy({ [KEY]: answer([order({ recipient_phone: '010-0000-0911' })]) });
+    await shop.browser.post('/orders/read');
+    const page = await (await shop.browser.get('/orders')).text();
+    await shop.browser.post('/orders/close', fieldsIn(page.split('action="/orders/close"')[1]));
+    assert.ok((await rowsOf(shop)).some((r) => r.exported), '사흘 전 주문이 나갔다');
+  } finally { Date.now = real; }
+  // 오늘: 카카오톡 대화를 붙여 넣었는데 같은 손님의 갈치 주문 얘기가 있다. 사장은 새 주문이라고 안다
+  aiBy((thread) => (thread.key.startsWith('p') ? answer([order({ recipient_phone: '010-0000-0911', items: '갈치 2마리' })]) : null));
+  await shop.browser.post('/orders/paste', { text: '김영희 010-0000-0911 갈치 2마리 서울시 가나구 다라로 12 301호 또 보내주세요' });
+  let x = (await rowsOf(shop)).find((r) => !r.exported && r.status !== 'drop');
+  assert.ok(x && x.marks.includes('maybe_sent'), JSON.stringify(x));
+  await shop.browser.post(`/orders/${x.id}/ok`, { mark: 'maybe_sent', st: x.status });
+  x = (await rowsOf(shop)).find((r) => r.id === x.id);
+  assert.equal(x.marks.includes('maybe_sent'), false, '확인해서 지웠다');
+  await shop.browser.post(`/orders/${x.id}/edit`, { ...(await editForm(shop, x.id)), items: '갈치 2' }); // 품목만 문자대로 고쳤다
+  x = (await rowsOf(shop)).find((r) => r.id === x.id);
+  assert.equal(x.marks.includes('maybe_sent'), false, `확인해서 지운 표시가 다시 붙었다 (sentOk=${JSON.stringify(x.sentOk)})`);
+});
+
+test('카드 K3: 품목이 비슷한 뺀 줄과 받는 곳이 같은 뺀 줄이 서로 다르면, 카드가 둘을 한데 묶어 "받는 주소도 같은 곳으로 보여요"라고 하지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  const S302 = '서울시 가나구 다라로 12 302호';
+  const DJ = '대전시 자차구 카타로 5';
+  await shop.hook({ MessageId: 'k3a', From: FROM, Body: '병어 2 엄마네로 / 고등어 3 서울시 가나구 다라로 12 302호', Timestamp: new Date(Date.now() - 3600000).toISOString() });
+  aiBy({ [KEY]: answer([order({ items: '병어 2', address: '' })]) }); // AI가 병어만 읽었고 주소는 못 읽었다
+  await shop.browser.post('/orders/read');
+  // 사장이 문자를 보면서 고등어를 손으로 넣었다
+  const page0 = await (await shop.browser.get(`/orders/new?from=${KEY}`)).text();
+  await shop.browser.post('/orders/new', { ...fieldsIn(page0.split('action="/orders/new"')[1]), key: KEY, items: '고등어 3', name: '김영희', phone: '010-0000-0911', address: S302 });
+  await shop.browser.post('/orders/1/edit', { only: 'blank', address: DJ, st: 'today' }); // 엄마네 주소(대전)를 손님에게 듣고 채웠다
+  await shop.browser.post('/orders/1/drop', { st: 'today' }); // 손님이 전화로 둘 다 취소했다
+  await shop.browser.post('/orders/2/drop', { st: 'today' });
+  await shop.hook({ MessageId: 'k3b', From: FROM, Body: '아까 건 취소하고 병어 2 서울시 가나구 다라로 12 302호로 보내 주세요' });
+  aiBy({ [KEY]: answer([order({ items: '병어 2', address: S302 })]) });
+  await shop.browser.post('/orders/read');
+  const x = (await rowsOf(shop)).find((r) => r.status !== 'drop' && r.items === '병어 2' && r.address === S302);
+  assert.ok(x);
+  const card = strip(cardById(await (await shop.browser.get('/orders')).text(), x.id));
+  assert.ok(card.includes('뺀 주문과 비슷함'), card);
+  assert.doesNotMatch(card, /같은 곳으로 보여요|받는 주소도 비슷해요/);
+  assert.match(card, /받는 주소는 달라요/); // 품목이 비슷한 뺀 줄(대전 병어)을 두고 적는다
+});
+
+test('확인 E1: 고치기 화면을 연 사이에 새 문자로 그 줄이 다시 읽혀 없어졌으면, 옛 고치기 화면과 빈칸 저장은 저장되지 않았다고 알리고 새 줄을 바꾸지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  await shop.hook({ MessageId: 'e1a', From: FROM, Body: '갈치 2 서울시 가나구 다라로 12 301호', Timestamp: new Date(Date.now() - 3600000).toISOString() });
+  aiBy({ [KEY]: answer([order({ address: '' })]) });
+  await shop.browser.post('/orders/read');
+  const form = await editForm(shop, 1); // 폰에서 고치기 화면을 열어 두었다
+  await shop.hook({ MessageId: 'e1b', From: FROM, Body: '입금했어요' });
+  aiBy({ [KEY]: answer([order({ items: '갈치 2마리', address: '' })]) });
+  await shop.browser.post('/orders/read'); // 다시 읽혀 줄 1이 줄 2로 바뀌었다
+  const r1 = await shop.browser.post('/orders/1/edit', { ...form, address: SEOUL });
+  const r2 = await shop.browser.post('/orders/1/edit', { only: 'blank', address: SEOUL, st: 'today' });
+  const locs = [r1, r2].map((r) => r.headers.get('location') || '');
+  assert.ok(locs.every((l) => l.includes('n=editgone')), locs.join(' / '));
+  assert.ok(strip(await (await shop.browser.get(locs[0])).text()).includes('고친 내용은 저장되지 않았어요'));
+  assert.equal((await rowsOf(shop)).find((r) => r.id === 2).address, '', '새 줄은 그대로다');
+});

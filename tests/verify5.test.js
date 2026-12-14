@@ -509,20 +509,26 @@ test('되살린 손 줄과 짝이던 AI 줄이 새 문자로 다시 읽힌 뒤 �
   assert.ok(blocked(shop), show(shop));
 });
 
-test('줄 자리 잇기: 이어받는 짝은 뺀 줄과의 짝뿐이다. 사장이 다른 주문으로 고친 살아 있는 줄과는 다시 읽을 때 지금 값으로 견준다', async () => {
-  const shop = newShop({ strictMarks: true });
-  receive(shop, sms('P1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
-  // 같은 읽기의 두 줄이 서로 같은 주문일 수 있다고 막혔다. 사장은 둘째 줄을 손님에게 물어 고등어 주문으로 고쳤다
-  const two = [order(), order({ items: '갈치 2마리' })];
-  await readAll(shop, NOON, fakeAI({ [KEY]: two }));
-  editRow(shop, 2, { items: '고등어 1' }, NOON);
-  receive(shop, sms('P2', '2026-12-14T10:00:00', '빨리 보내주세요'));
-  await readAll(shop, NOON, fakeAI({ [KEY]: two }));
-  // 고친 줄은 남고(처음 값이 같은 새 줄을 가져간다), 손대지 않은 첫 줄은 새 줄로 바뀐다.
-  // 새 줄(갈치 2)과 고친 줄(고등어 1)은 지금 값으로는 다른 주문이라, 바뀐 줄의 옛 짝을 물려받아 막지 않는다
-  const fresh = live(shop).find((r) => r.items === '갈치 2');
-  assert.ok(fresh && fresh.id > 2, show(shop));
-  assert.ok(!flagsOf(fresh).includes('maybe_same'), show(shop));
+// 아홉 번째 검증 뒤에 바뀌었다: 살아 있는 줄과의 짝도 이어받는다. 사장이 둘째 줄을 고쳤을 뿐 '다른 주문이에요'를 누르지 않았으면
+// 두 줄은 다시 읽기 전에도 '같은 주문일 수 있음'으로 막혀 있었다. 다시 읽혀 첫 줄이 새 줄로 바뀐다고 그 막힘이 말없이 풀리면,
+// 사장이 고친 줄이 같은 주문을 손님 문자대로 바로잡은 것일 때 같은 주문이 두 번 나갔다 (아홉 번째 검증 H1). 확인해 둔 짝은 이어받아 다시 묻지 않는다.
+test('줄 자리 잇기: 살아 있는 줄과의 짝도 이어받는다. 사장이 고치기만 한 줄과는 막힌 채로, "다른 주문이에요"로 확인한 줄과는 다시 묻지 않는다', async () => {
+  for (const sure of [false, true]) {
+    const shop = newShop({ strictMarks: true });
+    receive(shop, sms('P1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+    // 같은 읽기의 두 줄이 서로 같은 주문일 수 있다고 막혔다. 사장은 둘째 줄을 손님에게 물어 고등어 주문으로 고쳤다
+    const two = [order(), order({ items: '갈치 2마리' })];
+    await readAll(shop, NOON, fakeAI({ [KEY]: two }));
+    editRow(shop, 2, { items: '고등어 1' }, NOON);
+    assert.ok(flagsOf(shop.rows[1]).includes('maybe_same'), show(shop)); // 고치기만 해서는 짝이 풀리지 않는다
+    if (sure) assert.ok(dismissMark(shop, 2, 'maybe_same'), show(shop)); // '다른 주문이에요'
+    receive(shop, sms('P2', '2026-12-14T10:00:00', '빨리 보내주세요'));
+    await readAll(shop, NOON, fakeAI({ [KEY]: two }));
+    // 고친 줄은 남고(처음 값이 같은 새 줄을 가져간다), 손대지 않은 첫 줄은 새 줄로 바뀐다.
+    const fresh = live(shop).find((r) => r.items === '갈치 2');
+    assert.ok(fresh && fresh.id > 2, show(shop));
+    assert.equal(flagsOf(fresh).includes('maybe_same'), !sure, `${sure ? '확인한' : '풀리지 않은'} 짝\n  ${show(shop)}`);
+  }
 });
 
 test('같은 주문이 짝 없이 두 줄(칼치 2, 갈치 2)로 읽혀 하나를 뺀 뒤, 다시 읽기에서 AI가 뺀 줄의 글자로만 읽으면 주문이 말없이 사라지지 않는다 (무작위 누르기 씨앗 384)', async () => {
