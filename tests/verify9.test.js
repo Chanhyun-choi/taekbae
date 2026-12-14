@@ -151,6 +151,25 @@ test('H1 갈래: 비슷해서(처음 값이 달라서) 자리를 이은 새 줄�
   assert.ok(blocked(shop), show(shop));
 });
 
+test('H1 갈래: 짝을 따라가서(뺀 줄의 글자로 다시 읽혀) 자리를 이은 새 줄도 그 자리의 살아 있는 짝을 이어받아, 고친 줄과 막힌다', async () => {
+  // 같은 주문이 세 줄로 읽혔다. 사장은 셋째 줄을 겹쳐서 빼고, 첫 줄을 손님 문자대로 고쳤다(둘째 줄은 아직 보지 않았다).
+  // 사장이 '다시 읽기'를 눌렀는데(같은 문자를 다시 읽는다) AI가 뺀 셋째 줄의 글자로 한 줄만 적으면, 그 새 줄은 뺀 줄에서 짝을 따라가
+  // 버려지는 둘째 줄의 자리를 잇는다. 둘째 줄이 고친 첫 줄과 짝이던 것을 이어받지 않으면, 글자가 달라진 첫 줄과 새 줄이 표시 없이 둘 다 나간다.
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('T1', '2026-12-14T09:00:00', '갈치 2 부산시 마바구 사아로 7'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '생선 2', address: BUSAN }), order({ items: '생선 2', address: BUSAN }), order({ items: '생선 2마리', address: BUSAN })] }));
+  assert.ok(dropRow(shop, 3), show(shop));
+  editRow(shop, 1, { items: '갈치 2' }, NOON);
+  assert.ok(hasMark(shop.rows[1], 'maybe_same'), show(shop)); // 둘째 줄은 아직 첫 줄과 막혀 있다
+  rereadThread(shop, KEY, NOON);
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '생선 2마리', address: BUSAN })] }));
+  assert.equal(live(shop).length, 2, show(shop));
+  const fresh = live(shop).find((r) => r.id > 3);
+  assert.ok(fresh && hasMark(fresh, 'maybe_same') && fresh.pairs.some((p) => p[0] === 1), show(shop));
+  assert.ok(!hasMark(fresh, 'maybe_dropped'), show(shop)); // 짝을 따라가 이은 자리라, 겹쳐서 뺀 셋째 줄과는 견주지 않는다
+  assert.ok(blocked(shop), show(shop));
+});
+
 test('흡수를 풀지 않아도 같다: 같은 주문 두 줄 가운데 한 줄을 고친 뒤 다시 읽혀 또 두 줄로 나오면, 둘째 줄의 자리를 이은 새 줄이 고친 줄과 막힌다', async () => {
   const shop = newShop({ strictMarks: true });
   receive(shop, sms('W1', '2026-12-14T09:00:00', '갈치 2 부산시 마바구 사아로 7'));
@@ -270,4 +289,21 @@ test('짝의 상대 줄을 빼도 다른 짝으로 여전히 막혀 있는 줄�
   assert.deepEqual(held.map((x) => x.id), [2, 3], show(shop));
   dropRow(shop, 1);
   assert.deepEqual(twinsFreed(held).map((x) => x.id), [2], show(shop)); // 셋째 줄은 둘째 줄과 여전히 막혀 있다
+});
+
+test('뺀 주문과 비슷하다던 짝("d")은 빼기 알림에 넣지 않는다: 되살렸던 줄을 다시 빼면 상대 줄은 "뺀 주문과 비슷함"으로 다시 막힌다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('U1', '2026-12-14T09:00:00', '갈치 2 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  dropRow(shop, 1); // 사장이 뺐다 (취소라고 들었다)
+  receive(shop, sms('U2', '2026-12-14T10:00:00', '갈치 꼭 보내주세요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '갈치 2마리' })] }));
+  const fresh = live(shop)[0];
+  assert.ok(fresh && hasMark(fresh, 'maybe_dropped') && fresh.pairs.some((p) => p[0] === 1 && p[1] === 'd'), show(shop));
+  assert.ok(restoreRow(shop, 1, NOON), show(shop)); // 잘못 뺐다고 보고 되살렸다
+  assert.ok(hasMark(fresh, 'maybe_same'), show(shop));
+  const held = twinsHeldBy(shop, 1);
+  assert.deepEqual(held.map((x) => x.id), [], show(shop)); // 'd' 짝은 빼도 풀리지 않는다 ('뺀 주문과 비슷함'으로 돌아간다)
+  dropRow(shop, 1);
+  assert.ok(hasMark(fresh, 'maybe_dropped'), show(shop));
 });

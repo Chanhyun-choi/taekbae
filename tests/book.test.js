@@ -800,6 +800,11 @@ test('아홉 번째 검증 A1: 괄호 안이 라이더, 기사님, 대행인 "�
   tables.forEach((rows) => { const got = v6read(rows); assert.ok(v9ok(got, true), `${rows[0].join(' | ')}: ${got}`); });
   // 괄호 안이 곳('회사')이면 받는 곳의 칸 그대로다
   assert.ok(v9ok(v6read([['이름', '연락처', '배송지(회사)'], [R.name, R.phone, R.addr]]), true));
+  // 괄호 안이 누구인지 모르는 사람(지인, 대표자, 추천인)이어도 그 사람의 칸이다. 받는 곳의 말이 붙었다고 받는 분 번호로 고르지 않는다
+  for (const w of ['지인', '대표자', '추천인']) {
+    const rows = [['받는분', '연락처', '주소', `배달 연락처(${w})`], [R.name, R.phone, R.addr, D.phone]];
+    const got = v6read(rows); assert.ok(v9ok(got, false), `${rows[0].join(' | ')}: ${got}`);
+  }
 });
 
 test('아홉 번째 검증 A2: 받는 쪽 묶음("배달 정보") 안에 기사 칸이 있으면 그 묶음의 연락처를 받는 분 번호로 고르지 않는다', () => {
@@ -828,6 +833,11 @@ test('아홉 번째 검증 A3: 출고지, 반송지, 택배사, 주문한 사람
     [['전화번호', '반송지', '도로명주소', '휴대폰', '성함', '주소', '배송메모'], [T.phone, T.name, '대구시 가나구 마바로 3', R.phone, R.name, R.addr, '문 앞']],
   ];
   tables.forEach((rows) => { const got = v6read(rows); assert.ok(v9ok(got, false), `${rows[0].join(' | ')}: ${got}`); });
+  // 출고지에서 시작된 짐작은 새 사람의 이름 칸('성명')에서 끝난다. 그 뒤에 기사 칸 때문에 다시 보내는 쪽으로 짐작되어도
+  // 출고지 때문에 끊긴 짐작으로 치지 않고, 성명의 칸을 받는 분 것으로 읽는다
+  const D = V9D;
+  const after = [['출고지', '성명', '연락처', '주소', '배송기사', '연락처'], [T.name, R.name, R.phone, R.addr, D.name, D.phone]];
+  assert.ok(v9ok(v6read(after), true), v6read(after));
   // 받는 분 이름 바로 뒤의 칸은 그대로 받는 분의 것이다 (앞의 연락처는 주문한 사람의 것)
   assert.ok(v9ok(v6read([['주문번호', '연락처', '받는분', '연락처 ※필수', '주소'], ['1', S.phone, R.name, R.phone, R.addr]]), true));
   assert.ok(v9ok(v6read([['받는 사람', '연락처', '주소', '주문한 사람', '연락처'], [R.name, R.phone, R.addr, S.name, S.phone]]), true));
