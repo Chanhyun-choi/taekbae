@@ -117,3 +117,14 @@ test('이름이 비슷한 다른 꼬리표를 칸이나 글로 잘못 읽지 않
   });
   assert.deepEqual((await readXlsx(file))[0], [[' 갈치 ', '', '7'], [], ['대하']]);
 });
+
+test('칸이 많은 주문 파일도 뒤쪽 칸까지 읽는다 (오픈마켓 파일은 칸이 70개를 넘기도 한다. 12-14 다섯 번째 검증)', async () => {
+  // 1줄의 100번째 칸(CV1)에 받는 분 주소 제목, 2줄의 같은 자리에 주소
+  const sheets = await readXlsx(sheetFile(
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>수취인명</t></is></c><c r="CV1" t="inlineStr"><is><t>수취인 주소</t></is></c></row>'
+    + '<row r="2"><c r="A2" t="inlineStr"><is><t>김영희</t></is></c><c r="CV2" t="inlineStr"><is><t>서울시 가나구 다라로 12</t></is></c></row>',
+  ));
+  assert.equal(sheets[0][0][99], '수취인 주소');
+  assert.equal(sheets[0][1][99], '서울시 가나구 다라로 12');
+  assert.equal(sheets[0][0].length, 100);
+});

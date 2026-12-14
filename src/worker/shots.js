@@ -132,6 +132,25 @@ export async function restoreShots(env, shopId, id, files) {
   return ordered;
 }
 
+// 다른 날 올린 같은 캡처(사진 지문이 모두 같은 묶음)가 아직 정리되지 않고 읽지 못하고 있으면 그 캡처의 { id, key }를 돌려준다. 없으면 null.
+// 캡처의 이름표에는 올린 날이 들어 있어서, "다시 올려 주세요"라는 안내를 보고 다음 날 올리면 새 캡처로 들어가 버렸다.
+// 그러면 옛 캡처는 계속 "다시 올려 주세요"로 마감을 막는다 (12-14 다섯 번째 검증). 그런 캡처를 찾아 되살리는 데 쓴다.
+export async function failedShotOf(env, shopId, files) {
+  const rows = (await env.DB.prepare(`SELECT m.id, m.from_no AS key, md.url FROM messages m
+    JOIN reads r ON r.shop_id = m.shop_id AND r.thread_key = m.from_no
+    JOIN media md ON md.shop_id = m.shop_id AND md.message_id = m.id
+    WHERE m.shop_id = ? AND m.type = 'shot' AND m.settled = 0 AND r.failed != ''`).bind(shopId).all()).results;
+  const want = files.map((f) => f.hash).sort().join('\n');
+  const byId = new Map();
+  for (const r of rows) {
+    const g = byId.get(r.id) || { id: r.id, key: r.key, hashes: [] };
+    g.hashes.push(r.url); // 캡처의 사진 줄에는 주소 자리에 사진 지문을 적어 둔다
+    byId.set(r.id, g);
+  }
+  for (const g of byId.values()) if (g.hashes.sort().join('\n') === want) return { id: g.id, key: g.key };
+  return null;
+}
+
 // 바이트를 AI에게 보낼 글자(base64)로 바꾼다. 한꺼번에 바꾸면 큰 사진에서 멈추므로 조금씩 나눠 바꾼다.
 export function base64Of(bytes) {
   let bin = '';

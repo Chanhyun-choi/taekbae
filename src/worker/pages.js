@@ -114,6 +114,8 @@ function healthNotice(shop, now) {
   if (shop.last_sync_at && now - shop.last_sync_at > 40 * 60 * 1000) return `<p class="notice">통신 업체의 문자 목록과 맞춰 본 지 오래됐어요(${esc(whenLabel(shop.last_sync_at))}). 빠진 문자가 있을 수 있어요. ${where}</p>`;
   // 최근 문자가 너무 많아 업체 목록을 끝까지 맞춰 보지 못했다 (한 번에 500건까지 본다). 맨 아래 작은 글에만 두지 않고 여기서도 알린다 (12-14 네 번째 검증)
   if (/끝까지 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">최근 문자가 많아서 통신 업체의 문자 목록과 끝까지 맞춰 보지 못했어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  // 업체 목록에 이 프로그램이 알아보지 못한 모양의 문자가 있었다 (업체가 목록의 모양을 바꿨을 수 있다. 12-14 다섯 번째 검증)
+  if (/알아보지 못한 문자/.test(shop.last_sync_note || '')) return `<p class="notice">통신 업체의 문자 목록에 이 프로그램이 알아보지 못한 문자가 있어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
   return '';
 }
 

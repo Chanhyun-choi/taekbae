@@ -10,7 +10,7 @@ export class XlsxError extends Error {}
 const MAX_PART = 8 * 1024 * 1024; // 풀어낸 조각 하나의 크기 한도 (작게 눌러 둔 아주 큰 파일로 서버를 멈추게 하는 것을 막는다)
 const MAX_SHEETS = 10;            // 읽는 시트 수
 const MAX_ROWS = 20000;           // 시트 하나에서 읽는 줄 수
-const MAX_COLS = 60;              // 한 줄에서 읽는 칸 수
+const MAX_COLS = 200;             // 한 줄에서 읽는 칸 수 (오픈마켓의 주문 파일은 칸이 70개를 넘기도 한다. 받는 분의 칸이 뒤쪽에 있어도 읽게. 12-14 다섯 번째 검증)
 
 /* ---------- zip 풀기 ---------- */
 

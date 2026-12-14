@@ -19,7 +19,7 @@ import { mutate, loadShop } from './store.js';
 import { readPending, hasAI } from './reader.js';
 import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js';
 import { storeMessages } from './db.js';
-import { shotsOf, shotIdOf, putShots, restoreShots } from './shots.js';
+import { shotsOf, shotIdOf, putShots, restoreShots, failedShotOf } from './shots.js';
 import { messagePage } from './pages.js';
 import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, shownTag, pasteIdOf, memoryOf, fillFromBook, noticeOf, unreadRowsOf } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
@@ -338,12 +338,15 @@ export async function handleOrders(request, env, url, session, now) {
   if (path === '/orders/shots' && post) {
     const got = await shotsOf(request);
     if (got.error) return back(`?n=${got.error}`);
-    const { id, key } = await shotIdOf(got.files, now);
+    let { id, key } = await shotIdOf(got.files, now);
+    // 다른 날 올린 같은 캡처가 읽지 못하고 남아 있으면 새 캡처로 넣지 않고 그 캡처로 본다 (아래에서 사진이 없으면 되살린다. 12-14 다섯 번째 검증)
+    const twin = await failedShotOf(env, shopId, got.files);
+    if (twin) ({ id, key } = twin);
     // 같은 날 같은 사진 묶음은 한 번만 들어간다.
     // 문자와 사진 줄을 먼저 쌓고, 들어간 쪽만 사진을 보관소에 둔다. 단추를 두 번 누르거나 두 기기에서 같이 올려도 한 쪽만 들어간다.
     // (전에는 사진을 먼저 뒀다. 그러면 같은 사진을 순서만 바꿔 같이 올린 두 요청이 같은 자리에 서로 다른 사진을 덮어써서
     //  한 장이 빠질 수 있었고, 문자를 쌓다 실패하면 지워지지 않는 주인 없는 사진이 남았다. 12-14 검증에서 찾음)
-    const stored = await storeMessages(env, shopId, [{
+    const stored = twin ? [] : await storeMessages(env, shopId, [{
       id, from: key, to: '', type: 'shot', body: '', media: [], at: now, source: 'shot',
       files: got.files.map((f) => ({ type: f.type, size: f.bytes.byteLength, hash: f.hash })),
     }], now);
@@ -370,9 +373,12 @@ export async function handleOrders(request, env, url, session, now) {
     if (!res) return notFound();
     if (res.nokey || res.badkey) return back(readNote(res), '#first');
     if (!res.read) {
-      // 두 기기에서 같은 캡처를 같이 올렸으면 먼저 온 쪽이 이미 읽었다. 읽지 못했다고 알리지 않는다 (12-14 네 번째 검증)
-      const last = await env.DB.prepare('SELECT failed FROM reads WHERE shop_id = ? AND thread_key = ?').bind(shopId, key).first();
-      return last && !last.failed ? back('?n=shots') : back('?n=shotfail', '#first');
+      // 두 기기에서 같은 캡처를 같이 올렸으면 먼저 온 쪽이 이미 읽었다. 읽지 못했다고 알리지 않는다 (12-14 네 번째 검증).
+      // 먼저 온 쪽이 주문을 하나도 찾지 못했으면 이쪽도 "주문을 찾지 못했어요"로 알린다 ("읽었어요"라고만 하면 주문이 들어간 줄 안다. 12-14 다섯 번째 검증)
+      const last = await env.DB.prepare(`SELECT r.failed, (SELECT COUNT(*) FROM orders o WHERE o.shop_id = r.shop_id AND o.status != 'drop'
+        AND json_extract(o.data, '$.threadKey') = r.thread_key) AS n FROM reads r WHERE r.shop_id = ? AND r.thread_key = ?`).bind(shopId, key).first();
+      if (!last || last.failed) return back('?n=shotfail', '#first');
+      return last.n ? back('?n=shots') : back('?n=shotnone', `#t${key}`);
     }
     return res.rows ? back('?n=shots') : back('?n=shotnone', `#t${key}`);
   }
