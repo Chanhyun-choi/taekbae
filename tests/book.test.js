@@ -409,3 +409,30 @@ test('칸 고르기의 가장자리 넷 (네 번째 검증에서 일부러 망�
   // 제목 줄이 없는 표: 셋째 칸이 전화번호여도 넷째 칸이 주소처럼 길지 않으면 우리 양식으로 넘겨짚지 않는다
   assert.equal(findBookColumns([['갈치', '김영희', '010-0000-0201', '12', '1']]), null);
 });
+
+test('칸 고르기의 가장자리 (네 번째 검증을 반영한 코드를 일부러 망가뜨려도 시험이 못 잡던 자리)', () => {
+  // '받을분'은 받는 분이라고 적힌 칸이다. 누구 것인지 안 적힌 이름 칸이 같이 있어도 받을분의 칸을 고른다.
+  assert.deepEqual(findBookColumns([['받을분', '받을분 연락처', '받을분 주소', '이름', '연락처']]), { head: 0, phone: 1, addr: 2, name: 0 });
+  assert.deepEqual(findBookColumns([['이름', '연락처', '받을분', '받을분 연락처', '받을분 주소']]), { head: 0, phone: 3, addr: 4, name: 2 });
+  // 누구인지 적힌 낱말이 둘 있어도 숫자가 든 칸이나 긴 칸의 줄은 묶음 제목이 아니다 (큰 제목, 안내 글)
+  for (const above of [['보낸 날 12/1', '', '받는 곳 3건'], ['보내는분(1)', '받는분(2)'], ['보내는 분은 가나수산입니다 확인 바랍니다', '받는분 목록입니다 꼭 확인해 주세요']]) {
+    assert.deepEqual(findBookColumns([above, ['이름', '연락처', '주소']]), { head: 1, phone: 1, addr: 2, name: 0 }, above.join('|'));
+  }
+  // 한 글자짜리 상세주소는 주소 끝과 같아 보여도 붙인다 (우연히 같은 것일 수 있다. 덜 붙여 집을 잃느니 한 번 더 적는다)
+  const head = ['수령인', '수령인 휴대전화', '수령인 주소(전체)', '수령인 상세 주소'];
+  assert.equal(readBook([head, ['김영희', '010-0000-0201', '서울시 가나구 다라로 1', '1']])['01000000201'][0].address, '서울시 가나구 다라로 1 1');
+  // 같은 주소가 더 최근 파일에 나오면 이름도 그 파일의 것으로 바꾼다
+  const e = (name, date) => ({ name, phone: '010-0000-0201', address: TAKER[2], date });
+  assert.deepEqual(mergeEntries(mergeEntries(undefined, [e('김영희', '2026-06-01')]), [e('김영희(딸)', '2026-12-01')]).map((x) => [x.name, x.date]), [['김영희(딸)', '2026-12-01']]);
+});
+
+test('배송 메세지 칸은 주소 칸 앞에 있어도 주소로 고르지 않는다 (메시지와 메세지 둘 다)', () => {
+  assert.deepEqual(findBookColumns([['받는분', '받는분전화', '배송지메세지', '받는분주소']]), { head: 0, phone: 1, addr: 3, name: 0 });
+  assert.deepEqual(findBookColumns([['받는분', '받는분전화', '배송지메시지', '받는분주소']]), { head: 0, phone: 1, addr: 3, name: 0 });
+});
+
+test('발신인, 발송인의 연락처는 받는 분 번호로 고르지 않는다 (이름 칸이 하나 더 있는 표)', () => {
+  for (const who of ['발신인', '발신자', '발송인', '발송자']) {
+    assert.deepEqual(findBookColumns([[who, '연락처', '이름', '전화', '주소']]), { head: 0, phone: 3, addr: 4, name: 2 }, who);
+  }
+});

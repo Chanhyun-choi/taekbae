@@ -306,6 +306,8 @@ test('같은 곳인지 견주는 규칙: 끝자리만 다른 호수, 짧은 글�
   const row = (o) => ({ items: '갈치 2', name: '김영희', phone: '', address: '서울시 가나구 다라로 12 301호', shipDate: '', ...o });
   assert.equal(maybeTwice(row({ shipDate: '2026-12-16' }), row({ shipDate: '2026-12-18' }), '2026-12-14'), false);
   assert.equal(maybeTwice(row({ shipDate: '2026-12-10' }), row({}), '2026-12-14'), true);
+  // 둘 다 지난 날짜면 날짜가 서로 달라도 둘 다 '오늘'이다 (AI가 지난 날짜를 적은 줄에는 따로 '출고일 확인 필요'가 붙는다)
+  assert.equal(maybeTwice(row({ shipDate: '2026-12-10' }), row({ shipDate: '2026-12-12' }), '2026-12-14'), true);
 });
 
 test('채점에 쓰는 줄에도 다른 겹침 표시와 함께 같은 읽기의 짝 표시가 붙는다', async () => {
@@ -419,4 +421,101 @@ test('긴 알림은 받을 때 뒤쪽을 덜어 내서, 이어 둘 때 첫머리
   receive(shop, sms('X3', '2026-12-14T12:00:00', '다'));
   await readAll(shop, NOON + 3, fakeAI({ [KEY]: [] }));
   assert.ok(shop.reads[KEY].carry.includes('환불 요청') && shop.reads[KEY].carry.includes('교환 요청'), shop.reads[KEY].carry.slice(0, 20));
+});
+
+/* ---------- 9. 일부러 망가뜨려 본 뒤 더한 것 (12-14) ---------- */
+// 반영한 코드를 한 줄씩 틀리게 바꿔 봤을 때 위 시험이 잡지 못한 자리들이다.
+
+test('"새 주문이에요"는 빠진 줄과의 같은 주문 짝(s)까지 지우지 않는다: 그 줄을 되살리면 두 줄이 다시 서로 막는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2'));
+  receive(shop, sms('A2', '2026-12-14T10:01:00', '갈치 2'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
+  dropRow(shop, 2);
+  receive(shop, sms('A3', '2026-12-14T11:00:00', '입금했어요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
+  const [a, b] = shop.rows.filter((r) => r.id > 2);
+  dropRow(shop, a.id);                        // 두 번 읽힌 쪽을 뺐다
+  assert.deepEqual(blockingOf(b), ['maybe_dropped'], show(shop));
+  dismissMark(shop, b.id, 'maybe_dropped');   // 남은 줄은 새 주문이라고 확인했다
+  restoreRow(shop, a.id, NOON);               // 뺀 줄을 잘못 되살렸다
+  assert.ok(blockingOf(b).includes('maybe_same'), show(shop));
+});
+
+test('뺐다 되살린 줄과 나중에 되살린 줄이 짝지어지면, 앞의 줄을 다시 뺐을 때 "뺀 주문과 비슷함"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  dropRow(shop, 1);
+  const h = addRow(shop, { items: '갈치 2', ...FULL }, NOON); // 뺀 줄이 있는 사이에 손으로 넣어서 짝이 없다
+  dropRow(shop, h.id);
+  restoreRow(shop, 1, NOON);                  // 취소했던 주문을 되살렸다 (짝지을 살아 있는 줄이 없다)
+  restoreRow(shop, h.id, NOON);               // 손으로 넣은 줄도 되살렸다: 되살린 첫 줄과 짝이 된다
+  assert.ok(blockingOf(h).includes('maybe_same'), show(shop));
+  dropRow(shop, 1);                           // 첫 줄은 역시 취소였다
+  assert.deepEqual(blockingOf(h), ['maybe_dropped'], show(shop));
+});
+
+test('새로 읽힌 줄이 받아 둔 줄 둘과 같은 주문일 수 있으면 둘 다 짝으로 적는다: 하나를 빼도 막힌다', async () => {
+  const shop = newShop({ strictMarks: true });
+  const x = addRow(shop, { items: '갈치 2', ...FULL }, NOON);
+  const y = addRow(shop, { items: '갈치 2', ...FULL }, NOON);
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  const r = shop.rows.find((z) => z.source === 'ai');
+  assert.deepEqual(r.pairs.map((p) => p[0]).sort(), [x.id, y.id].sort(), show(shop));
+  dropRow(shop, x.id);
+  assert.ok(blockingOf(r).includes('maybe_same'), show(shop));
+  assert.ok(blocked(shop));
+});
+
+test('넣는 화면을 연 뒤에 읽혀 되살린 AI 줄과 짝지은 손 줄은, 그 AI 줄을 다시 빼면 "뺀 주문과 비슷함"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '대하 1키로 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [] }));
+  const seen = sigOf(T(shop));
+  const readAt = shop.readNo;
+  rereadThread(shop, KEY, NOON + 1);
+  await readAll(shop, NOON + 1, fakeAI({ [KEY]: [order({ items: '대하 1kg' })] }));
+  dropRow(shop, 1); restoreRow(shop, 1, NOON + 1); // 다른 기기에서 뺐다가 되살렸다
+  const h = addRow(shop, { threadKey: KEY, items: '새우 1', ...FULL, seen, wasOpen: false, readAt }, NOON + 2);
+  assert.deepEqual(blockingOf(h), ['maybe_same'], show(shop));
+  dropRow(shop, 1);
+  assert.deepEqual(blockingOf(h), ['maybe_dropped'], show(shop));
+});
+
+test('뺐다 되살린 줄과 같은 주문을 손으로 넣으면, 그 줄을 다시 뺐을 때 "뺀 주문과 비슷함"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  dropRow(shop, 1); restoreRow(shop, 1, NOON);
+  const h = addRow(shop, { items: '갈치 2', ...FULL }, NOON);
+  assert.deepEqual(blockingOf(h), ['maybe_same'], show(shop));
+  dropRow(shop, 1);
+  assert.deepEqual(blockingOf(h), ['maybe_dropped'], show(shop));
+});
+
+test('한 문자에서 두 곳으로 보내는 같은 품목 가운데 하나를 뺐다 되살려도 겹친다고 막지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2씩 서울 우리집이랑 부산 언니네로요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order({ recipient_name: '김영순', address: '부산시 마바구 사아로 7' })] }));
+  assert.deepEqual(shop.rows.map(blockingOf), [[], []]);
+  dropRow(shop, 2); restoreRow(shop, 2, NOON);
+  assert.deepEqual(wouldSend(shop), ['갈치 2', '갈치 2'], show(shop));
+});
+
+test('캡처 묶음 하나에 든 두 손님의 같은 품목은, 한쪽을 고친 뒤 다시 읽혀도 같은 손님의 주문으로 보지 않는다', async () => {
+  // 붙여 넣은 글과 캡처의 묶음 이름표는 손님 번호가 아니다. 같은 묶음이라는 것만으로 짝지으면 다른 손님의 주문이 막힌다.
+  const shop = newShop({ strictMarks: true });
+  receive(shop, shot('shot-1', '2026-12-14T10:00:00', 1));
+  const other = order({ recipient_name: '박철수', recipient_phone: '010-0000-0002', address: '부산시 마바구 사아로 7' });
+  const ai = fakeAI({ [SHOT]: [order(), other] });
+  await readAll(shop, NOON, ai);
+  editRow(shop, 1, { name: '김영희님' }, NOON); // 사람이 손댄 줄은 다시 읽어도 남는다
+  rereadThread(shop, SHOT, NOON + 1);
+  await readAll(shop, NOON + 1, ai);
+  const park = shop.rows.find((r) => r.status !== 'drop' && r.name === '박철수');
+  assert.ok(park, show(shop));
+  assert.deepEqual(blockingOf(park), [], show(shop));
+  assert.deepEqual(wouldSend(shop, NOON + 1), ['갈치 2', '갈치 2'], show(shop));
 });

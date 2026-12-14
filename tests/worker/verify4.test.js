@@ -169,6 +169,20 @@ test('읽지 못한 문자를 보며 넣는 사이에 AI가 읽고 다른 기기
   assert.equal(canClose(page), false);
 });
 
+test('주문이 없다고 읽힌 문자를 보며 넣는 사이에 다른 기기에서 "다시 읽기"로 주문이 읽혔으면(문자는 그대로), 넣은 주문이 빨간 표시로 막힌다', opts, async () => {
+  // 문자가 그대로라 '어느 문자까지 보고 넣었는지'로는 알 수 없다. 넣는 화면이 실은 읽기 번호로 알아본다.
+  const shop = await shopWith([{ MessageId: 'wa1', From: FROM, Body: '대하 1키로 김영희 서울시 가나구 다라로 12 301호' }], { [KEY]: answer([]) });
+  const hidden = await shop.openAdd(KEY);
+  assert.equal('tag' in hidden, false, '읽힌 문자라 넣으면서 끝낼 문자가 없다');
+  aiBy({ [KEY]: answer([order({ items: '대하 1kg' })]) });
+  assert.equal((await shop.browser.post('/orders/thread/reread', { key: KEY })).status, 303); // 다른 기기에서 다시 읽기 (누르면 바로 읽는다)
+  const back = loc(await shop.browser.post('/orders/new', { ...hidden, items: '새우 1', ...full }));
+  assert.equal(back, '/orders?n=addedtwin#r2', await marksOf(shop));
+  const page = await text(await shop.browser.get(back.split('#')[0]));
+  assert.deepEqual(twinLinks(rowCard(page, 2)), [1]);
+  assert.equal(canClose(page), false, await marksOf(shop));
+});
+
 /* ---------- 되살렸다 다시 빼기 ---------- */
 
 test('뺀 줄을 잘못 되살렸다 다시 빼는 사이에 새 문자가 읽혀도 "뺀 주문과 비슷함"이 돌아와 취소된 주문이 나가지 않는다', opts, async () => {
