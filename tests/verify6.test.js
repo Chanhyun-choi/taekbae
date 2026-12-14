@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, rereadThread, threadsOf, addRow, sigOf } from '../src/core/shop.js';
+import { newShop, receive, readAll, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, rereadThread, threadsOf, addRow, sigOf, receivePaste } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
 import { extractResult } from '../src/core/read.js';
 import { sameSpot } from '../src/core/dedupe.js';
@@ -114,6 +114,37 @@ test('1e. 같은 품목을 같은 곳으로 두 번 주문하고 하나를 취�
   assert.deepEqual(wouldSend(shop), ['병어 2마리']);
 });
 
+// 아래 둘은 일부러 망가뜨리기에서 시험이 못 잡은 자리를 잡으려고 더했다 (12-14).
+test('1f. 다른 글자로 다시 읽혀 자리를 이은 줄이 있으면, 취소로 뺀 다른 주문을 그대로 다시 읽은 줄은 넣지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2, 고등어 3 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order({ items: '고등어 3' })] }));
+  dropRow(shop, 2); // 손님이 전화로 고등어를 취소했다
+  assert.deepEqual(wouldSend(shop), ['갈치 2']);
+  rereadThread(shop, KEY, NOON); // 같은 문자를 한 번 더 읽는다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '갈치 2마리' }), order({ items: '고등어 3' })] }));
+  // 갈치는 다른 글자로 읽혀 지난 갈치 줄의 자리를 이었다. 남은 자리가 없으니 고등어는 뺀 줄 그대로 다시 읽은 것이라 넣지 않는다
+  // (이은 자리를 지우지 않고 남겨 두면, 고등어 줄이 '자리를 이을 줄이 남았다'고 보고 들어와 사장이 한 번 더 빼야 한다)
+  assert.equal(live(shop).length, 1, show(shop));
+  assert.deepEqual(wouldSend(shop), ['갈치 2마리'], show(shop));
+});
+
+test('1g. 사장이 손댄 줄이 가져간 새 줄은 자리 다툼에 끼지 않는다 (남은 줄이 겹쳐서 뺀 줄과 견줘지지 않게)', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order(), order()] })); // 같은 주문을 세 줄로 읽었다
+  holdRow(shop, 1, ''); // 첫 줄은 사장이 손댔다 (맡아 둠)
+  dropRow(shop, 3); // 셋째 줄은 겹쳐서 뺐다
+  rereadThread(shop, KEY, NOON);
+  // 첫 줄은 그대로 읽혀 손댄 첫 줄이 가져가고, 둘째 줄은 다른 글자로 읽혔다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order({ items: '갈치 2마리' })] }));
+  const fresh = live(shop).filter((r) => r.id > 3);
+  assert.equal(fresh.length, 1, show(shop));
+  // 새 줄은 둘째 줄의 자리를 이었다. 겹쳐서 뺀 셋째 줄과 '뺀 주문과 비슷함'으로 견주지 않는다 (첫 줄과는 여전히 같은 주문일 수 있다)
+  assert.equal(hasMark(fresh[0], 'maybe_dropped'), false, show(shop));
+  assert.ok(hasMark(fresh[0], 'maybe_same'), show(shop));
+});
+
 /* ---------- 2. 넣는 화면을 연 사이에 겹쳐서 뺀 AI 줄은 '뺀 주문과 비슷함'의 상대가 아니다 ---------- */
 
 test('2a. 넣는 사이에 같은 주문이 두 줄로 읽혀 하나가 빠졌으면, 손 줄은 그 줄과 "같은 주문일 수 있음"으로만 짝짓는다', async () => {
@@ -142,6 +173,75 @@ test('2b. 넣는 사이에 읽힌 다른 품목의 줄을 취소로 뺐으면, �
   dropRow(shop, 2); // 고등어는 전화로 취소
   const hand = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, seen, readAt }, NOON);
   assert.deepEqual(hand.pairs, [[1, 's'], [2, 'd']], show(shop));
+});
+
+// 아래 둘은 일부러 망가뜨리기에서 시험이 못 잡은 자리를 잡으려고 더했다 (12-14).
+// 두 기기에서 같은 손님의 넣는 화면을 열어 두고, 그사이 AI가 그 손님을 읽은 가게
+async function twoHandForms() {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  receive(shop, sms('A2', '2026-12-14T09:01:00', '고등어 3도요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: new Error('거절') }));
+  const form = { seen: sigOf(T(shop)), readAt: shop.readNo }; // 폰과 PC에서 넣는 화면을 열었다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order({ items: '고등어 3' })] }));
+  return { shop, form };
+}
+
+test('2c. 손 줄과 짝지어졌어도 품목이 다른 뺀 줄은 겹쳐서 뺀 줄이 아니다 (다른 기기에서 넣는 취소 주문이 표시 없이 나가지 않게)', async () => {
+  const { shop, form } = await twoHandForms();
+  const h1 = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, ...form }, NOON); // 폰에서 갈치를 넣었다
+  assert.deepEqual(h1.pairs, [[1, 's'], [2, 's']], show(shop));
+  dropRow(shop, 1); // 갈치 AI 줄은 손 줄과 같은 주문이라 뺐다
+  dropRow(shop, 2); // 고등어는 손님이 전화로 취소했다
+  assert.deepEqual(wouldSend(shop), ['갈치 2']);
+  // PC에서는 취소를 모른 채 문자를 보고 고등어를 넣는다
+  const h2 = addRow(shop, { threadKey: KEY, items: '고등어 3', ...FULL, ...form }, NOON);
+  assert.ok(h2.pairs.some((p) => p[0] === 2 && p[1] === 'd'), `취소한 고등어와 '뺀 주문과 비슷함'이어야 한다: ${show(shop)}`);
+  assert.ok(blocked(shop), `취소한 주문이 표시 없이 나간다: ${JSON.stringify(wouldSend(shop))} / ${show(shop)}`);
+});
+
+test('2d. 뺀 AI 줄을 살아 있는 손 줄이 짝으로 적고 있으면(손 줄 쪽에만 적힌 짝), 겹쳐서 뺀 줄로 본다', async () => {
+  const { shop, form } = await twoHandForms();
+  dropRow(shop, 2); // 고등어는 손님이 전화로 취소했다
+  const h1 = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, ...form }, NOON); // 폰에서 갈치를 넣었다
+  assert.deepEqual(h1.pairs, [[1, 's'], [2, 'd']], show(shop));
+  dropRow(shop, 1); // 갈치 AI 줄은 손 줄과 같은 주문이라 뺐다 (짝은 손 줄 쪽에만 적혀 있다)
+  assert.deepEqual(shop.rows.find((r) => r.id === 1).pairs || [], [], show(shop));
+  // PC에서도 갈치를 넣는다. 그 AI 줄은 폰의 손 줄과 겹쳐서 뺀 것이라 '같은 주문일 수 있음'이다
+  const h2 = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, ...form }, NOON);
+  assert.ok(h2.pairs.some((p) => p[0] === 1 && p[1] === 's'), show(shop));
+});
+
+test('2e. 겹쳐서 뺀 줄은 뺀 줄을 거쳐서라도 살아 있는 같은 주문에 닿으면 겹쳐서 뺀 줄로 본다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: new Error('거절') }));
+  const pcForm = { seen: sigOf(T(shop)), readAt: shop.readNo }; // PC에서 넣는 화면을 열었다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] })); // 같은 주문을 두 줄로 읽었다
+  dropRow(shop, 2); // 폰에서 겹친 둘째 줄을 뺐다 (둘째 줄은 첫 줄과 짝)
+  // 폰에서 넣는 화면을 새로 열어 갈치를 넣었다 (이 손 줄은 살아 있는 첫 줄과만 짝짓는다)
+  const h1 = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, seen: sigOf(T(shop)), readAt: shop.readNo }, NOON);
+  assert.deepEqual(h1.pairs, [[1, 's']], show(shop));
+  dropRow(shop, 1); // 첫 줄은 손 줄과 같은 주문이라 뺐다
+  // PC에서도 갈치를 넣는다. 둘째 줄은 첫 줄(뺀 줄)을 거쳐 살아 있는 폰의 손 줄에 닿으니 겹쳐서 뺀 줄이다
+  const h2 = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, ...pcForm }, NOON);
+  assert.ok(h2.pairs.some((p) => p[0] === 2 && p[1] === 's'), show(shop));
+  assert.equal(hasMark(h2, 'maybe_dropped'), false, show(shop));
+});
+
+test('2f. 다른 묶음(붙여 넣은 글)의 살아 있는 줄과 짝이던 뺀 줄은 겹쳐서 뺀 줄로 넘겨짚지 않는다 (막는 쪽)', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: new Error('거절') }));
+  const form = { seen: sigOf(T(shop)), readAt: shop.readNo };
+  const talk = receivePaste(shop, '김영희 오전 9:05\n갈치 2 서울시 가나구 다라로 12 301호', NOON);
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()], [talk.key]: [order()] }));
+  const smsRow = shop.rows.find((r) => r.threadKey === KEY);
+  const pasteRow = shop.rows.find((r) => r.threadKey === talk.key);
+  assert.ok(hasMark(smsRow, 'maybe_same') || hasMark(pasteRow, 'maybe_same'), show(shop));
+  dropRow(shop, smsRow.id); // 문자 쪽 줄을 뺐다
+  const hand = addRow(shop, { threadKey: KEY, items: '갈치 2', ...FULL, ...form }, NOON);
+  assert.ok(hand.pairs.some((p) => p[0] === smsRow.id && p[1] === 'd'), show(shop));
 });
 
 /* ---------- 3. 고치거나 채운 줄도 뺀 줄과 다시 견준다 ---------- */
