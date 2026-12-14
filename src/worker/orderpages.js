@@ -6,7 +6,7 @@ import { FLAG, flagsOf, hasRed, CONFIRMABLE, FAR_SHIP_DAYS } from '../core/rows.
 import { clean, formatPhone, weekdayOf, tagOf, addDays } from '../core/util.js';
 import { seamsOf } from '../core/stitch.js';
 import { twinsOf, goneOf } from '../core/shop.js';
-import { likeItems, likeAddr } from '../core/dedupe.js';
+import { likeItems, likeAddr, sameSpot } from '../core/dedupe.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
 export const PASTE_MAX = 4000;
@@ -53,6 +53,7 @@ function noticeOf(q) {
   if (n === 'readagain') return '그사이 이 손님의 문자를 다시 읽어 보았어요. 아래에서 지금 모습을 보고, 그래도 다시 읽어야 하면 한 번 더 눌러 주세요.';
   // 다른 기기에서 한 일은 빼기, 되살리기만이 아니라 보류나 오늘 보내기일 수도 있다 (12-14 여섯 번째 검증)
   if (n === 'moved') return '그사이 다른 기기에서 이 주문을 바꿨어요(고치기, 빼기, 되살리기, 보류, 오늘 보내기 같은 것). 지금 모습을 보고 다시 눌러 주세요. 고치던 내용은 저장되지 않았어요.';
+  if (n === 'editgone') return '고친 내용은 저장되지 않았어요. 그사이 손님의 새 문자가 와서 그 주문이 다시 읽혔거나, 이미 정리됐어요. 아래에서 그 손님의 주문을 찾아 다시 봐 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return "이 문자는 정리했어요. 주문 없이 넘긴 문자는 아래 '주문이 없다고 읽은 문자'에서 다시 볼 수 있어요.";
   if (n === 'skippedhas') return "이 문자는 정리했어요. 문자는 이 손님의 주문에 있는 '손님 문자 보기'와 문자함에서 다시 볼 수 있어요.";
@@ -201,11 +202,18 @@ function hintsOf(row, view) {
     const hand = was && was.source === 'manual' && row.source === 'ai';
     // 받는 곳이 정말 비슷한지 따로 적는다. 한쪽 주소가 비었거나 이 줄의 주소가 주소록에서 채운 지난번 주소면 같은 곳인지 모른다.
     // 전에는 그때도 "주소가 비슷해요"라고 적어서, 사장이 다른 곳으로 가는 주문을 취소한 그 주문으로 알고 빼 주문이 빠졌다 (12-14 일곱 번째 검증에서 찾음)
-    const memo = row.marks.includes('addr_from_memory');
+    // 뺀 줄의 주소가 주소록에서 채운 것이어도 같은 곳인지 모른다. 전에는 이 줄만 봐서, 주소 없이 읽혀 지난번 주소(서울)가 채워진 주문을 취소로 뺀 뒤
+    // 같은 주문이 진짜 주소(부산)로 다시 읽히면 "받는 주소는 달라요"라고 적었다. 사장이 다른 주문으로 알고 남기면 취소한 주문이 나갔다 (12-14 여덟 번째 검증에서 찾음).
+    // 받는 주소가 같은지는 같은 읽기의 두 줄을 견줄 때와 같은 기준(sameSpot)으로 적는다. 301호와 303호는 다른 집이다.
+    // 비슷하지만 같은 곳은 아니면(호수만 다르거나 글자가 조금 다름) 그렇다고 적고 같은 집인지 보게 한다 (12-14 여덟 번째 검증에서 찾음).
+    const memo = (x) => x.marks.includes('addr_from_memory');
     // 뺀 줄이 보관 기간이 지나 지워졌으면 견줄 주소가 없다. 주소 얘기는 하지 않는다 (카드 아래에 지워졌다고 따로 알린다)
     const spot = !gone.length ? '' : !clean(row.address) || gone.some((g) => !clean(g.address)) ? '한쪽 주소가 비어 있어서 같은 곳으로 가는 주문인지는 몰라요.'
-      : (memo ? '이 줄의 주소는 손님이 이번에 적은 것이 아니라 주소록에서 채운 지난번 주소라서, 같은 곳으로 가는 주문인지는 몰라요.'
-        : (gone.some((g) => likeAddr(g.address, row.address)) ? '받는 주소도 비슷해요.' : '받는 주소는 달라요.'));
+      : memo(row) ? '이 줄의 주소는 손님이 이번에 적은 것이 아니라 주소록에서 채운 지난번 주소라서, 같은 곳으로 가는 주문인지는 몰라요.'
+        : gone.some(memo) ? "'뺀 주문 보기'의 주소는 손님이 적은 것이 아니라 주소록에서 채운 지난번 주소라서, 같은 곳으로 가는 주문인지는 몰라요."
+          : gone.some((g) => sameSpot(g.address, row.address)) ? '받는 주소도 같은 곳으로 보여요.'
+            : gone.some((g) => likeAddr(g.address, row.address)) ? '받는 주소가 비슷하지만 조금 달라요(호수나 글자가 달라요). 같은 집인지 봐 주세요.'
+              : '받는 주소는 달라요.';
     if (differ) {
       out.push(`${hand ? '이 손님의 문자를 보고 손으로 넣었다가 빼 둔 주문이 있어요. AI가 같은 문자에서 읽은 줄이라 짝을 지어 두었는데, 품목이 달라요.'
         : '이 손님의 문자에서 나온 줄 가운데 빼 둔 주문이 있어요. 품목이 달라요.'} 아래 '뺀 주문 보기'의 주문과 견줘 봐 주세요. 다른 주문이거나, 같은 주문이 두 줄로 읽혀서 하나를 뺀 것이면 '새 주문이에요'를 눌러 남겨 주세요. 취소라서 뺀 그 주문을 다르게 적은 것이면 빼 주세요.`);
@@ -239,7 +247,8 @@ const showReason = (row) => !!row.reason && (!row.touched || hasRed(row));
 
 // '비슷한 주문 보기', '뺀 주문 보기' 링크의 글. 받는 주소까지 적는다. 같은 품목을 두 곳으로 보내는 손님이면
 // 어느 곳의 주문인지 링크만 보고도 가리게 하려는 것이다 (12-14 일곱 번째 검증)
-const linkText = (x) => [x.items, x.name, x.address ? x.address : '주소 없음'].filter(Boolean).map((v) => esc(v)).join(' · ');
+// 주소록에서 채운 주소에는 그렇다고 붙인다 (손님이 적은 주소가 아니다. 12-14 여덟 번째 검증)
+const linkText = (x) => [x.items, x.name, x.address ? `${x.address}${(x.marks || []).includes('addr_from_memory') ? ' (주소록에서 채운 지난번 주소)' : ''}` : '주소 없음'].filter(Boolean).map((v) => esc(v)).join(' · ');
 
 // 줄 하나에 하는 일의 단추. 화면이 보여 준 줄의 상태(오늘 보낼 줄, 맡아 둔 줄, 뺀 줄)를 같이 싣는다.
 // 다른 기기에서 그 줄을 빼거나 되살린 뒤에 옛 화면의 단추를 누르면, 서버가 하지 않고 지금 모습을 다시 보게 한다 (12-14 다섯 번째 검증).

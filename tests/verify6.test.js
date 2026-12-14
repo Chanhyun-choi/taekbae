@@ -47,32 +47,40 @@ async function twoReadsOneDropped(second = order()) {
   return shop;
 }
 
-/* ---------- 1. 남겨 둔 주문이 다른 글자로 다시 읽히면 뺀 줄과 견주지 않는다 ---------- */
+/* ---------- 1. 남겨 둔 주문이 다른 글자로 다시 읽히면 ---------- */
+// 여섯 번째 검증 뒤에는 남겨 둔 주문이 다른 글자로 다시 읽히면 그 자리를 이어받아 뺀 줄과 견주지 않았다(표시 없이 한 번 나감).
+// 여덟 번째 검증에서, 그렇게 이어받으면 취소한 주문이 남은 주문의 자리를 차지해 표시 없이 나가는 길이 드러났다.
+// 이제는 뺀 줄과 견줘 '뺀 주문과 비슷함'으로 막는다. 카드가 "같은 주문이 두 줄로 읽혀서 하나를 뺀 것이면 '새 주문이에요'"로 이끌고,
+// 사장이 그렇게 누르면 남긴 주문이 한 번 나간다. 기대값은 "주문이 빠지거나 두 번 나가지 않는다"이다.
+const keepAfterNew = (shop, item) => {
+  assert.equal(live(shop).length, 1, show(shop));
+  const r = live(shop)[0];
+  assert.ok(hasMark(r, 'maybe_dropped'), show(shop));
+  assert.ok(blocked(shop), show(shop));
+  assert.ok(dismissMark(shop, r.id, 'maybe_dropped'), show(shop)); // '새 주문이에요'
+  assert.deepEqual(wouldSend(shop), [item], show(shop));
+};
 
-test('1a. 같은 주문 두 줄 가운데 하나를 뺀 뒤 같은 문자를 다시 읽어 AI가 다른 글자로 읽어도, 남긴 주문이 표시 없이 한 번 나간다', async () => {
+test('1a. 같은 주문 두 줄 가운데 하나를 뺀 뒤 같은 문자를 다시 읽어 AI가 다른 글자로 읽으면, 막고 "새 주문이에요"로 남긴 주문이 한 번 나간다', async () => {
   const shop = await twoReadsOneDropped();
   rereadThread(shop, KEY, NOON);
   await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '갈치 2마리' })] }));
-  assert.equal(live(shop).length, 1, show(shop));
-  assert.equal(hasMark(live(shop)[0], 'maybe_dropped'), false, `안내대로 빼면 주문이 없어진다: ${show(shop)}`);
-  assert.deepEqual(wouldSend(shop), ['갈치 2마리']);
+  keepAfterNew(shop, '갈치 2마리');
 });
 
 test('1b. 새 문자가 와서 다시 읽힐 때 AI가 뺀 줄의 글자로 읽어도 남긴 주문이 한 번 나간다', async () => {
   const shop = await twoReadsOneDropped(order({ items: '갈치 2마리' }));
   receive(shop, sms('A2', '2026-12-14T10:00:00', '입금했어요'));
   await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '갈치 2마리' })] }));
-  assert.equal(live(shop).length, 1, show(shop));
-  assert.deepEqual(wouldSend(shop), ['갈치 2마리'], show(shop));
+  keepAfterNew(shop, '갈치 2마리');
 });
 
 test('1c. 새 문자가 와서 다시 읽힐 때 AI가 주소의 시 표기만 달리 읽어도 남긴 주문이 한 번 나간다', async () => {
   const shop = await twoReadsOneDropped();
   receive(shop, sms('A2', '2026-12-14T10:00:00', '입금했어요'));
   await readAll(shop, NOON, fakeAI({ [KEY]: [order({ address: '서울특별시 가나구 다라로 12 301호' })] }));
-  assert.equal(live(shop).length, 1, show(shop));
-  assert.deepEqual(wouldSend(shop), ['갈치 2'], show(shop));
-  // 뺀 줄을 잘못 되살리면 다시 막힌다 (자리를 이으면서 짝도 이어받았다)
+  keepAfterNew(shop, '갈치 2');
+  // 뺀 줄을 잘못 되살리면 다시 막힌다 ('새 주문이에요'는 짝을 지우지 않고 '같은 주문일 수 있음'으로 바꿨다)
   restoreRow(shop, 2, NOON);
   assert.ok(blocked(shop), show(shop));
 });
@@ -129,7 +137,7 @@ test('1f. 다른 글자로 다시 읽혀 자리를 이은 줄이 있으면, 취�
   assert.deepEqual(wouldSend(shop), ['갈치 2마리'], show(shop));
 });
 
-test('1g. 사장이 손댄 줄이 가져간 새 줄은 자리 다툼에 끼지 않는다 (남은 줄이 겹쳐서 뺀 줄과 견줘지지 않게)', async () => {
+test('1g. 사장이 손댄 줄이 가져간 새 줄은 자리 다툼에 끼지 않는다', async () => {
   const shop = newShop({ strictMarks: true });
   receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
   await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order(), order()] })); // 같은 주문을 세 줄로 읽었다
@@ -140,8 +148,8 @@ test('1g. 사장이 손댄 줄이 가져간 새 줄은 자리 다툼에 끼지 �
   await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order({ items: '갈치 2마리' })] }));
   const fresh = live(shop).filter((r) => r.id > 3);
   assert.equal(fresh.length, 1, show(shop));
-  // 새 줄은 둘째 줄의 자리를 이었다. 겹쳐서 뺀 셋째 줄과 '뺀 주문과 비슷함'으로 견주지 않는다 (첫 줄과는 여전히 같은 주문일 수 있다)
-  assert.equal(hasMark(fresh[0], 'maybe_dropped'), false, show(shop));
+  // 새 줄은 둘째 줄의 자리를 이었다. 다른 글자로 읽혀 이은 자리라 뺀 셋째 줄과 견준다(여덟 번째 검증 뒤). 첫 줄과도 같은 주문일 수 있다
+  assert.ok(hasMark(fresh[0], 'maybe_dropped'), show(shop));
   assert.ok(hasMark(fresh[0], 'maybe_same'), show(shop));
 });
 

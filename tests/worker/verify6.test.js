@@ -64,16 +64,26 @@ test('맞춰 보기 3. 업체가 알려 준 전체 건수가 비었거나 0이�
   }
 });
 
-test('맞춰 보기 4. 업체가 쪽 번호를 1부터 세거나 무시해서 같은 문자만 다시 나오면, 끝까지 보지 못했다고 적고 알린다', opts, async () => {
-  for (const pageOf of [(p) => Math.max(0, p - 1), () => 0]) {
+test('맞춰 보기 4. 업체가 쪽 번호를 무시해서 같은 문자만 다시 나오면 끝까지 보지 못했다고 적고 알린다. 쪽을 1부터 세면 한 번 더 넘겨 끝까지 본다', opts, async () => {
+  // 쪽 번호를 무시하는 업체: 늘 첫 쪽만 준다
+  {
     const shop = await server.makeShop();
     const now = Date.now();
-    serve(Array.from({ length: 250 }, (_, i) => item(shop, i, now - i * 10 * MIN)), { pageOf });
+    serve(Array.from({ length: 250 }, (_, i) => item(shop, i, now - i * 10 * MIN)), { pageOf: () => 0 });
     const res = await reconcile(server.env, await shopRow(shop), now);
     assert.equal(res.added, 100);
     assert.match(res.note, /쪽을 넘겨 보지 못해/, res.note);
     assert.doesNotMatch(res.note, /빠진 문자 없음/);
     assert.match(await banner(shop), /끝까지 넘겨 보지 못했어요/);
+  }
+  // 쪽을 1부터 세는 업체: 0쪽과 1쪽이 같은 첫 쪽이다. 한 번은 넘겨 보고(12-14 여덟 번째 검증) 끝까지 채운다
+  {
+    const shop = await server.makeShop();
+    const now = Date.now();
+    serve(Array.from({ length: 250 }, (_, i) => item(shop, i, now - i * 10 * MIN)), { pageOf: (p) => Math.max(0, p - 1) });
+    const res = await reconcile(server.env, await shopRow(shop), now);
+    assert.equal(res.added, 250, res.note);
+    assert.doesNotMatch(res.note, /쪽을 넘겨 보지 못해/, res.note);
   }
 });
 

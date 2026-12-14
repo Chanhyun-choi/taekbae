@@ -643,3 +643,118 @@ test('일곱 번째 검증 F8: 낱말이 더 붙은 상세주소 칸도 상세�
     assert.equal(v6read([['이름', '연락처', '주소', h], [R.name, R.phone, R.addr, R.detail]]), `01000000201:${R.name}/${R.addr} ${R.detail}`, h);
   }
 });
+
+/* ---------- 여덟 번째 검증 (12-14) ---------- */
+// 일곱 번째 검증 뒤의 칸 고르기를 다른 에이전트가 본 것과, 일곱 번째 검증 반영분을 일부러 망가뜨려도 시험이 못 잡던 자리.
+// 기대는 일곱 번째 검증과 같다: 받는 분 번호 아래에 받는 분 주소가 들어가거나(읽음) 아무것도 들어가지 않는다(읽지 않음).
+
+test('여덟 번째 검증 가-1: 가게 쪽 곳(본점, 산지, 농장, 출발지)이나 모르는 말(사무실)이 붙은 주소 칸을 받는 분 주소로 고르지 않는다', () => {
+  const R = V7R, T = V7T;
+  for (const place of ['본점', '산지', '농장', '쇼핑몰', '보관', '수거', '출발지', '가맹점', '점포', '스토어', '마켓', '사무실', '회사']) {
+    for (const order of [0, 1]) {
+      const head = order ? ['이름', '연락처', '주소', `${place} 주소`] : ['이름', '연락처', `${place} 주소`, '주소'];
+      const row = order ? [R.name, R.phone, R.addr, T.addr] : [R.name, R.phone, T.addr, R.addr];
+      const got = v6read([head, row]);
+      // 가게 쪽 칸이 앞에 있으면 그 오른쪽 칸도 가게 쪽일 수 있어 읽지 않아도 된다. 뒤에 있으면 읽어야 한다
+      assert.ok(v7ok(got, order === 1) && !got.includes(T.addr), `${head.join(' | ')}: ${got}`);
+    }
+  }
+  // 받는 분의 회사 주소는 받는 분의 칸이다
+  assert.equal(v6read([['받는분', '연락처', '받는분 회사 주소'], [R.name, R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // '원산지', '택배'가 붙은 칸은 가게 쪽 곳으로 보지 않는다 (품목의 칸이거나 받는 분의 주소다)
+  assert.equal(v6read([['이름', '원산지', '연락처', '주소'], [R.name, '국내산', R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  assert.equal(v6read([['이름', '연락처', '택배 주소'], [R.name, R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // 받는 분이 적히지 않은 '배송 출발지 주소'는 가게 쪽이다
+  assert.ok(!v6read([['이름', '연락처', '배송 출발지 주소', '주소'], [R.name, R.phone, T.addr, R.addr]]).includes(T.addr));
+});
+
+test('여덟 번째 검증 가-2, 가-5, 가-7: 꾸밈(*, 필수)이 붙은 받는 사람 칸, 영어 이름 칸, 본인 칸, 배달지 칸을 알아본다', () => {
+  const R = V7R, S = V7S;
+  const tables = [
+    [['주문자', '연락처', '받는 사람*', '연락처*', '주소*'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['Orderer', 'Phone', 'Recipient', 'Phone', 'Address'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['Buyer', 'Phone', 'Receiver', 'Phone', 'Address'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['본인 이름', '본인 연락처', '받는 사람', '연락처', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['받는분*', '연락처*', '주소*'], [R.name, R.phone, R.addr]],
+    [['수령인 (필수)', '연락처 (필수)', '주소 (필수)'], [R.name, R.phone, R.addr]],
+    [['이름', '연락처', '배달지'], [R.name, R.phone, R.addr]],
+    [['주문자', '연락처', '받는분', '배달 연락처', '배달 주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+  ];
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v7ok(got, true), `${rows[0].join(' | ')}: ${got}`); });
+});
+
+test('여덟 번째 검증 가-8: 괄호 안이 조건을 적은 글이면 누구의 칸인지로 보지 않는다', () => {
+  const R = V7R, S = V7S;
+  // '연락처(받는 분과 다를 때)'는 받는 분의 칸이라는 뜻이 아니다. 받는 분 번호는 앞의 연락처다
+  const got = v6read([['받는분', '연락처', '주소', '연락처(받는 분과 다를 때)'], [R.name, R.phone, R.addr, S.phone]]);
+  assert.equal(got, `01000000201:${R.name}/${R.addr}`);
+});
+
+test('여덟 번째 검증 가-3, 가-4: 제목이 빈 칸은 흔한 상세주소 모양(101-1202, 건물 이름)을 붙이고, 동네 이름이나 품목은 붙이지 않는다', () => {
+  const R = V7R;
+  const one = (v) => v6read([['이름', '연락처', '주소', '', '품목'], [R.name, R.phone, R.addr, v, '갈치']]);
+  for (const v of ['101-1202', '가나아파트 101-1202', '마바오피스텔 1203', '5F', '가나빌라', '101동1202호', 'B동 3층']) {
+    assert.equal(one(v), `01000000201:${R.name}/${R.addr} ${v}`, v);
+  }
+  for (const v of ['부산시 마바동 77', '호박고구마 5kg', '문 앞에 놔 주세요']) assert.equal(one(v), `01000000201:${R.name}/${R.addr}`, v);
+  // 동호수와 다른 것이 섞이면 이어 붙일지 몰라 읽지 않는다
+  const mixed = v6read([['이름', '연락처', '주소', ''], [R.name, R.phone, R.addr, '301호'], [V7S.name, V7S.phone, V7S.addr, '선물용']]);
+  assert.equal(mixed, '');
+  // '-'는 빈 칸이다
+  const dash = v6read([['이름', '연락처', '주소', ''], [R.name, R.phone, R.addr, '301호'], [V7S.name, V7S.phone, V7S.addr, '-']]);
+  assert.equal(dash, `01000000201:${R.name}/${R.addr} 301호 01000000306:${V7S.name}/${V7S.addr}`);
+  // 상세주소 칸의 '-', '없음'도 붙이지 않는다
+  assert.equal(v6read([['이름', '연락처', '주소', '상세주소'], [R.name, R.phone, R.addr, '없음']]), `01000000201:${R.name}/${R.addr}`);
+});
+
+test('일곱 번째 검증 반영분을 일부러 망가뜨려도 못 잡던 자리 (12-14)', () => {
+  const R = V7R, S = V7S, T = V7T;
+  // 괄호 밖을 먼저 본다: 괄호 안에 '주문자'가 적혀 있어도 괄호 밖이 받는 분이면 받는 분의 칸이다
+  assert.ok(v7ok(v6read([['주문자', '연락처', '받는분', '받는분 연락처(주문자와 다르면 적어 주세요)', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]]), true));
+  // 사람이 아닌 낱말('숫자')은 다른 사람의 칸으로 보지 않는다
+  assert.equal(v6read([['이름', '휴대폰(숫자)', '주소'], [R.name, R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // '관리인', '작성자'처럼 사람을 뜻하는 끝 글자가 붙은 칸은 다른 사람의 칸이다
+  for (const who of ['관리인', '작성자']) assert.ok(!v6read([[`${who} 연락처`, '이름', '주소'], [T.phone, R.name, R.addr]]).includes('07000000001'), who);
+  // 같은 종류에 모르는 사람의 칸이 있으면 누구 것인지 안 적힌 칸을 받는 분 것으로 고르지 않는다
+  assert.equal(v6read([['연락처', '회원 연락처', '주소'], [S.phone, T.phone, R.addr]]), '');
+  // 칸의 종류가 아닌 제목에 가게 쪽 곳('본점')이 적혀 있으면 그 오른쪽 칸을 받는 분의 칸으로 짐작하지 않는다
+  assert.ok(!v6read([['받는분', '주소', '본점', '연락처'], [R.name, R.addr, T.name, T.phone]]).includes('07000000001'));
+});
+
+test('일곱 번째 검증 반영분을 일부러 망가뜨려도 못 잡던 자리 둘째 (12-14)', () => {
+  const R = V7R, S = V7S, T = V7T;
+  // '수령하실 분'처럼 '~분'으로 적힌 칸은 이름 칸이다 (받는 분 이름을 기억한다)
+  assert.equal(v6read([['수령하실 분', '연락처', '주소'], [R.name, R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // 칸의 종류가 아닌 제목에 사람('작성자')이 적혀 있으면 그 오른쪽 연락처를 받는 분 번호로 짐작하지 않는다
+  assert.ok(!v6read([['받는분', '주소', '작성자', '연락처'], [R.name, R.addr, T.name, T.phone]]).includes('07000000001'));
+  // 받는 분 전화 칸이 빈 줄에서, 사이에 모르는 제목('품목')이 낀 전화 칸으로 대신하지 않는다
+  assert.ok(!v6read([['이름', '연락처', '주소', '품목', '휴대폰'], [R.name, '', R.addr, '갈치', S.phone]]).includes('01000000306'));
+  // 도로명주소 칸이라도 다른 말('참고')이 붙어 있으면 맨 '주소' 칸보다 먼저 고르지 않는다
+  assert.equal(v6read([['이름', '연락처', '주소', '참고 도로명주소'], [R.name, R.phone, R.addr, T.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // 상세주소를 정하지 못했는데 주소 가까이에 모르는 사람('관리인')의 상세주소가 있으면 읽지 않는다
+  assert.equal(v6read([['이름', '연락처', '주소', '관리인 상세주소'], [R.name, R.phone, R.addr, R.detail]]), '');
+  // 받는 분 전화 칸이 비었을 때, 누구 것인지 모르는 앞쪽 전화 칸('HP', 'Phone')을 같은 사람의 것으로 보고 대신 쓰지 않는다
+  assert.ok(!v6read([['HP', 'Phone', '고객명', '배송주소'], ['', S.phone, R.name, R.addr]]).includes('01000000306'));
+});
+
+test('여덟 번째 검증 낮음: 첫 손님 줄의 "상세주소 없음"을 둘째 제목 줄로 보지 않고, 상세주소 칸의 전화번호를 주소에 붙이지 않는다', () => {
+  const R = V7R, S = V7S;
+  const got = v6read([['이름', '연락처', '주소', ''], [R.name, R.phone, R.addr, '상세주소 없음'], [S.name, S.phone, S.addr, '010-0000-0307']]);
+  assert.ok(!got.includes('0307') && !got.includes('없음'), got);
+  // 진짜 둘째 제목 줄('상세')은 그대로 알아본다
+  assert.equal(v6read([['이름', '연락처', '주소', ''], ['', '', '', '상세'], [R.name, R.phone, R.addr, R.detail]]), `01000000201:${R.name}/${R.addr} ${R.detail}`);
+  // 상세주소 칸에 다른 사람의 번호가 적혀 있어도 주소 꼬리에 붙이지 않는다
+  assert.equal(v6read([['받는분', '연락처', '주소', '상세주소'], [R.name, R.phone, R.addr, '010-0000-0307']]), `01000000201:${R.name}/${R.addr}`);
+});
+
+test('여덟 번째 검증 반영 뒤 흔들기: 한 사람의 표에서 받는 분 번호가 빈 줄은 주소 칸 너머의 전화 칸을 대신 보지 않는다', () => {
+  const R = V7R, S = V7S, T = V7T;
+  // 주소 칸 오른쪽의 '휴대폰'은 가게나 주문한 사람의 번호일 수 있다
+  for (const head of [['받는 사람 (실명)', '휴대전화', '주소지', '휴대폰'], ['Receiver', '연락처', '주소', '핸드폰']]) {
+    const got = v6read([head, [R.name, R.phone, R.addr, S.phone], [R.name, '', R.addr, T.phone]]);
+    assert.ok(!got.includes('01000000306') && !got.includes('07000000001'), `${head}: ${got}`);
+    assert.ok(got.startsWith('01000000201:'), got);
+  }
+  // 이름 칸과 주소 칸 사이의 두 전화 칸은 그 사람의 것이다 (예전처럼 대신 본다)
+  assert.equal(v6read([['이름', '전화', '휴대폰', '주소'], [R.name, '', '010-0000-0202', R.addr]]), `01000000202:${R.name}/${R.addr}`);
+});

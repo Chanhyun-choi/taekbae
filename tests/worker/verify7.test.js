@@ -107,20 +107,23 @@ test('맞춰 보기 7. 시각이 0으로 온 문자는 말없이 건너뛰지 �
   list[1] = { ...list[1], dateCreated: 0 };
   list[2] = { ...list[2], dateCreated: '0' };
   await hookAll(shop, [list[0], list[3]]);
-  server.outHandler = async () => Response.json({ data: list, meta: { total: list.length } });
+  server.outHandler = async (url) => Response.json({ data: Number(new URL(url).searchParams.get('page')) ? [] : list, meta: { total: list.length } });
   const res = await reconcile(server.env, await shopRow(shop), now);
   assert.match(res.note, /알아보지 못한 문자 2건이 있음/, res.note);
-  assert.doesNotMatch(res.note, /쪽을 넘겨 보지 못해/, '쪽을 무시하는 업체에서 같은 문자가 다시 나와도 다 본 것이다');
+  assert.doesNotMatch(res.note, /쪽을 넘겨 보지 못해/);
 });
 
-test('맞춰 보기 8. 업체가 쪽을 무시하고 늘 전부(37건)를 주면, 끝까지 본 것으로 치고 "끝까지 보지 못함"을 띄우지 않는다', opts, async () => {
+// (여덟 번째 검증 뒤: 쪽을 무시하는 업체가 늘 전부를 주는지, 한 쪽만 주는지는 가릴 수 없다. 업체가 알려 준 전체 건수가 한 쪽보다 많고 그만큼 봤을 때만 다 본 것이다.
+//  전에는 쪽이 다 차지 않았으면 다 본 것으로 쳐서, 쪽 크기를 말없이 50으로 줄이고 쪽을 무시하는 업체에서 50건만 보고 "빠진 문자 없음"이라고 적었다)
+test('맞춰 보기 8. 업체가 쪽을 무시하고 같은 목록만 주면, 끝까지 넘겨 보지 못했다고 적는다', opts, async () => {
   const shop = await server.makeShop();
   const now = Date.now();
   const list = Array.from({ length: 37 }, (_, i) => item(shop, i, now - (i + 1) * 30 * MIN));
   await hookAll(shop, list);
   server.outHandler = async () => Response.json({ data: list });
   const res = await reconcile(server.env, await shopRow(shop), now);
-  assert.match(res.note, /^빠진 문자 없음/, res.note);
+  assert.match(res.note, /쪽을 넘겨 보지 못해/, res.note);
+  assert.doesNotMatch(res.note, /빠진 문자 없음/);
   // 다 찬 쪽(100건)만 되풀이되면 그 뒤를 못 본 것이다
   const shop2 = await server.makeShop();
   const big = Array.from({ length: 100 }, (_, i) => item(shop2, i, now - (i + 1) * 20 * MIN));
@@ -147,6 +150,15 @@ test('맞춰 보기 10. 빠진 문자를 쌓지 못했다는 결과는 문자함
   await server.rawDb.prepare('UPDATE shops SET last_sync_at = ?, last_sync_note = ? WHERE id = ?')
     .bind(Date.now(), '빠진 문자 2건을 채움 (최근 3일: 업체 목록 5건, 서버 5건), 1건은 쌓지 못함', shop.id).run();
   assert.match(await banner(shop), /쌓지 못한 것이 있어요/);
+});
+
+test('맞춰 보기 11. 쪽 한도(5쪽)까지 다 찬 쪽만 나오고 전체 건수에 한 쪽의 건수(100)가 적혀 오면, 다 본 것으로 치지 않는다', opts, async () => {
+  const shop = await server.makeShop();
+  const now = Date.now();
+  const list = Array.from({ length: 600 }, (_, i) => item(shop, i, now - (i + 1) * 5 * MIN)); // 최근 3일 안에 600건
+  server.outHandler = async (url) => { const p = Number(new URL(url).searchParams.get('page')); return Response.json({ data: list.slice(p * 100, (p + 1) * 100), meta: { page: p, pageSize: 100, total: 100 } }); };
+  const res = await reconcile(server.env, await shopRow(shop), now);
+  assert.match(res.note, /최근 3일을 끝까지 보지 못함/, res.note);
 });
 
 /* ---------- 옛 화면의 단추 ---------- */

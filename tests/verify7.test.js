@@ -59,9 +59,10 @@ test('2. 주소 없이 읽힌 부산 주문을 전화 취소로 뺀 뒤 서울 �
   editRow(shop, 1, { name: '김영희님' }, NOON);
   assert.equal(hasMark(shop.rows[0], 'maybe_dropped'), false, `안내대로 빼면 서울 주문이 빠진다: ${show(shop)}`);
   assert.deepEqual(wouldSend(shop), [`갈치 2@${SEOUL}`]);
-  // 주소를 고치면(부산 주소로 바꿈) 뺀 줄과 다시 견준다
+  // 주소를 고치면(부산 주소로 바꿈) 뺀 줄과 다시 견준다. 빈 주소로 읽힌 뺀 줄과는 같은 곳인지 모르니 막는 쪽이다 (여덟 번째 검증 뒤.
+  // 일곱 번째 검증 뒤에는 엄하게 견줘 막지 않았는데, 그러면 같은 주문의 빈 줄을 취소로 빼고 남은 줄을 고쳤을 때 취소한 주문이 나갔다)
   editRow(shop, 1, { address: BUSAN }, NOON);
-  assert.equal(hasMark(shop.rows[0], 'maybe_dropped'), false, '빈 주소는 다른 곳으로 가는 주문과 비슷하지 않다');
+  assert.ok(hasMark(shop.rows[0], 'maybe_dropped'), show(shop));
 });
 
 /* ---------- 3. 넣는 사이에 빠진 AI 줄이 빈 주소로 다른 주문과 이어져 있던 것 ---------- */

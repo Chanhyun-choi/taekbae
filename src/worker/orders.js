@@ -498,8 +498,9 @@ export async function handleOrders(request, env, url, session, now) {
   if (done.out === 'twinchanged') return back('?n=twinchanged', `#r${id}`);
   if (done.out === 'nofill') return back('?n=nofill', `#r${id}`);
   // 줄이 없으면: 그사이 손님의 새 문자가 와서 다시 읽혔거나, 다른 기기에서 이미 내보냈다
+  // 고치기와 지난번 주소는 고친 것이 저장되지 않았다고 따로 알린다 (전에는 '목록에 없어요'만 나와서 저장된 줄 알 수 있었다. 12-14 여덟 번째 검증)
   const row = done.state.rows.find((r) => r.id === id && !r.exported);
-  if (!row) return back('?n=gone');
+  if (!row) return back(act === 'edit' || act === 'fill' ? '?n=editgone' : '?n=gone');
   // 확인할 주문이던 줄이 끝났고 확인할 주문이 더 남아 있으면, 다음 줄을 바로 보게 확인할 주문으로 돌아간다.
   // (끝난 줄은 아래 칸으로 내려가서, 그 줄로 따라가면 다음에 볼 줄을 다시 올라가 찾아야 한다)
   const stillRed = row.status === 'today' && hasRed(row);
