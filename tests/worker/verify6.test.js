@@ -158,3 +158,31 @@ test('카드 2. 옛 화면의 단추가 막혔을 때 무엇이 바뀌었을 수
   const again = strip(await text(await shop.browser.get('/orders?n=readagain')));
   assert.ok(again.includes('그사이 이 손님의 문자를 다시 읽어 보았어요'), again.slice(0, 300));
 });
+
+// 일부러 망가뜨리기를 가르다 찾았다 (12-14). 줄의 단추(보류, 빼기, 되살리기, 오늘 보내기)에만 화면의 줄 상태가 실려서,
+// 다른 기기에서 뺀 줄을 옛 화면의 '빈칸 저장'이나 고치기 화면에서 고칠 수 있었다. "저장했어요"가 나와 사장은 그 주문이 나갈 줄로 알았다.
+test('카드 3. 다른 기기에서 뺀 줄은 옛 화면의 "빈칸 저장"과 고치기 화면으로 고치지 않고 다시 보게 알린다', opts, async () => {
+  const shop = await server.makeShop();
+  await shop.hook({ MessageId: 'k6c1', From: FROM, Body: '갈치 2 김영희 주소는 나중에 보낼게요' });
+  aiBy({ [KEY]: answer([order({ address: '' })]) });
+  await shop.browser.post('/orders/read');
+  const card = (await text(await shop.browser.get('/orders'))).split('id="r1"')[1].split('</article>')[0];
+  const fill = fieldsIn(card.split('class="form fillin">')[1]);
+  assert.deepEqual(fill, { only: 'blank', st: 'today' });
+  const edit = fieldsIn((await text(await shop.browser.get('/orders/1/edit'))).split('action="/orders/1/edit"')[1]);
+  assert.equal(edit.st, 'today');
+  await shop.browser.post('/orders/1/drop', { st: 'today' }); // 폰에서: 손님이 전화로 취소했다
+  // PC의 옛 화면에서 빈칸을 채우거나 고치기 화면에서 저장했다
+  for (const [path, form] of [['/orders/1/edit', { ...fill, address: full.address }], ['/orders/1/edit', { ...edit, items: '갈치 2', address: full.address }]]) {
+    const res = await shop.browser.post(path, form);
+    assert.match(res.headers.get('location') || '', /n=moved/);
+  }
+  let row = (await server.rawDb.prepare('SELECT status, data FROM orders WHERE shop_id = ? AND id = 1').bind(shop.id).first());
+  assert.deepEqual([row.status, JSON.parse(row.data).address], ['drop', '']);
+  // 되살린 뒤의 화면에서는 저장된다
+  await shop.browser.post('/orders/1/restore', { st: 'drop' });
+  const res = await shop.browser.post('/orders/1/edit', { ...fill, address: full.address });
+  assert.doesNotMatch(res.headers.get('location') || '', /n=moved/);
+  row = (await server.rawDb.prepare('SELECT status, data FROM orders WHERE shop_id = ? AND id = 1').bind(shop.id).first());
+  assert.equal(JSON.parse(row.data).address, full.address);
+});

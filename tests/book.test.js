@@ -553,3 +553,22 @@ test('여섯 번째 검증 L4: 나라 번호를 괄호 안에 적거나 +없이 
   assert.equal(phoneDigitsFromCell('+82 (0)10-0000-0201'), '01000000201');
   assert.equal(phoneDigitsFromCell('(+82) 70-0000-0123'), '07000000123');
 });
+
+// 아래는 일부러 망가뜨리기에서 시험이 못 잡은 칸 고르기 규칙을 하나씩 가르는 표다 (12-14). 규칙 여럿이 같은 표를 겹쳐 지켜서,
+// 위의 표로는 하나를 빼도 다른 규칙이 막아 주었다. 여기 표는 그 규칙 하나만 결과를 바꾼다.
+test('여섯 번째 검증 뒤: 칸 고르기 규칙을 하나씩 가르는 표', () => {
+  const R = V6R, S = V6S;
+  // 영어 묶음 제목(Sender | Recipient)도 묶음으로 본다. 못 알아보면 이름 칸 둘의 표라 읽지 못한다
+  assert.equal(v6read([['Sender', '', 'Recipient', '', ''], ['Name', 'Phone', 'Name', 'Phone', 'Address'], [S.name, S.phone, R.name, R.phone, R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // '계약자명'처럼 누구인지 모르는 사람의 이름 칸 오른쪽은 그 사람의 칸이다. 받는 분 번호가 빈 줄에서 그 사람의 번호를 대신 쓰지 않는다
+  assert.equal(v6read([['수령인', '연락처', '주소', '계약자명', '휴대폰'], [R.name, '', R.addr, S.name, S.phone]]), '');
+  assert.equal(v6read([['수령인', '연락처', '주소', '계약자명', '휴대폰'], [R.name, R.phone, R.addr, S.name, S.phone]]), `01000000201:${R.name}/${R.addr}`);
+  // '예약자', '회원'이라고만 적힌 칸(칸의 종류가 아닌 칸) 오른쪽도 그 사람의 칸이다
+  for (const who of ['예약자', '회원']) {
+    assert.equal(v6read([['받는분', '연락처', '주소', who, '휴대폰'], [R.name, '', R.addr, S.name, S.phone]]), '', who);
+  }
+  // 받는 분 묶음 안에 누구 것인지 모르는 낱말이 붙은 칸('안심 연락처')이 있어도 묶음과 어긋난 표로 보지 않는다
+  assert.equal(v6read([['보내는분', '', '받는분', '', '', ''], ['성명', '연락처', '성명', '연락처', '안심 연락처', '주소'], [S.name, S.phone, R.name, R.phone, '', R.addr]]), `01000000201:${R.name}/${R.addr}`);
+  // 누구 것인지 안 적힌 두 사람의 표에서 첫 사람의 번호가 비면 둘째 사람의 번호를 대신 쓰지 않는다
+  assert.equal(v6read([['이름', '연락처', '주소', '연락처', '도로명주소'], [R.name, '', R.addr, S.phone, S.addr]]), '');
+});

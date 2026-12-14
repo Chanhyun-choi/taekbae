@@ -277,6 +277,35 @@ test('3b. 취소로 뺀 주문이 주소 없이 다시 읽혀 지난번 주소�
   }
 });
 
+// 아래 둘은 일부러 망가뜨리기에서 시험이 못 잡은 자리를 잡으려고 더했다 (12-14).
+test('3c. 고친 줄을 다시 견줄 때 지난 마감 전에 뺀 줄과는 견주지 않는다 (어제 취소한 주문 때문에 오늘 주문이 막히지 않게)', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2, 고등어 3 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, at('2026-12-14T10:00:00'), fakeAI({ [KEY]: [order(), order({ items: '고등어 3' })] }));
+  dropRow(shop, 1); // 갈치는 어제 취소했다
+  assert.ok(closeTwice(shop, at('2026-12-14T17:00:00')).ok);
+  receive(shop, sms('A2', '2026-12-15T09:00:00', '오늘은 갈치 2 보내 주세요'));
+  await readAll(shop, at('2026-12-15T10:00:00'), fakeAI({ [KEY]: [order()] }));
+  const today = live(shop)[0];
+  assert.equal(hasMark(today, 'maybe_dropped'), false, show(shop));
+  editRow(shop, today.id, { items: '갈치 2마리' }, at('2026-12-15T11:00:00'));
+  assert.equal(hasMark(shop.rows.find((r) => r.id === today.id), 'maybe_dropped'), false, `어제 뺀 줄과 견줬다: ${show(shop)}`);
+  assert.deepEqual(wouldSend(shop, at('2026-12-15T17:00:00')), ['갈치 2마리']);
+});
+
+test('3d. 고친 줄을 다시 견줄 때 이미 짝인 뺀 줄(겹쳐서 뺀 줄)과의 짝을 "뺀 주문과 비슷함"으로 바꾸지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 김영희 서울시 가나구 다라로 12 301호'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
+  assert.deepEqual(shop.rows[1].pairs, [[1, 's']], show(shop)); // 짝은 둘째 줄 쪽에 적혀 있다
+  dropRow(shop, 1); // 같은 주문이라 첫 줄을 빼고 둘째 줄을 남겼다
+  assert.deepEqual(wouldSend(shop), ['갈치 2']);
+  editRow(shop, 2, { items: '갈치 2마리' }, NOON);
+  assert.deepEqual(shop.rows[1].pairs, [[1, 's']], show(shop));
+  assert.equal(hasMark(shop.rows[1], 'maybe_dropped'), false, `안내대로 빼면 주문이 없어진다: ${show(shop)}`);
+  assert.deepEqual(wouldSend(shop), ['갈치 2마리']);
+});
+
 /* ---------- 4. 알림과 주소 견주기 ---------- */
 
 test('4a. AI가 알림 안에 줄바꿈을 넣어 와도 한 줄로 받는다 (이어 둔 알림이 두 칸으로 갈리지 않게)', () => {

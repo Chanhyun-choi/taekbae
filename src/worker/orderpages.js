@@ -231,6 +231,8 @@ const showReason = (row) => !!row.reason && (!row.touched || hasRed(row));
 
 // 줄 하나에 하는 일의 단추. 화면이 보여 준 줄의 상태(오늘 보낼 줄, 맡아 둔 줄, 뺀 줄)를 같이 싣는다.
 // 다른 기기에서 그 줄을 빼거나 되살린 뒤에 옛 화면의 단추를 누르면, 서버가 하지 않고 지금 모습을 다시 보게 한다 (12-14 다섯 번째 검증).
+// '빈칸 저장', '지난번 주소', 고치기 화면의 폼에도 같이 싣는다. 전에는 다른 기기에서 뺀 줄을 옛 화면에서 고칠 수 있었고,
+// "저장했어요"가 나와 사장은 그 주문이 나갈 줄로 알았다 (12-14 여섯 번째 검증 뒤의 망가뜨리기를 가르다 찾음).
 const rowForm = (row, act, label, cls = 'plain') => `<form method="post" action="/orders/${row.id}/${act}"><input type="hidden" name="st" value="${esc(row.status)}"><button class="btn small ${cls}" type="submit">${esc(label)}</button></form>`;
 
 // 주문 한 줄. kind: today(오늘 보낼 주문), held(맡아 둔 주문), dropped(뺀 주문), sent(내보낸 주문)
@@ -250,7 +252,7 @@ function orderCard(row, view, kind) {
   // 주소가 빈 줄: 이 손님에게 지난번에 보낸 주소가 있으면 눌러서 고르게 한다
   const picks = acts && view.memory ? view.memory(row) : [];
   const pickBox = picks.length ? `<div class="picks"><p class="hint">이 손님에게 지난번에 보낸 주소가 있어요. 맞는 주소를 누르면 채워져요.</p>
-${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input type="hidden" name="address" value="${esc(e.address)}"><button class="btn small pick" type="submit">지난번 주소: ${e.name ? `${esc(e.name)} · ` : ''}${esc(e.address)}</button></form>`).join('\n')}</div>` : '';
+${picks.map((e) => `<form method="post" action="/orders/${row.id}/fill"><input type="hidden" name="address" value="${esc(e.address)}"><input type="hidden" name="st" value="${esc(row.status)}"><button class="btn small pick" type="submit">지난번 주소: ${e.name ? `${esc(e.name)} · ` : ''}${esc(e.address)}</button></form>`).join('\n')}</div>` : '';
   const buttons = {
     today: `<a class="btn small" href="/orders/${row.id}/edit">고치기</a>${rowForm(row, 'hold', '보류')}${rowForm(row, 'drop', '빼기')}`,
     held: `${rowForm(row, 'today', '오늘 보내기', '')}<a class="btn small" href="/orders/${row.id}/edit">고치기</a>${rowForm(row, 'drop', '빼기')}`,
@@ -287,7 +289,7 @@ function fillBox(row) {
   const blanks = FILL_FIELDS.filter(([k]) => !clean(row[k]));
   if (!blanks.length) return '';
   return `<form method="post" action="/orders/${row.id}/edit" class="form fillin">
-<input type="hidden" name="only" value="blank">
+<input type="hidden" name="only" value="blank"><input type="hidden" name="st" value="${esc(row.status)}">
 ${blanks.map(([, label, input]) => `<label>${label}${input('')}</label>`).join('\n')}
 <div class="row"><button class="btn small" type="submit">빈칸 저장</button></div>
 </form>`;
@@ -508,6 +510,7 @@ ${row && showReason(row) ? `<p class="why">읽은 방법: ${esc(row.reason)}</p>
 <form method="post" action="${action}" class="form">
 ${finish ? '<button type="submit" hidden tabindex="-1" aria-hidden="true">저장</button>' : ''}
 ${!row && thread ? `<input type="hidden" name="key" value="${esc(thread.key)}"><input type="hidden" name="sig" value="${esc(sig)}"><input type="hidden" name="readat" value="${esc(readAt)}">` : ''}
+${row ? `<input type="hidden" name="st" value="${esc(row.status)}">` : ''}
 <label>품목과 수량 ${note('items')}<textarea name="items" rows="2" maxlength="300" placeholder="예: 갈치 2, 대하 1">${esc(r.items)}</textarea></label>
 <label>박스수량<input name="boxes" type="number" inputmode="numeric" min="1" max="99" value="${esc(r.boxes || 1)}"></label>
 <p class="hint">엑셀의 박스수량 칸에 그대로 들어가요.</p>
