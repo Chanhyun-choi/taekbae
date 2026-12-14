@@ -368,7 +368,8 @@ test('"저장하고 하나 더 넣기" 뒤의 폼에는 더 넣지 않고 끝내
   const form = await text(await shop.browser.get(`/orders/new?from=${keyA}`));
   assert.equal(form.includes('action="/orders/thread/skip"'), false, '넣은 주문이 없을 때는 끝내는 단추가 없다');
   const hidden = fieldsIn(form.split('action="/orders/new"')[1]);
-  assert.equal(loc(await shop.browser.post('/orders/new', { ...hidden, finish: 'more', items: '갈치 2', ...full })), `/orders/new?from=${keyA}`);
+  // 읽기 번호를 이어 준다 (12-14 다섯 번째 검증)
+  assert.equal(loc(await shop.browser.post('/orders/new', { ...hidden, finish: 'more', items: '갈치 2', ...full })), `/orders/new?from=${keyA}&at=${hidden.readat}`);
   const form2 = await text(await shop.browser.get(`/orders/new?from=${keyA}`));
   assert.ok(form2.includes('이 문자에서 넣은 주문이 1건 있어요') && form2.includes('더 넣을 주문이 없으면'));
   const skip = fieldsIn(form2.split('action="/orders/thread/skip"')[1]);

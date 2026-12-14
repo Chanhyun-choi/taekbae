@@ -21,7 +21,7 @@ import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js'
 import { storeMessages } from './db.js';
 import { shotsOf, shotIdOf, putShots, restoreShots, failedShotOf } from './shots.js';
 import { messagePage } from './pages.js';
-import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, shownTag, pasteIdOf, memoryOf, fillFromBook, noticeOf, unreadRowsOf } from '../core/shop.js';
+import { raiseDue, closeOut, editRow, holdRow, dropRow, restoreRow, dismissMark, addRow, skipThread, rereadThread, seenThread, threadsOf, pendingThreads, pendingSplit, sigOf, shownTag, readTag, pasteIdOf, memoryOf, fillFromBook, noticeOf, unreadRowsOf } from '../core/shop.js';
 import { hasRed, hasBlank, BLOCKING, EXPORT_HEADERS, DISMISSABLE, CONFIRMABLE, exportLine } from '../core/rows.js';
 import { exportXlsx, exportFileName, XLSX_TYPE } from '../core/xlsx.js';
 import { clean, dayOf, digitsOf, tagOf, isRealDay } from '../core/util.js';
@@ -121,6 +121,8 @@ export function viewOf(state, now) {
     manualOf: (key) => manualBy.get(key) || 0, // 그 손님의 문자를 보고 손으로 넣은 주문 수
     pastOf: (key) => (pendingKeys.has(key) ? notices.get(key).past : ''), // 아직 안 읽은 손님의, 지난 문자에서 이어 온 알림
     tagOf: (thread) => shownTag(state, thread), // 화면이 그 손님에 대해 보여 준 것의 이름표 (넘기기와 봤어요 단추에 싣는다)
+    readTagOf: (thread) => readTag(state, thread), // '다시 읽기' 단추에 싣는 이름표 (읽은 기록의 상태까지 담는다)
+    readNo: state.readNo, // 이 화면을 만들 때의 읽기 번호 (주문 직접 넣기 링크에 싣는다)
     fix, ready, held, dropped, sentToday, blockers,
     unsettled: state.messages.filter((m) => !m.settled).length,
     canClose: !Object.values(blockers).some(Boolean),
@@ -269,8 +271,13 @@ export async function handleOrders(request, env, url, session, now) {
         entered: state.rows.filter((r) => r.threadKey === key && r.source === 'manual' && !r.exported && r.status !== 'drop' && r.seenSig && r.seenSig === sigOf(thread)),
       } : null;
       // 화면이 보여 준 문자의 이름표를 같이 싣는다. 넣은 줄에 '어느 문자까지 보고 넣었는지'를 적는 데 쓴다.
-      // 화면을 열 때의 읽기 번호도 싣는다. 적는 사이에 AI가 이 손님의 문자를 읽어 만든 줄과 견주는 데 쓴다.
-      return html(orderFormPage({ row: null, thread, today: dayOf(now), finish, sig: thread ? sigOf(thread) : '', readAt: String(state.readNo) }));
+      // 읽기 번호도 싣는다. 적는 사이에 AI가 이 손님의 문자를 읽어 만든 줄과 견주는 데 쓴다.
+      // 링크에 실려 온 읽기 번호(at)가 있으면 그것을 쓴다. 링크가 있던 화면을 만든 뒤, 이 화면을 열기 전에 AI가 읽은 줄도
+      // 사장이 보지 못한 줄이다 (12-14 다섯 번째 검증에서 찾음). 그런 줄은 이 화면에 같이 알린다.
+      const atParam = url.searchParams.get('at') || '';
+      const at = /^\d{1,9}$/.test(atParam) ? Math.min(Number(atParam), state.readNo) : state.readNo;
+      const later = thread ? state.rows.filter((r) => r.source === 'ai' && r.threadKey === key && !r.exported && r.status !== 'drop' && r.readNo > at) : [];
+      return html(orderFormPage({ row: null, thread, today: dayOf(now), finish, sig: thread ? sigOf(thread) : '', readAt: String(at), later }));
     }
     const form = await formOf(request);
     const fields = patchOf(form, { boxes: 0 });
@@ -305,7 +312,8 @@ export async function handleOrders(request, env, url, session, now) {
     // 그사이 새 문자가 왔으면 어느 단추를 눌렀든 그 문자를 보게 한다
     if (open && (stale || finish === 'done')) return back('?n=addednew', `#t${key}`);
     // 하나 더 넣기: 같은 문자를 보면서 바로 다음 주문을 적게 폼으로 돌아간다
-    if (open && finish === 'more') return redirect(`/orders/new?from=${encodeURIComponent(key)}`);
+    // 읽기 번호도 이어 준다 (앞의 화면을 연 뒤에 AI가 읽은 줄을 다음 화면도 알아보게)
+    if (open && finish === 'more') return redirect(`/orders/new?from=${encodeURIComponent(key)}${/^\d{1,9}$/.test(clean(form.readat)) ? `&at=${clean(form.readat)}` : ''}`);
     // 읽지 못한 문자를 보고 넣었으면 그 문자 카드로 돌아간다. 카드가 넣은 주문 수와 남은 일('다 넣었어요')을 알려 준다.
     // (줄로 보내면 맨 위의 카드에는 "읽지 못했어요"만 남아 있어, 안 들어간 줄 알고 또 넣게 된다)
     if (open) return back('?n=addedopen', `#t${key}`);
@@ -395,12 +403,19 @@ export async function handleOrders(request, env, url, session, now) {
       wasBlocked = isBlocked(state);
       if (th[1] === 'skip') return skipThread(state, key, now, tag);
       if (th[1] === 'seen') return seenThread(state, key, tag);
+      // 다시 읽기도 화면에 보인 그대로일 때만 한다. 그사이 그 손님이 읽혔고 사장이 그 줄에 손을 댔으면(겹친 줄 하나를 뺐으면)
+      // 옛 화면의 다시 읽기가 그 결과를 뒤집는다 (12-14 다섯 번째 검증에서 찾음). 이름표가 없는 요청은 전처럼 받는다.
+      if ('tag' in form) {
+        const thread = threadsOf(state).find((t) => t.key === key);
+        if (thread && tag !== readTag(state, thread)) return 'reread';
+      }
       return rereadThread(state, key, now);
     });
     if (!done) return notFound();
     if (!done.out) return back('?n=gone');
     // 화면을 연 뒤에 그 손님의 새 문자가 왔거나 다시 읽혔다. 사람이 보지 않은 문자는 넘기지 않고, 다시 보게 한다.
     if (done.out === 'changed') return back('?n=newmsg', `#t${key}`);
+    if (done.out === 'reread') return back('?n=readagain', `#t${key}`);
     // 이 문자를 넘겨서 막던 것이 모두 풀렸으면 맨 위 알림에 "이제 파일을 만들 수 있어요"를 같이 보여 준다
     // (c=t. 줄에 한 일은 c=줄 번호라서, 줄 번호와 겹치지 않는 글자를 쓴다)
     const c = justCleared(wasBlocked, done.state) ? '&c=t' : '';
@@ -440,6 +455,8 @@ export async function handleOrders(request, env, url, session, now) {
     if (!row) return false;
     wasRed = row.status === 'today' && hasRed(row);
     wasBlocked = isBlocked(state);
+    // 단추에 실려 온, 화면이 보여 준 줄의 상태가 지금과 다르면 하지 않는다 (다른 기기에서 빼거나 되살린 뒤의 옛 화면)
+    if ('st' in form && clean(form.st) !== row.status) return 'moved';
     if (act === 'edit') {
       const blankOnly = clean(form.only) === 'blank';
       const patch = patchOf(form, row, blankOnly);
@@ -447,12 +464,13 @@ export async function handleOrders(request, env, url, session, now) {
       return editRow(state, id, patch, now);
     }
     // 지난번 주소 고르기: 주소록에 있는 주소만 채워진다
-    if (act === 'fill') return fillFromBook(state, id, form.address);
+    if (act === 'fill') return fillFromBook(state, id, form.address, now);
     if (act === 'hold') return holdRow(state, id, '');
     if (act === 'drop') return dropRow(state, id);
     if (act === 'restore') return restoreRow(state, id, now);
     // 오늘 보내기: 출고일이 뒤로 잡힌 줄은 출고일을 지우고, 날짜 없이 보류한 줄은 그대로 되살린다
-    if (act === 'today') return row.shipDate ? editRow(state, id, { shipDate: '' }, now) : restoreRow(state, id, now);
+    // 뺀 줄은 되살리기로만 되살린다 (되살리기는 살아 있는 줄과 다시 견준다)
+    if (act === 'today') return row.status === 'drop' ? false : row.shipDate ? editRow(state, id, { shipDate: '' }, now) : restoreRow(state, id, now);
     // 표시 확인: 사람이 눌러 지울 수 있는 표시만 받는다
     const mark = clean(form.mark);
     // '새 문자' 표시는 화면이 보여 준 문자까지만 본 것으로 친다. 화면을 연 뒤에 그 손님의 새 문자가 더 왔으면 지우지 않고 다시 보게 한다.
@@ -460,14 +478,19 @@ export async function handleOrders(request, env, url, session, now) {
     if ((mark === 'new_msg' || mark === 'new_unread') && clean(form.sig) !== tagOf(row.seenSig || '')) return 'changed';
     // '다른 주문이에요'에는 화면이 보여 준 비슷한 줄들이 실려 온다. 그 줄들과의 짝만 지운다.
     // 그사이 보여 준 줄이 빠지고 다른 줄이 비슷한 줄로 나왔으면 아무것도 지우지 않고 다시 보게 한다.
-    if (mark === 'maybe_same' && 'twins' in form) {
-      const shown = clean(form.twins).split(',').filter((v) => /^\d{1,9}$/.test(v)).map(Number);
-      return dismissMark(state, id, mark, shown) || (row.marks.includes('maybe_same') ? 'twinchanged' : false);
+    // '새 주문이에요'에는 화면이 보여 준 뺀 주문들이 실려 온다. 그것들과의 짝만 바꾼다 (12-14 다섯 번째 검증).
+    const list = mark === 'maybe_same' ? form.twins : mark === 'maybe_dropped' ? form.gone : undefined;
+    if (list !== undefined) {
+      const shown = clean(list).split(',').filter((v) => /^\d{1,9}$/.test(v)).map(Number);
+      // 보여 준 줄과의 짝을 바꾼 뒤에도 표시가 남으면(화면에 없던 짝이 있다) 그렇다고 알린다. 말없이 돌아가면 단추가 안 듣는 것처럼 보인다.
+      const ok = dismissMark(state, id, mark, shown);
+      return row.marks.includes(mark) ? 'twinchanged' : ok;
     }
     return (DISMISSABLE.includes(mark) || CONFIRMABLE.includes(mark)) && dismissMark(state, id, mark);
   });
   if (!done) return notFound();
   if (done.out === 'changed') return back('?n=newmsg', `#r${id}`);
+  if (done.out === 'moved') return back('?n=moved', `#r${id}`);
   if (done.out === 'twinchanged') return back('?n=twinchanged', `#r${id}`);
   if (done.out === 'nofill') return back('?n=nofill', `#r${id}`);
   // 줄이 없으면: 그사이 손님의 새 문자가 와서 다시 읽혔거나, 다른 기기에서 이미 내보냈다

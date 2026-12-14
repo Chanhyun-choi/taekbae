@@ -352,17 +352,21 @@ test('"다른 주문이에요"는 화면이 보여 준 짝만 지운다. 화면�
 });
 
 test('"새 주문이에요"(뺀 주문과 비슷함)는 그 짝만 지우고, 살아 있는 줄과의 짝은 남긴다', async () => {
+  // 12-14 다섯 번째 검증 뒤: 겹친 두 줄 가운데 하나를 뺀 것은 취소가 아니라서 '뺀 주문과 비슷함'의 상대가 되지 않는다.
+  // 그래서 취소로 뺀 줄 하나에서 시작한다.
   const shop = newShop({ strictMarks: true });
   receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  dropRow(shop, 1); // 취소
   receive(shop, sms('A2', '2026-12-14T10:01:00', '갈치 2'));
-  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
-  dropRow(shop, 2);
   receive(shop, sms('A3', '2026-12-14T11:00:00', '입금했어요'));
   await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
-  const [a, b] = shop.rows.filter((r) => r.id > 2);
+  const [a, b] = shop.rows.filter((r) => r.id > 1);
   assert.deepEqual(blockingOf(b), ['maybe_dropped', 'maybe_same'], show(shop));
   dismissMark(shop, b.id, 'maybe_dropped');
   assert.deepEqual([blockingOf(b), b.maybeOf], [['maybe_same'], a.id]);
+  // 뺀 줄과의 짝은 지워지지 않고 종류만 바뀐다 (뺀 줄을 되살리면 다시 막는다)
+  assert.deepEqual(b.pairs.find((p) => p[0] === 1), [1, 's']);
 });
 
 /* ---------- 8. 짝과 보류, 내보냄, 보관 기간 ---------- */
@@ -429,12 +433,12 @@ test('긴 알림은 받을 때 뒤쪽을 덜어 내서, 이어 둘 때 첫머리
 test('"새 주문이에요"는 빠진 줄과의 같은 주문 짝(s)까지 지우지 않는다: 그 줄을 되살리면 두 줄이 다시 서로 막는다', async () => {
   const shop = newShop({ strictMarks: true });
   receive(shop, sms('A1', '2026-12-14T10:00:00', '갈치 2'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order()] }));
+  dropRow(shop, 1); // 취소 (겹친 줄 하나를 뺀 것은 '뺀 주문과 비슷함'의 상대가 되지 않는다. 12-14 다섯 번째 검증)
   receive(shop, sms('A2', '2026-12-14T10:01:00', '갈치 2'));
-  await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
-  dropRow(shop, 2);
   receive(shop, sms('A3', '2026-12-14T11:00:00', '입금했어요'));
   await readAll(shop, NOON, fakeAI({ [KEY]: [order(), order()] }));
-  const [a, b] = shop.rows.filter((r) => r.id > 2);
+  const [a, b] = shop.rows.filter((r) => r.id > 1);
   dropRow(shop, a.id);                        // 두 번 읽힌 쪽을 뺐다
   assert.deepEqual(blockingOf(b), ['maybe_dropped'], show(shop));
   dismissMark(shop, b.id, 'maybe_dropped');   // 남은 줄은 새 주문이라고 확인했다

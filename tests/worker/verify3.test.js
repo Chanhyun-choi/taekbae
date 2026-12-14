@@ -202,8 +202,13 @@ test('이어 온 알림이 길어도 글자가 깨져 실리지 않는다', opts
   aiBy({ [KEY]: answer([]) });
   await shop.browser.post('/orders/read');
   assert.ok((await shop.page()).includes('끝까지 봐 주세요'));
+  // 알림 하나씩 줄을 바꿔 이어 둔다. 넘치면 가장 긴 알림의 뒤를 덜어 내고, 알림마다 첫머리는 남는다 (12-14 다섯 번째 검증)
   const carry = (await readsOf(shop))[0].carry;
-  assert.ok(carry.startsWith('…') && carry.endsWith('😀끝까지 봐 주세요'), JSON.stringify(carry.slice(-12)));
+  const notes = carry.split('\n');
+  assert.equal(notes.length, 3, JSON.stringify(carry.slice(0, 12)));
+  assert.ok(notes[0].startsWith('😀') && notes[0].endsWith('…'), JSON.stringify(notes[0].slice(-4)));
+  assert.ok(notes[2].endsWith('😀끝까지 봐 주세요'), JSON.stringify(carry.slice(-12)));
+  assert.ok(Array.from(carry).length <= 600);
   assert.equal(/�|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(carry), false);
 });
 

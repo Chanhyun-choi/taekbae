@@ -988,7 +988,7 @@ test('읽기가 실패했다가 다시 읽히면 알림은 새로 읽은 것 하
   assert.deepEqual(noticeOf(shop, T3(shop)), { now: '', past: '' }, '다시 읽은 결과에 알림이 없으면 없는 것이다');
 });
 
-test('이어 온 알림이 길면 오래된 앞쪽을 덜어 내고 줄임표를 붙인다. 글자가 반으로 갈리지 않는다', async () => {
+test('이어 온 알림이 길면 알림마다 첫머리를 남기고 긴 알림의 뒤를 덜어 내 줄임표를 붙인다. 글자가 반으로 갈리지 않는다', async () => {
   const shop = newShop({ strictMarks: true });
   // 알림 하나는 받을 때 280자에서 잘리므로(read.js의 ATTENTION_MAX), 마감 세 번에 걸친 알림 셋이 이어져 600자를 넘게 한다.
   // 앞의 둘은 그림 글자로만 채워서, 어디서 덜어 내도 그림 글자의 한가운데가 갈릴 수 있게 한다.
@@ -1001,8 +1001,13 @@ test('이어 온 알림이 길면 오래된 앞쪽을 덜어 내고 줄임표를
   receive(shop, sms('A4', '010-0000-0001', '2026-12-17T10:00:00', '네'));
   await readAll(shop, NOON + 3 * DAY, fakeAI({ [KEY]: { orders: [] } }).ai);
   const past = noticeOf(shop, T3(shop)).past;
-  assert.equal(Array.from(past).length, 600);
-  assert.ok(past.startsWith('…') && past.endsWith('😀끝까지 봐 주세요'), past.slice(-20));
+  // 12-14 다섯 번째 검증 뒤: 이어 둔 글의 앞쪽을 통째로 덜어 내면 가장 오래된 알림의 첫머리(무엇에 대한 알림인지)가 사라진다.
+  // 알림 셋이 모두 남고, 넘친 만큼 가장 긴 알림의 뒤가 덜어진다. 이어 둔 글은 600자 안이다.
+  const notes = past.split(' / ');
+  assert.equal(notes.length, 3, past.slice(0, 40));
+  assert.ok(notes[0].startsWith('😀') && notes[0].endsWith('…'), notes[0].slice(-5));
+  assert.ok(notes[2].endsWith('😀끝까지 봐 주세요'), notes[2].slice(-20));
+  assert.ok(Array.from(shop.reads[KEY].carry).length <= 600);
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(past), false, '짝 잃은 글자가 없다');
   // 짧은 알림은 그대로다
   const small = newShop();

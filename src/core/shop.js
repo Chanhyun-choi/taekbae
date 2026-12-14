@@ -111,6 +111,14 @@ export const shownTag = (state, thread) => {
   return tagOf(`${sigOf(thread)}|${rd.attention || ''}|${rd.carry || ''}`);
 };
 
+// '다시 읽기' 단추에 싣는 이름표: 위의 것에 더해 읽은 기록의 상태(읽지 못했는지, 언제 적혔는지)까지 담는다.
+// 화면을 연 뒤에 그 손님이 다시 읽혔으면(예약 실행이 읽어 냈거나 다른 기기에서 읽혔으면) 옛 화면의 다시 읽기를 하지 않는다.
+// 사장이 그 결과에 손을 댄 뒤(겹친 줄 하나를 뺐다)에 옛 화면이 그것을 뒤집지 않게 한다 (12-14 다섯 번째 검증에서 찾음).
+export const readTag = (state, thread) => {
+  const rd = state.reads[thread.key] || {};
+  return tagOf(`${shownTag(state, thread)}|${rd.failed ? 1 : 0}|${rd.at || 0}`);
+};
+
 // 문자 이름표 둘에 같은 문자가 하나라도 들어 있는지 ('A1,A2'와 'A2,A3'은 A2가 같다)
 const sharesMsg = (a, b) => {
   const ids = new Set(String(b || '').split(','));
@@ -122,16 +130,34 @@ const sharesMsg = (a, b) => {
 // 새 문자를 읽어도 그 내용은 다시 나오지 않는다. 그래서 carry 칸에 옮겨 두고 사람이 '봤어요'를 누를 때까지 보여 준다.
 // 옛 알림이 지금 문자에 대한 것이면(같은 문자를 다시 읽는 것이면) 새로 읽은 알림이 대신하므로 옮기지 않는다.
 //   all  새 기록이 AI가 읽은 것이 아닐 때(사람이 넘김). 대신할 새 알림이 없으므로 지금 문자에 대한 옛 알림도 옮긴다.
+//   이어 둔 알림은 하나씩 줄을 바꿔 적는다. 알림 글 안에 ' / '가 들어 있어도 알림 하나로 남는다
+//   (전에는 ' / '로 이어서, 알림 하나가 둘로 갈려 같은 알림이 두 칸에 두 번 보였다. 12-14 다섯 번째 검증에서 찾음).
 function carryOf(last, sig, all) {
   if (!last) return '';
   const old = last.attention && (all || !sharesMsg(last.sig, sig)) ? last.attention : '';
-  return clipHead([last.carry, old].filter(Boolean).join(' / '), 600);
+  return fitNotes([...notesOf(last.carry), ...notesOf(old)], 600).join('\n');
 }
-// 길이 한도에 맞춘다. 넘치면 오래된 앞쪽을 덜어 내고 '…'을 붙인다 (말없이 자르지 않는다).
+// 이어 둔 알림 글을 알림 하나씩으로 나눈다 (AI가 적은 알림 하나에는 줄바꿈이 없다. 받을 때 한 칸으로 줄인다)
+export const notesOf = (text) => String(text || '').split('\n').map((t) => t.trim()).filter(Boolean);
+// 알림들을 길이 한도에 맞춘다. 넘치면 가장 긴 알림의 뒤를 덜어 내고 '…'을 붙인다. 알림마다 첫머리(무엇에 대한 알림인지)는 남긴다.
+// (전에는 이어 둔 글의 앞쪽을 덜어 내서, 가장 오래된 알림이 첫머리 없이 꼬리만 남았다. 12-14 다섯 번째 검증에서 찾음)
+// 알림이 너무 많아 첫머리만 남겨도 넘치면 가장 오래된 알림부터 덜어 내고 맨 앞에 '…'을 둔다 (말없이 자르지 않는다).
 // 글자 단위로 세어서 이모지 같은 글자가 반으로 갈리지 않게 한다.
-function clipHead(text, max) {
-  const chars = Array.from(text);
-  return chars.length > max ? `…${chars.slice(chars.length - max + 1).join('')}` : text;
+const NOTE_HEAD = 40;
+function fitNotes(list, max) {
+  let notes = list.map((t) => Array.from(t));
+  const size = () => notes.reduce((n, c) => n + c.length, 0) + Math.max(0, notes.length - 1);
+  let cut = false;
+  while (size() > max) {
+    const longest = notes.reduce((a, c, i) => (c.length > notes[a].length ? i : a), 0);
+    const over = size() - max;
+    if (notes[longest].length > NOTE_HEAD + 1) {
+      const keep = Math.max(NOTE_HEAD, notes[longest].length - over - 1);
+      notes[longest] = [...notes[longest].slice(0, keep), '…'];
+    } else { notes = notes.slice(1); cut = true; }
+  }
+  const out = notes.map((c) => c.join(''));
+  return cut ? ['…', ...out] : out;
 }
 // 읽은 기록을 새로 적을 때 쓴다. 이어 갈 알림이 있을 때만 carry 칸을 단다.
 const withCarry = (rec, last, all = false) => { const c = carryOf(last, rec.sig, all); return c ? { ...rec, carry: c } : rec; };
@@ -155,7 +181,8 @@ export function noticeOf(state, thread) {
   const now = fresh ? mine : '';
   // 넘긴 문자의 알림을 이어 둔 뒤에 같은 문자가 다시 읽혀 같은 알림이 또 나오면, 두 칸에 같은 글이 두 번 보인다.
   // 보여 줄 때만 겹친 것을 덜어 낸다 (이어 둔 알림은 '봤어요'를 누를 때까지 그대로 둔다. 12-14 네 번째 검증에서 찾음).
-  const past = [rd.carry, settled || rd.failed ? mine : ''].filter(Boolean).join(' / ').split(' / ').filter((t) => t && t !== now);
+  // 알림 하나씩 견준다 (알림 글 안의 ' / '로 가르지 않는다. 12-14 다섯 번째 검증에서 찾음).
+  const past = [...notesOf(rd.carry), ...(settled || rd.failed ? notesOf(mine) : [])].filter((t) => t !== now);
   return { now, past: [...new Set(past)].join(' / ') };
 }
 
@@ -279,15 +306,70 @@ export function applyRead(state, thread, answer, now, sig) {
   //    뺀 줄은 그 줄을 뺄 때 본 문자 그대로를 다시 읽었을 때만 같은 주문으로 친다. 뺀 뒤에 손님의 새 문자가 왔으면
   //    ("그냥 보내주세요"일 수 있다) 새 줄을 넣는다. 그 줄에는 아래 3번이 '뺀 주문과 비슷함'을 붙여 사람이 고르게 한다.
   //    (넣지 않으면 새 줄도 표시도 없이 새 문자가 정리 끝이 되어 주문이 빠진다. 12-14 검증에서 찾음)
+  //    새 줄이 어느 옛 줄의 자리인지는 이 차례로 정한다 (12-14 다섯 번째 검증에서 찾음):
+  //      1. 처음 값이 같은 살아 있는 손댄 줄(고침, 보류, 표시 지움)이 있으면 그 줄이다. 넣지 않는다.
+  //      2. 처음 값이 같은 손대지 않은 줄이 이번에 버려지면 그 줄의 자리다. 새 줄로 넣는다.
+  //      3. 처음 값이 같은 뺀 줄이 있으면(뺄 때 본 문자 그대로를 다시 읽었을 때만) 그 줄이다. 넣지 않는다.
+  //    전에는 3이 2보다 먼저라서, 같은 주문이 두 줄로 읽혀 하나를 뺀 뒤 같은 문자를 다시 읽으면 뺀 줄이 새 줄을 가져가고
+  //    남겨 둔 줄은 버려져 주문이 하나도 남지 않았다. 같은 처음 값의 두 줄 가운데 하나를 빼고 하나를 남겼으면 사람이 바란 것은 하나다.
+  const slots = new Map(); // 처음 값 → 이번에 버려지는 손대지 않은 줄들
+  for (const r of old) if (!r.touched) slots.set(r.orig, [...(slots.get(r.orig) || []), r]);
   const used = new Set();
   const added = [];
+  const take = (r, ok) => { const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && ok(x)); if (k) used.add(k); return !!k; };
+  const byId = new Map(state.rows.map((x) => [x.id, x]));
+  // 버려지는 줄의 자리를 이어받는 새 줄은, 그 줄과 같은 주문일 수 있다던 뺀 줄을 '뺀 주문과 비슷함'의 상대로 보지 않는다.
+  // 같은 주문 두 줄 가운데 하나를 빼고 하나를 남긴 뒤 손님의 새 문자로 다시 읽히면, 남은 주문에 그 표시가 붙어
+  // 안내대로 빼면 주문이 빠졌다. 그 뺀 줄은 남겨 둔 줄과 겹쳐서 뺀 것이다 (12-14 다섯 번째 검증에서 찾음).
+  const sPaired = (a, b) => pairsOf(a).some((p) => p[0] === b.id && p[1] === 's') || pairsOf(b).some((p) => p[0] === a.id && p[1] === 's');
+  const quietOf = (slot, extra = []) => {
+    const quiet = new Set(pairsOf(slot).filter((p) => p[1] === 's').map((p) => p[0]));
+    for (const x of state.rows) if ((x.pairs || []).some((p) => p[0] === slot.id && p[1] === 's')) quiet.add(x.id);
+    for (const x of extra) quiet.add(x.id);
+    return [...quiet].filter((id) => byId.has(id) && byId.get(id).status === 'drop');
+  };
+  // 뺀 줄에서 '같은 주문일 수 있음' 짝을 따라가(이 손님의 AI 줄 가운데 뺀 줄만 거쳐서) 이번에 버려지는 손대지 않은 줄에 닿으면,
+  // 그 뺀 줄은 남겨 둔 그 줄과 겹쳐서 뺀 것이다. 닿은 줄과 거쳐 온 뺀 줄들을 돌려준다.
+  // 짝 하나하나가 품목과 받는 곳까지 비슷할 때만 따라간다. '같은 주문일 수 있음'은 받는 곳을 보지 않고도 붙어서,
+  // 서울로 가는 주문과 짝이던 부산 주문을 전화로 취소해 뺐는데 그 짝을 따라가면, 다시 읽힌 취소 주문이 서울 주문의 자리로
+  // 표시 없이 들어갔다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
+  const alike = (a, b) => maybeDropped(a, b) || maybeDropped(b, a);
+  const dupChain = (k) => {
+    const seen = new Set([k]); const queue = [k];
+    while (queue.length) {
+      const a = queue.shift();
+      for (const list of slots.values()) { const d = list.find((d) => sPaired(a, d) && alike(a, d)); if (d) return { d, chain: [...seen] }; }
+      for (const b of keepers) if (!seen.has(b) && b.status === 'drop' && sPaired(a, b) && alike(a, b)) { seen.add(b); queue.push(b); }
+    }
+    return null;
+  };
   for (const r of fresh) {
-    const twin = keepers.find((k) => !used.has(k) && k.orig === r.orig && (k.status !== 'drop' || k.seenSig === sig));
-    if (twin) { used.add(twin); continue; }
+    if (take(r, (k) => k.status !== 'drop')) continue;
+    const slot = (slots.get(r.orig) || []).shift();
+    if (slot) r.quiet = quietOf(slot);
+    else {
+      const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && x.status === 'drop' && x.seenSig === sig);
+      if (k) {
+        used.add(k);
+        // 뺀 줄을 그대로 다시 읽은 것이면 넣지 않는다. 다만 그 뺀 줄이 남겨 둔 줄과 겹쳐서 뺀 것이고 남겨 둔 줄이 이번에 버려지면,
+        // 새 줄은 남겨 둔 줄의 자리를 이어받는다. AI가 이번에는 남겨 둔 줄이 아니라 뺀 줄과 같은 글자로 읽었을 뿐이다.
+        // 같은 주문이 세 줄로 읽혀 둘을 빼고 하나를 남긴 뒤 다시 읽혔을 때, 전에는 새 줄을 넣지 않고 남겨 둔 줄은 버려서
+        // 주문이 빠졌다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
+        const hit = dupChain(k);
+        if (!hit) continue;
+        const list = slots.get(hit.d.orig);
+        list.splice(list.indexOf(hit.d), 1);
+        r.quiet = quietOf(hit.d, hit.chain);
+      }
+    }
     r.id = state.nextRowId++;
     r.readNo = readNo;
     r.open = true;
     r.seenSig = sig; // 이 줄이 어느 문자까지 보고 읽힌 것인지. 사람이 손댄 뒤에 새 문자가 오면 아래 4번에서 알린다.
+    // 버려지는 줄의 자리를 이어받았으면 그 줄의 '같은 주문일 수 있음' 짝(뺀 줄)도 이어받는다. 버려지는 줄과 함께 짝이 사라지면,
+    // 다음에 또 다시 읽힐 때 AI가 뺀 줄과 같은 글자로 읽은 새 줄이 남겨 둔 주문인지 알 수 없어 넣지 않게 되고 주문이 빠진다.
+    // 뺀 줄과의 이 짝은 표시를 만들지 않는다. 그 뺀 줄을 되살리면 '이미 받아 둔 주문일 수 있음'이 돌아온다.
+    for (const id of r.quiet || []) if (!pairsOf(r).some((p) => p[0] === id)) (r.pairs ||= []).push([id, 's']);
     applyMemory(state, r);
     // 사람에게 처음 보인 값을 적어 둔다. 내보낼 때 견줘서 '사람이 고친 칸'을 센다.
     r.first = { items: r.items, name: r.name, phone: r.phone, address: r.address, shipDate: r.shipDate };
@@ -306,15 +388,18 @@ export function applyRead(state, thread, answer, now, sig) {
   //    손으로 넣은 줄이 여럿이면 주소가 비슷한 줄과 짝짓는다. 두 곳으로 넣었다가 한 곳(부산)을 뺐을 때,
   //    다시 읽힌 부산 줄이 남은 서울 줄을 가리키면 '다른 주문이에요'를 눌러 취소된 주문이 나간다 (12-14 네 번째 검증에서 찾음).
   //    주소로 가리지 못하면(주소가 없거나 어느 것과도 비슷하지 않으면) 모두와 짝짓는다.
+  //    버려지는 줄의 자리를 이어받은 새 줄은, 그 줄과 같은 주문일 수 있다던 뺀 손 줄과는 견주지 않는다 (위의 quiet).
   const hand = state.rows.filter((x) => x.source === 'manual' && !x.exported && x.threadKey === thread.key
     && sharesMsg(x.seenSig, sig) && (x.status !== 'drop' || !x.closedOn));
   for (const r of added) {
-    const near = hand.filter((x) => likeAddr(x.address, r.address));
-    for (const x of (near.length ? near : hand)) linkPair(r, x, x.status === 'drop' || x.reborn ? 'd' : 's');
+    const mine = hand.filter((x) => !(r.quiet || []).includes(x.id));
+    const near = mine.filter((x) => likeAddr(x.address, r.address));
+    for (const x of (near.length ? near : mine)) linkPair(r, x, x.status === 'drop' || x.reborn ? 'd' : 's');
   }
 
   //    같은 읽기에서 나온 줄끼리도 받는 곳까지 같으면 같은 주문을 두 번 읽은 것일 수 있다 (겹치게 나눠 올린 긴 캡처, 두 번 보낸 문자).
   markTwice(added, today);
+  for (const r of added) delete r.quiet;
 
   // 4. 이 손님의 줄 가운데 이번 읽기에서 새로 나온 것이 아닌 줄에는, 그 줄이 본 문자보다 새 문자가 왔으면 '새 문자 있음'을 붙인다.
   //    예전 마감에서 넘어온 줄(맡아 둔 주문), 사람이 손대서 그대로 둔 줄, 문자를 보고 손으로 넣은 줄이 여기에 든다.
@@ -347,7 +432,8 @@ function markOverlaps(state, added, today, skip, { wide = false, dropped = true 
     // 이미 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다 (문자는 어제와 오늘 내보낸 것과 견준다)
     if (!r.marks.includes('maybe_sent') && sent.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
     // 사장이 뺀 주문과 비슷하다. 뺀 주문이 글자만 조금 달리 읽혀 표시 없이 되살아나지 않게 한다.
-    for (const x of gone) if (maybeDropped(x, r, today)) linkPair(r, x, 'd');
+    // 버려지는 줄의 자리를 이어받은 새 줄은 그 줄과 겹쳐서 뺀 줄을 견주지 않는다 (applyRead의 quiet)
+    for (const x of gone) if (!(r.quiet || []).includes(x.id) && maybeDropped(x, r, today)) linkPair(r, x, 'd');
   }
 }
 
@@ -393,6 +479,10 @@ function pairsOf(r) {
 //   rowById  줄 번호 → 줄
 export const twinsOf = (rowById, r) => (r.pairs || []).map((p) => rowById.get(p[0]))
   .filter((t) => t && t.status !== 'drop' && !t.exported);
+// 줄 r이 다시 읽은 것일 수 있는 뺀 주문들의 번호 (빠져 있거나 보관 기간이 지나 지워진, 종류 'd'의 짝).
+// 화면의 '뺀 주문 보기'와 '새 주문이에요' 단추가 쓴다. '새 주문이에요'는 화면이 보여 준 것들과의 짝만 바꾼다.
+export const goneOf = (rowById, r) => (r.pairs || [])
+  .filter((p) => p[1] === 'd' && (!rowById.get(p[0]) || rowById.get(p[0]).status === 'drop')).map((p) => p[0]);
 
 // 읽기 결과가 어떤 줄이 되는지만 본다. 가게 자료는 건드리지 않는다.
 // 진짜 AI의 답을 채점할 때 쓴다. 보낸 번호 채우기, 주소록 채우기, 겹친 주문 표시까지 끝난 줄을 정답과 견준다.
@@ -447,7 +537,7 @@ export function memoryOf(state, row) {
 }
 
 // 기억한 주소 가운데 사람이 고른 것을 줄에 채운다. 주소록에 그 주소가 없거나 줄에 이미 주소가 있으면 아무것도 하지 않는다.
-export function fillFromBook(state, id, address) {
+export function fillFromBook(state, id, address, now = Date.now()) {
   const squash = (a) => clean(a).replace(/\s/g, '');
   const want = squash(address);
   const row = rowById(state, id);
@@ -455,6 +545,7 @@ export function fillFromBook(state, id, address) {
   if (!e) return false;
   fillMemory(row, e);
   row.touched = true; // 사람이 고른 줄이다. 다시 읽어도 바꾸지 않는다.
+  recheckTwice(state, row, dayOf(now)); // 빈 주소를 채웠으니 같은 읽기의 줄과 다시 견준다
   crossMarks(state);
   return true;
 }
@@ -542,14 +633,31 @@ export function editRow(state, id, patch, now) {
   // 출고일을 바꾸면 그날까지 맡아 두거나, 오늘 것으로 되돌린다
   if ('shipDate' in patch && r.status !== 'drop') r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
   r.touched = true;
+  // 받는 곳이나 품목을 고쳤으면 같은 읽기의 줄과 다시 견준다 (빈 주소를 채우면 같은 주문 두 줄이 드러난다)
+  if (['items', 'name', 'phone', 'address', 'shipDate'].some((k) => k in patch)) recheckTwice(state, r, dayOf(now));
   crossMarks(state);
   return true;
 }
 
+// 같은 읽기에서 함께 나온 줄끼리는 받는 곳까지 같을 때만 같은 주문일 수 있다고 본다(markTwice). 한쪽 주소가 비어 있으면 견주지 않는다.
+// 그래서 사람이 빈 주소를 채우거나 칸을 고친 뒤에 다시 견준다. 겹치게 나눠 올린 긴 캡처의 겹친 자리에서 한쪽만 주소가 잘려 읽히면,
+// 빈칸을 채운 순간 같은 주문 두 줄이 표시 없이 나갈 수 있었다 (12-14 다섯 번째 검증에서 찾음).
+// 이미 짝인 줄과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다 (linkPair).
+function recheckTwice(state, r, today) {
+  if (r.source !== 'ai' || !r.readNo || r.status === 'drop') return;
+  for (const x of state.rows) {
+    if (x === r || x.source !== 'ai' || x.readNo !== r.readNo || x.threadKey !== r.threadKey || x.exported || x.status === 'drop') continue;
+    if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
+    if (maybeTwice(x, r, today)) linkPair(r, x, x.reborn ? 'd' : 's');
+  }
+}
+
 // 보류: 이번 마감에서 빼고 맡아 둔다. 날짜를 주면 그날, 안 주면 다음 마감에 다시 나온다.
+// 뺀 줄은 보류하지 않는다. 되살리기만 뺀 줄을 되살린다 (다른 기기에서 뺀 줄에 옛 화면의 '보류'를 누르면,
+// 뺀 주문이 되살리기의 견주기 없이 맡아 둔 주문이 되어 다음 마감에 나갔다. 12-14 다섯 번째 검증에서 찾음).
 export function holdRow(state, id, date) {
   const r = rowById(state, id);
-  if (!r) return false;
+  if (!r || r.status === 'drop') return false;
   r.status = 'hold';
   r.shipDate = clean(date);
   r.touched = true;
@@ -570,7 +678,8 @@ export function dropRow(state, id) {
 // 표시를 눌러 지운다 (확인했다는 뜻)
 // 칸의 모양을 보고 프로그램이 붙이는 표시(주소가 짧다, 전화번호 모양이 다르다)는 줄에 적힌 표시가 아니라서,
 // '이대로 맞다'고 확인한 것을 줄에 적어 둔다. 빈칸은 확인으로 넘어갈 수 없다.
-//   shown  '다른 주문이에요'에서 화면이 보여 준 비슷한 줄들의 번호 (없으면 지금 살아 있는 짝 모두)
+//   shown  '다른 주문이에요'에서 화면이 보여 준 비슷한 줄들의 번호, '새 주문이에요'에서 화면이 보여 준 뺀 주문들의 번호
+//          (없으면 지금 그 표시를 만드는 짝 모두)
 export function dismissMark(state, id, mark, shown) {
   const r = rowById(state, id);
   if (r && CONFIRMABLE.includes(mark) && flagsOf(r).includes(mark)) {
@@ -592,14 +701,23 @@ export function dismissMark(state, id, mark, shown) {
     const hit = (p) => {
       const t = byId.get(p[0]);
       if (mark === 'maybe_same') return !!t && t.status !== 'drop' && !t.exported && (!shown || shown.includes(t.id));
-      return p[1] === 'd' && (!t || t.status === 'drop');
+      // '새 주문이에요'도 화면이 보여 준 뺀 주문(shown)이 실려 오면 그것들과의 짝만 바꾼다 (12-14 다섯 번째 검증에서 찾음)
+      return p[1] === 'd' && (!t || t.status === 'drop') && (!shown || shown.includes(p[0]));
     };
     const done = pairsOf(r).filter(hit).map((p) => p[0]);
     if (!done.length) return false;
-    r.pairs = r.pairs.filter((p) => !hit(p));
-    r.rejected = [...new Set([...(r.rejected || []), ...done])];
-    // 상대 쪽에 적힌 같은 짝도 지운다 (둘이 다른 주문이라는 확인은 양쪽에 같다)
-    for (const id of done) { const t = byId.get(id); if (t && t.pairs) t.pairs = t.pairs.filter((p) => p[0] !== r.id); }
+    if (mark === 'maybe_same') {
+      r.pairs = r.pairs.filter((p) => !hit(p));
+      r.rejected = [...new Set([...(r.rejected || []), ...done])];
+      // 상대 쪽에 적힌 같은 짝도 지운다 (둘이 다른 주문이라는 확인은 양쪽에 같다)
+      for (const id of done) { const t = byId.get(id); if (t && t.pairs) t.pairs = t.pairs.filter((p) => p[0] !== r.id); }
+    } else {
+      // '새 주문이에요'는 "뺀 주문이 되살아난 것이 아니다"라는 확인이다. 두 줄이 다른 주문이라는 확인은 아니다.
+      // 그래서 짝을 지우지 않고 종류만 's'로 바꾼다. 뺀 줄이 빠져 있는 동안은 표시가 없고, 뺀 줄을 되살리면
+      // 두 줄이 같은 주문일 수 있다고 다시 막는다 (전에는 짝을 지워서, 처음 줄을 되살리면 같은 주문이 표시 없이 두 번 나갔다.
+      // 12-14 다섯 번째 검증에서 찾음). 지워진 줄과의 짝은 's'가 되면서 잊힌다.
+      for (const p of r.pairs) if (hit(p)) p[1] = 's';
+    }
     r.touched = true;
     crossMarks(state);
     return true;
@@ -750,8 +868,14 @@ export function addRow(state, fields, now) {
     const after = Number.isFinite(readAt) ? (x) => x.readNo > readAt
       : ((fields.wasOpen || late) && !pending ? (x) => (x.open || x.exported) && sharesMsg(x.seenSig, shownSig) : null);
     if (after) {
+      // 그사이 빠진 줄과도 짝을 적는다. 사장은 그 줄을 보지 못하고 적었으니, 그 줄이 나중에 되살아나면 같은 주문일 수 있다
+      // (전에는 살아 있는 줄과만 적어서, 겹친 줄 하나를 뺀 채 저장한 뒤 그 줄을 되살리면 두 번 나갔다. 12-14 다섯 번째 검증에서 찾음).
+      // 빠진 줄과는 'd'로 적는다. 그 줄이 취소된 주문이면 손으로 넣은 줄이 그 주문을 다시 넣은 것일 수 있다 ('뺀 주문과 비슷함').
+      // 겹친 줄이라서 뺀 것인지 취소라서 뺀 것인지는 프로그램이 알 수 없어서 막는 쪽으로 적는다.
       for (const x of state.rows) {
-        if (x.source === 'ai' && x.threadKey === thread.key && x.status !== 'drop' && after(x)) linkPair(r, x, x.reborn ? 'd' : 's');
+        if (x.source !== 'ai' || x.threadKey !== thread.key || !after(x)) continue;
+        if (x.status === 'drop' && x.closedOn) continue; // 지난 마감 전에 뺀 줄은 그때 정리된 것이다
+        linkPair(r, x, x.status === 'drop' || x.reborn ? 'd' : 's');
       }
     }
   }
@@ -804,6 +928,16 @@ export function closeOut(state, now) {
   // 여기부터 되돌릴 수 없는 일이다. 서버에서는 아래를 한 묶음(트랜잭션)으로 처리한다.
   const closeNo = ++state.closeNo;
   const lines = rows.map(exportLine);
+  // 내보내는 줄에 적힌 짝을 상대 줄에도 적어 둔다. 짝은 한쪽 줄에만 적혀 있어서, 상대가 빠져 있던 줄(손으로 넣은 '새우 1'과
+  // AI가 읽은 '대하 1kg' 가운데 뺀 쪽)을 나중에 되살리면 이미 나간 주문과 견줄 길이 없었다. 품목 글자가 달라서 다시 견줘도 안 걸린다.
+  // 상대 줄에 적힌 짝은 아래 crossMarks가 '이미 내보낸 주문일 수 있음'으로 바꾼다 (12-14 다섯 번째 검증에서 찾음).
+  const byId = new Map(state.rows.map((x) => [x.id, x]));
+  for (const e of rows) {
+    for (const p of e.pairs || []) {
+      const t = byId.get(p[0]);
+      if (t && !t.exported && !rows.includes(t) && !pairsOf(t).some((q) => q[0] === e.id)) t.pairs.push([e.id, p[1]]);
+    }
+  }
   for (const r of rows) { r.exported = true; r.exportedOn = today; r.exportNo = closeNo; }
   rememberAddresses(state, rows, today);
   // 이번에 읽은 문자를 '끝난 문자'로 넘긴다. 다음부터는 [이전]으로만 보인다.

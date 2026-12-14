@@ -408,7 +408,8 @@ test('출고일이 뒤인 주문은 맡아 두고, 오늘 보내기를 누르면
 test('주문 직접 넣기: 손님 문자를 보면서 넣으면 그 손님의 주문으로 이어진다', opts, async () => {
   const shop = await shopWith([A], { [keyA]: answer([]) });
   let page = await shop.page();
-  assert.ok(section(page, 'noorder').includes(`href="/orders/new?from=${keyA}"`));
+  // 링크에는 화면을 만들 때의 읽기 번호가 실린다 (12-14 다섯 번째 검증)
+  assert.ok(section(page, 'noorder').includes(`href="/orders/new?from=${keyA}&amp;at=`));
   const form = await text(await shop.browser.get(`/orders/new?from=${keyA}`));
   assert.ok(form.includes(A.Body) && form.includes(`name="key" value="${keyA}"`) && form.includes('value="010-0000-0101"'));
   // 아무것도 안 적으면 넣지 않는다
