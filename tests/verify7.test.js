@@ -86,6 +86,40 @@ test('3. 넣는 사이에 AI가 주소 없이 읽은 줄을 다른 기기에서 
   assert.match(String(wouldSend(shop)), /^막힘/);
 });
 
+/* ---------- 4. 품목을 고쳐도 뺀 줄과 다시 견준다 (망가뜨리기에서 못 잡았던 자리) ---------- */
+
+test('4. 같은 주문이 다른 품목 글자로 두 줄 읽혀 하나를 취소로 뺀 뒤, 남은 줄의 품목을 뺀 줄과 같게 고치면 "뺀 주문과 비슷함"이 붙는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 부산 동생네 부산시 마바구 사아로 7'));
+  // 같은 주문을 한 번은 '갈치 2'로, 한 번은 '생선 2'로 읽었다 (품목이 달라 같은 읽기의 두 줄로 걸리지 않는다)
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ address: BUSAN }), order({ items: '생선 2', address: BUSAN })] }));
+  dropRow(shop, 1); // 손님이 전화로 취소했다
+  editRow(shop, 2, { items: '갈치 2' }, NOON); // 사장이 '생선'을 문자대로 '갈치'로 고쳤다
+  const y = shop.rows.find((r) => r.id === 2);
+  assert.ok(hasMark(y, 'maybe_dropped'), `취소한 주문이 표시 없이 나간다: ${show(shop)}`);
+  assert.match(String(wouldSend(shop)), /^막힘/);
+});
+
+/* ---------- 5. 주소를 고친 줄을 겹쳐서 뺀 뒤의 다시 읽기 ---------- */
+// 엄한 견주기가 처음 읽힌 주소를 보지 않게 망가뜨려도 이 흐름의 결과는 같다(뺀 줄과의 견주기가 처음 읽힌 주소를 따로 본다).
+// 그 망가뜨리기는 아래 '받는 곳을 엄하게 견줄 때'의 끝 두 줄이 잡는다.
+
+test('5. 같은 주문 두 줄 가운데 주소를 고친 줄을 겹쳐서 뺀 뒤, AI가 그 줄과 같은 글자로 다시 읽으면 남긴 줄의 자리를 잇고 "뺀 주문과 비슷함"이 붙지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('A1', '2026-12-14T09:00:00', '갈치 2 부산 동생네'));
+  // 같은 주문을 두 줄로 읽었다 (같은 읽기의 두 줄로 걸린다)
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ address: BUSAN }), order({ address: BUSAN })] }));
+  editRow(shop, 1, { address: '경남 김해시 차카로 3' }, NOON); // 사장이 한 줄의 주소를 손님에게 들은 곳으로 고쳤다
+  dropRow(shop, 1); // 그리고 두 줄이 같은 주문이라 그 줄을 뺐다 (남긴 줄은 처음 읽힌 주소 그대로)
+  assert.deepEqual(wouldSend(shop), [`갈치 2@${BUSAN}`]);
+  receive(shop, sms('A2', '2026-12-14T10:00:00', '입금했어요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ address: BUSAN })] }));
+  const live = shop.rows.filter((r) => r.status !== 'drop');
+  assert.equal(live.length, 1, `남긴 주문이 사라졌거나 두 줄이 됐다: ${show(shop)}`);
+  assert.equal(hasMark(live[0], 'maybe_dropped'), false, `안내대로 빼면 주문이 빠진다: ${show(shop)}`);
+  assert.deepEqual(wouldSend(shop), [`갈치 2@${BUSAN}`]);
+});
+
 /* ---------- 받는 곳 견주기 ---------- */
 
 test('받는 곳을 엄하게 견줄 때: 둘 다 주소가 있으면 비슷한지 보고, 둘 다 없으면 같고, 한쪽만 없으면 다르다. 주소록이 채운 주소는 엄할 때만 없는 것으로 친다', () => {
@@ -98,4 +132,7 @@ test('받는 곳을 엄하게 견줄 때: 둘 다 주소가 있으면 비슷한�
   assert.equal(spotLike(memo, row(SEOUL), true), false, '주소록이 채운 주소는 손님이 이번에 적은 곳이 아니다');
   assert.equal(spotLike(memo, row(SEOUL)), true, '사람이 고른 지난번 주소는 엄하지 않을 때 견준다');
   assert.equal(maybeDroppedStrict(row(''), row(BUSAN)), false);
+  // 사람이 주소를 고친 줄은 처음 읽힌 주소로도 견준다 (AI가 같은 글자로 다시 읽으면 그 자리다)
+  assert.equal(spotLike(row(SEOUL, BUSAN), row(BUSAN)), true);
+  assert.equal(spotLike(row(SEOUL, BUSAN), row(BUSAN), true), true);
 });
