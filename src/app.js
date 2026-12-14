@@ -18,7 +18,7 @@ const STORE = {
   sent: 'tb_sent',          // 엑셀로 내보낸 주문의 이름표 (보관해 둔 기록 파일을 다시 가져와도 또 넣지 않게)
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.11-6'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.14-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -1181,11 +1181,15 @@ function syncHeldFromStorage(takeEdits) {
     if (takeEdits && inStore.has(r.uid)) {
       // 다른 창이 고친 내용을 받아 온다. 전화번호는 숫자만 견주고(모양만 다른 것은 같은 것), '미리 받아 둔 주문' 표시는 이 창의 것을 그대로 둔다.
       const h = inStore.get(r.uid);
-      const st = h.status === 'today' ? 'today' : 'hold';
       const ship = isDay(h.shipDate) && h.shipDate >= '2020-01-01' ? h.shipDate : '';
+      // 저장소에 '맡아 둠'으로 적혀 있어도 출고일이 오늘이거나 지났으면 '오늘 보낼 것'으로 읽는다 (불러올 때와 같은 규칙).
+      // 창을 열면서 출고일이 된 주문을 오늘 목록에 올린 것은 저장소에 아직 안 적혀 있을 수 있다.
+      // 그 차이를 다른 창이 되돌린 것으로 잘못 보고 '맡아 둠'으로 내리면, 주문이 오늘 목록에서 사라진다.
+      const st = h.status === 'today' || (ship && ship <= todayStr()) ? 'today' : 'hold';
       const key = (x, status, shipDate) => JSON.stringify([clean(x.items), clean(x.name), digitsOf(x.phone), clean(x.address), Number(x.boxes) || 1, shipDate, status, noDue(x.marks)]);
       if (key(h, st, ship) !== key(r, r.status, r.shipDate)) {
-        const hadDue = r.marks.includes('held_due');
+        // 이 창에 '미리 받아 둔 주문' 표시가 있었거나, 다른 창에서 오늘로 올라온 주문이면 그 표시를 붙인다
+        const hadDue = r.marks.includes('held_due') || (st === 'today' && r.status === 'hold');
         Object.assign(r, {
           items: clean(h.items), name: clean(h.name), phone: digitsOf(h.phone) === digitsOf(r.phone) ? r.phone : clean(h.phone), address: clean(h.address),
           boxes: Number(h.boxes) || 1, shipDate: ship, status: st, marks: hadDue ? noDue(h.marks).concat('held_due') : noDue(h.marks),
