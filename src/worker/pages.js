@@ -213,10 +213,11 @@ function providerForm(action, shop, hookUrl) {
 <label>API 키 ${set(shop.api_key_enc)}<input name="api_key" type="password" autocomplete="off" placeholder="바꿀 때만 넣어요"></label>
 <label>웹훅 서명 비밀 값 ${set(shop.signing_enc)}<input name="signing" type="password" autocomplete="off" placeholder="바꿀 때만 넣어요"></label>
 <label class="check"><input type="checkbox" name="register" value="1" checked> 저장하면서 문자 받을 주소를 통신 업체에 등록하기</label>
+<label>주소 등록에만 쓸 키 (처음 한 번, 저장하지 않아요)<input name="reg_key" type="password" autocomplete="off" placeholder="권한이 '전체 권한'인 키"></label>
 <button class="btn" type="submit">저장</button>
 </form>
 <p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code> <button class="btn small" type="button" data-copy="${esc(hookUrl)}">주소 복사</button></p>
-<p class="hint">저장하면서 등록하지 못했으면, 이 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신). 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.</p>`;
+<p class="hint">문자 받을 주소는 처음에 한 번만 등록해요. 권한을 골라 발급한 API 키로는 등록할 수 없어서, 통신 업체 화면에서 권한을 '전체 권한'으로 고른 키를 하나 더 발급해 '주소 등록에만 쓸 키' 칸에 넣고 저장해 주세요. 그 키는 저장하지 않아요. '등록했어요'나 '이미 등록돼 있어요'가 나오면 통신 업체 화면에서 그 키를 폐기해 주세요.</p>`;
 }
 
 // 전화번호로 찾은 손님 한 명의 주소들과, 그 번호의 주소를 지우는 단추.

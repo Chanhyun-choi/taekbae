@@ -81,19 +81,38 @@ async function saveProvider(env, shop, form, origin) {
   if (!env.SECRET_KEY) return '서버 설정에 SECRET_KEY가 없어 키를 저장할 수 없어요.';
   // 칸에 값을 넣었을 때만 바꾼다. 빈칸으로 보낸 폼이 넣어 둔 값을 지우지 않게 한다.
   const sets = [], vals = [];
+  // '주소 등록에만 쓸 키'(전체 권한 키). 문자 받을 주소를 등록하는 데 한 번만 쓰고 어디에도 저장하지 않는다.
+  // 전체 권한 키는 문자 발송과 결제까지 되므로 서버에 두지 않는다 (12-14 관리자 결정)
+  const regKey = clean(form.reg_key);
+  // 같은 키를 API 키 칸에도 넣었으면 API 키 칸의 값을 저장하지 않는다 (전체 권한 키가 서버에 남지 않게)
+  const apiKey = clean(form.api_key) && clean(form.api_key) !== regKey ? clean(form.api_key) : '';
   if (localDigits(form.number || '')) { sets.push('number = ?'); vals.push(localDigits(form.number)); }
   if (clean(form.account_id)) { sets.push('account_id = ?'); vals.push(clean(form.account_id)); }
   // 키와 서명 비밀 값은 잠가서 둔다
-  if (clean(form.api_key)) { sets.push('api_key_enc = ?'); vals.push(await seal(env.SECRET_KEY, clean(form.api_key))); }
+  if (apiKey) { sets.push('api_key_enc = ?'); vals.push(await seal(env.SECRET_KEY, apiKey)); }
   if (clean(form.signing)) { sets.push('signing_enc = ?'); vals.push(await seal(env.SECRET_KEY, clean(form.signing))); }
   const stmts = [];
   if (sets.length) stmts.push(env.DB.prepare(`UPDATE shops SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, shop.id));
   // 키를 새로 넣었으면 그동안 못 받은 사진을 처음부터 다시 받게 한다 (키가 틀려서 못 받은 사진이 돌아오게)
-  if (clean(form.api_key)) stmts.push(env.DB.prepare("UPDATE media SET status = 'pending', tries = 0, next_try_at = 0, last_error = '' WHERE shop_id = ? AND status IN ('pending', 'failed')").bind(shop.id));
+  if (apiKey) stmts.push(env.DB.prepare("UPDATE media SET status = 'pending', tries = 0, next_try_at = 0, last_error = '' WHERE shop_id = ? AND status IN ('pending', 'failed')").bind(shop.id));
   if (stmts.length) await env.DB.batch(stmts);
-  if (!form.register) return '저장했어요.';
-  const res = await registerHook(env, await shopById(env, shop.id), `${origin}/hook/${shop.id}`);
-  return `저장했어요. 문자 받을 주소: ${res.note}`;
+  const same = clean(form.api_key) && !apiKey
+    ? " API 키 칸과 '주소 등록에만 쓸 키' 칸에 같은 키를 넣으셔서 API 키 칸의 값은 저장하지 않았어요. API 키 칸에는 권한을 골라 발급한 키(문자 조회)를 넣어 주세요."
+    : '';
+  // 등록용 키를 넣었으면 '등록하기'를 끄고 보냈어도 등록한다 (등록하려고 넣은 키다)
+  if (!form.register && !regKey) return `저장했어요.${same}`;
+  const res = await registerHook(env, await shopById(env, shop.id), `${origin}/hook/${shop.id}`, regKey);
+  let tail = same;
+  if (regKey) {
+    // 등록을 마쳤으면 그 키를 업체 화면에서 폐기하게 이끈다. 못 마쳤으면 다시 할 때 그 키가 또 필요하다.
+    tail += res.ok
+      ? " 등록에 쓴 키는 저장하지 않았어요. 이제 통신 업체 화면의 개발자 메뉴, API 키에서 그 키(권한이 '전체 권한'인 키)를 폐기해 주세요. API 키 칸에 넣은 키는 지우지 마세요."
+      : ' 등록에 쓴 키는 저장하지 않았어요. 다시 할 때는 그 키를 한 번 더 넣어 주세요.';
+  } else if (res.wide) {
+    // 넣어 둔 키로 웹훅 목록이 읽혔다: 권한을 고른 키는 403이므로 전체 권한 키로 보인다
+    tail += " 넣어 둔 API 키로 웹훅 목록이 읽혀서 전체 권한 키로 보여요. 전체 권한 키는 문자 발송과 결제까지 되니, 권한을 골라 발급한 키(문자 조회)로 바꿔 넣고 이 키는 통신 업체 화면에서 폐기해 주세요.";
+  }
+  return `저장했어요. 문자 받을 주소: ${res.note}${tail}`;
 }
 
 /* ---------- 관리자 ---------- */

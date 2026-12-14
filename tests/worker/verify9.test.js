@@ -131,7 +131,7 @@ test('주소 등록 확인: 꺼진 웹훅, 끝의 /, 다른 목록 모양, 다�
   const flip = shop.id.replace(/[A-Za-z]/, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()));
   const other = `${ORIGIN}/hook/${flip}`;
   assert.notEqual(other, shop.hookUrl);
-  assert.match((await check({ data: [hook({ url: other })] })).note, /직접 등록해 주세요/);
+  assert.match((await check({ data: [hook({ url: other })] })).note, /주소 등록에만 쓸 키/);
   // 목록이 data 배열이 아닌 모양
   for (const list of [[hook()], { items: [hook()] }, { webhooks: [hook()] }, { data: { webhooks: [hook()] } }, { data: { items: [hook()] } }]) {
     assert.equal((await check(list)).note, '이미 등록돼 있어요.', JSON.stringify(list));
@@ -162,7 +162,7 @@ test('주소 등록 확인: 웹훅 조회 권한이 없는 키와 틀린 계정 
   serve(403);
   let res = await registerHook(server.env, row, shop.hookUrl);
   assert.equal(res.ok, false);
-  assert.match(res.note, /웹훅 목록을 볼 수 없어서 등록됐는지 알려 드릴 수 없어요/);
+  assert.match(res.note, /등록하거나 등록됐는지 볼 수 없어요/);
   assert.match(res.note, /마지막으로 문자가 들어온 때/);
   assert.doesNotMatch(res.note, /다시 저장하면/);
   assert.equal(posted, 0);

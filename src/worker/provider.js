@@ -287,23 +287,33 @@ export async function reconcile(env, shop, now) {
 
 // 가게 계정에 우리 서버의 주소를 '문자 받을 주소(웹훅)'로 등록한다. 이미 등록돼 있으면 그대로 둔다.
 // 돌려주는 값: { ok, note }
-// 업체 콘솔에서 권한을 골라 발급한 키는 웹훅을 등록하지 못한다(화면에 웹훅 '쓰기'가 없고, 문서에도 웹훅 관리는 403이라고 적혀 있다.
-// 12-14에 진짜 발급 화면으로 확인). 그런 키에는 '웹훅 조회' 권한만 있으므로, 사장이 업체 화면에서 주소를 직접 등록한 뒤
-// 다시 저장하면 여기서 목록을 읽어 "이미 등록돼 있어요"로 확인해 준다.
-export async function registerHook(env, shop, hookUrl) {
-  if (!shop.api_key_enc || !shop.account_id) return { ok: false, note: '계정 ID와 API 키를 먼저 넣어 주세요.' };
-  const key = await keyOf(env, shop);
+// 업체 콘솔에서 권한을 골라 발급한 키는 웹훅을 등록하지도, 목록을 보지도 못한다(발급 화면에 웹훅 '쓰기'가 없고, 문서(docs/api-keys)에
+// 웹훅 관리를 권한을 지정한 키로 부르면 403이라고 적혀 있다. 12-14 19:08에 진짜로 403). 문자 웹훅은 업체 화면에서 등록하는 자리가
+// 문서에 없고 API로만 등록한다(docs/webhooks/message). 그래서 사장이 전체 권한 키를 '주소 등록에만 쓸 키'(regKey)로 한 번 넣으면
+// 그 키로만 등록하고 저장하지 않는다. 서버에 두는 키는 권한을 고른 키뿐이다 (12-14 관리자 결정).
+// regKey가 없으면 가게에 넣어 둔 API 키로 부른다. 그 키로 목록이 읽히면 전체 권한 키로 보고 wide를 붙인다(저장하는 쪽이 알린다).
+export async function registerHook(env, shop, hookUrl, regKey = '') {
+  if (!shop.account_id || (!regKey && !shop.api_key_enc)) return { ok: false, note: '계정 ID와 API 키를 먼저 넣어 주세요.' };
+  const key = regKey || await keyOf(env, shop);
+  // 등록용 키로 부를 때와 넣어 둔 키로 부를 때 알리는 글이 다르다 (어느 칸의 키가 틀렸는지 알 수 있게)
+  const N = regKey ? REG_NOTE : HOOK_NOTE;
   const base = `${API_BASE}/v1/accounts/${encodeURIComponent(shop.account_id)}/webhooks`;
   const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
   try {
     // 1. 이미 등록된 웹훅 목록을 본다
     const list = await out(env)(base, { headers, redirect: 'manual' });
-    if (list.status === 401) return { ok: false, note: HOOK_NOTE.key };
-    if (list.status === 404) return { ok: false, note: HOOK_NOTE.account };
-    // 웹훅 조회 권한이 없는 키. 목록을 볼 수 없으니 등록됐는지 알려 줄 수 없다 (전에는 직접 등록한 뒤 다시 저장하면 알려 주겠다고 해서,
-    // 등록하고 다시 저장해도 같은 글만 되풀이됐다. 12-14 9차 검증)
-    if (list.status === 403) return { ok: false, note: HOOK_NOTE.noRead };
+    if (list.status === 401) return { ok: false, note: N.key };
+    if (list.status === 404) return { ok: false, note: N.account };
+    // 권한을 골라 발급한 키. 목록을 볼 수 없으니 등록됐는지 알려 줄 수 없다 (전에는 직접 등록한 뒤 다시 저장하면 알려 주겠다고 해서,
+    // 등록하고 다시 저장해도 같은 글만 되풀이됐다. 12-14 9차 검증).
+    // 다만 웹훅으로 문자가 들어온 적이 있으면 주소는 등록된 것이다 (등록을 마친 가게가 저장할 때마다 등록하라는 글을 보지 않게)
+    if (list.status === 403) {
+      if (!regKey && shop.last_hook_at) return { ok: true, note: HOOK_NOTE.arrived };
+      return { ok: false, note: N.noRead };
+    }
     if (!list.ok) return { ok: false, note: `통신 업체가 웹훅 목록을 보여 주지 않았어요 (응답 ${list.status}). 잠시 뒤 다시 저장해 주세요.` };
+    // 넣어 둔 키로 목록이 읽혔으면 전체 권한 키로 본다 (권한을 고른 키는 403이다)
+    const wide = !regKey;
     let body = null;
     try { body = await list.json(); } catch (e) { body = null; }
     const hooks = hooksOf(body);
@@ -311,31 +321,42 @@ export async function registerHook(env, shop, hookUrl) {
     if (!hooks) return { ok: false, note: HOOK_NOTE.shape };
     const mine = hooks.filter((h) => h && typeof h === 'object' && sameHookUrl(h.url ?? h.endpoint ?? h.targetUrl ?? h.target_url, hookUrl));
     const on = mine.filter((h) => !hookOff(h));
-    if (on.some((h) => eventsOf(h).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
+    if (on.some((h) => eventsOf(h).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.', wide };
     // 등록은 돼 있는데 꺼져 있으면 문자가 오지 않는다 (전에는 켜졌는지 보지 않고 '이미 등록돼 있어요'라고 했다. 12-14 9차 검증)
-    if (mine.length && !on.length) return { ok: false, note: '주소는 등록돼 있지만 꺼져 있어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 이 주소를 켜 주세요. 켠 뒤 다시 저장하면 알려 드려요.' };
+    if (mine.length && !on.length) return { ok: false, note: '주소는 등록돼 있지만 꺼져 있어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 이 주소를 켜 주세요. 켠 뒤 다시 저장하면 알려 드려요.', wide };
     // 주소는 있는데 문자 수신이 빠졌으면 문자가 오지 않는다. 이벤트 이름이 다르게 적혀 올 수도 있어서(진짜 목록은 아직 못 봤다) 그렇다고만 알린다.
-    if (mine.length) return { ok: false, note: '주소는 등록돼 있지만 문자 수신(message.received)이 켜져 있는지 알아보지 못했어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 문자 수신이 켜져 있는지 봐 주세요.' };
+    if (mine.length) return { ok: false, note: '주소는 등록돼 있지만 문자 수신(message.received)이 켜져 있는지 알아보지 못했어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 문자 수신이 켜져 있는지 봐 주세요.', wide };
     // 2. 목록에 없으면 등록해 본다 (전체 권한 키만 된다)
     const res = await out(env)(base, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify({ url: hookUrl, events: ['message.received'] }) });
-    if (res.ok) return { ok: true, note: '등록했어요.' };
-    if (res.status === 401) return { ok: false, note: HOOK_NOTE.key };
-    if (res.status === 404) return { ok: false, note: HOOK_NOTE.account };
-    // 목록은 읽혔으니, 사장이 직접 등록한 뒤 다시 저장하면 위 1에서 등록됐는지 알려 줄 수 있다
-    if (res.status === 403) return { ok: false, note: '이 API 키로는 등록할 수 없어요(권한을 골라 발급한 키는 주소를 등록하지 못해요). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신). 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.' };
-    return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신).` };
+    if (res.ok) return { ok: true, note: '등록했어요.', wide };
+    if (res.status === 401) return { ok: false, note: N.key };
+    if (res.status === 404) return { ok: false, note: N.account };
+    if (res.status === 403) return { ok: false, note: N.noWrite };
+    return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}). 잠시 뒤 다시 저장해 주세요.` };
   } catch (e) {
     return { ok: false, note: '통신 업체에 연결하지 못했어요. 잠시 뒤 다시 저장해 주세요.' };
   }
 }
 
-// 주소 등록에서 알리는 글
+// 주소 등록에서 알리는 글 (가게에 넣어 둔 API 키로 불렀을 때)
+// 권한을 고른 키로는 등록도 확인도 안 되므로, 전체 권한 키를 '주소 등록에만 쓸 키' 칸에 넣으라고 이끈다 (업체 화면에 등록하는 자리가 문서에 없다)
+const REG_HOW = "통신 업체 화면의 개발자 메뉴, API 키에서 권한을 '전체 권한'으로 고른 키를 하나 더 발급해, 아래 '주소 등록에만 쓸 키' 칸에 넣고 다시 저장해 주세요. 그 키는 저장하지 않아요.";
 const HOOK_NOTE = {
   key: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.',
   // 계정 ID가 틀리면 업체가 404로 답한다(문서). 전에는 '등록하지 못했어요 (응답 404)'라고만 해서 무엇이 틀렸는지 몰랐다 (12-14 9차 검증)
   account: '통신 업체 계정 ID를 찾지 못했어요. 업체 화면의 개발자 메뉴, API 키에 적힌 계정 ID(Account ID)를 그대로 넣었는지 봐 주세요.',
-  noRead: '이 API 키로는 웹훅 목록을 볼 수 없어서 등록됐는지 알려 드릴 수 없어요(키에 웹훅 조회 권한이 없거나, 계정 ID가 키를 발급한 계정의 것이 아니에요). 문자 받을 주소를 업체 화면의 개발자 메뉴, 웹훅에 직접 등록한 뒤, 가게 번호로 시험 문자를 보내 \'마지막으로 문자가 들어온 때\'에 시각이 찍히는지 봐 주세요.',
+  noRead: `권한을 골라 발급한 API 키로는 문자 받을 주소를 등록하거나 등록됐는지 볼 수 없어요. 아직 등록하지 않았으면 ${REG_HOW} 이미 등록했으면 가게 번호로 시험 문자를 보내 '마지막으로 문자가 들어온 때'에 시각이 찍히는지 봐 주세요.`,
+  noWrite: `이 API 키로는 등록할 수 없어요(권한을 골라 발급한 키). ${REG_HOW}`,
+  arrived: "넣어 둔 API 키로는 등록 목록을 볼 수 없지만, 웹훅으로 문자가 들어온 적이 있어서 주소는 등록돼 있어요. 그 뒤로도 들어오는지는 '마지막으로 문자가 들어온 때'로 봐 주세요.",
   shape: '통신 업체의 웹훅 목록을 알아보지 못했어요. 업체 화면의 개발자 메뉴, 웹훅에서 아래 문자 받을 주소가 문자 수신으로 켜져 있는지 직접 봐 주세요. 가게 번호로 시험 문자를 보내 \'마지막으로 문자가 들어온 때\'에 시각이 찍히는지로도 알 수 있어요.',
+};
+
+// 주소 등록에서 알리는 글 ('주소 등록에만 쓸 키' 칸의 키로 불렀을 때). 어느 칸의 키가 틀렸는지 알 수 있게 따로 적는다.
+const REG_NOTE = {
+  key: "'주소 등록에만 쓸 키'가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.",
+  account: HOOK_NOTE.account,
+  noRead: "'주소 등록에만 쓸 키'도 권한을 골라 발급한 키라서 등록할 수 없어요. 통신 업체 화면에서 권한을 '전체 권한'으로 고른 키를 발급해 넣어 주세요.",
+  noWrite: "'주소 등록에만 쓸 키'도 권한을 골라 발급한 키라서 등록할 수 없어요. 통신 업체 화면에서 권한을 '전체 권한'으로 고른 키를 발급해 넣어 주세요.",
 };
 
 // 웹훅 목록의 모양이 문서(data 배열)와 조금 달라도 읽는다. 맞춰 보기가 읽는 칸과 맞췄다 (12-14 9차 검증).
