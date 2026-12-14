@@ -112,10 +112,16 @@ function healthNotice(shop, now) {
   if (!shop.api_key_enc || !shop.signing_enc) return `<p class="notice">아직 통신 업체와 이어지지 않아 문자가 들어오지 않아요. <a href="/settings">설정</a>에서 이어 주세요.</p>`;
   if (/^맞춰 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">통신 업체의 문자 목록과 맞춰 보지 못하고 있어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
   if (shop.last_sync_at && now - shop.last_sync_at > 40 * 60 * 1000) return `<p class="notice">통신 업체의 문자 목록과 맞춰 본 지 오래됐어요(${esc(whenLabel(shop.last_sync_at))}). 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  // 맞춰 보기가 "빠진 문자 없음"이라고 하지 못한 까닭들. 여럿이면 모두 알린다 (전에는 하나만 골라 까닭을 틀리게 말했다. 12-14 여섯 번째 검증)
+  const note = shop.last_sync_note || '';
+  const why = [];
   // 최근 문자가 너무 많아 업체 목록을 끝까지 맞춰 보지 못했다 (한 번에 500건까지 본다). 맨 아래 작은 글에만 두지 않고 여기서도 알린다 (12-14 네 번째 검증)
-  if (/끝까지 보지 못함/.test(shop.last_sync_note || '')) return `<p class="notice">최근 문자가 많아서 통신 업체의 문자 목록과 끝까지 맞춰 보지 못했어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  if (/문자가 많아 최근 \d+일을 끝까지 보지 못함/.test(note)) why.push('최근 문자가 많아서 통신 업체의 문자 목록과 끝까지 맞춰 보지 못했어요.');
+  // 업체 목록의 쪽을 넘겨도 같은 문자만 나왔다 (업체가 쪽 번호를 다르게 센다. 12-14 여섯 번째 검증)
+  if (/쪽을 넘겨 보지 못해/.test(note)) why.push('통신 업체의 문자 목록을 끝까지 넘겨 보지 못했어요.');
   // 업체 목록에 이 프로그램이 알아보지 못한 모양의 문자가 있었다 (업체가 목록의 모양을 바꿨을 수 있다. 12-14 다섯 번째 검증)
-  if (/알아보지 못한 문자/.test(shop.last_sync_note || '')) return `<p class="notice">통신 업체의 문자 목록에 이 프로그램이 알아보지 못한 문자가 있어요. 빠진 문자가 있을 수 있어요. ${where}</p>`;
+  if (/알아보지 못한 문자/.test(note)) why.push('통신 업체의 문자 목록에 이 프로그램이 알아보지 못한 문자가 있어요.');
+  if (why.length) return `<p class="notice">${why.join(' ')} 빠진 문자가 있을 수 있어요. ${where}</p>`;
   return '';
 }
 

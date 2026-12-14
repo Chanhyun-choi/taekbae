@@ -169,7 +169,7 @@ test('뺀 주문의 손님이 "그냥 보내주세요"라고 다시 보내면, �
   // 새 문자가 접힌 칸 밖에서 바로 보인다: 확인할 주문의 카드에 손님 문자가 펼쳐져 있다
   const card = cardOf(section(page, 'fix'), '뺀 주문과 비슷함');
   assert.ok(card.includes('<details class="src" open>') && card.includes('그냥 보내주세요'));
-  assert.ok(card.includes('새 주문이에요') && card.includes('손님이 다시 보내 달라고 한 것이면'));
+  assert.ok(card.includes('새 주문이에요') && card.includes('손님이 다시 보내 달라고 했으면'));
   assert.equal(page.includes('name="seen"'), false, '사람이 고르기 전에는 파일을 만들 수 없다');
   await shop.browser.post(`/orders/${back.id}/ok`, { mark: 'maybe_dropped' });
   assert.match(loc(await shop.close()), /^\/orders\/done\//);

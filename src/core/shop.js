@@ -347,12 +347,32 @@ export function applyRead(state, thread, answer, now, sig) {
   // 뺀 줄 쪽을 나중에 보는 것은, 버려지는 줄 가운데 이번에 자리를 이을 새 줄이 없는 줄이 남는지를 알고 나서 정하려는 것이다.
   const placed = new Set();
   const later = [];
+  const loose = []; // 처음 값이 같은 옛 줄이 없는 새 줄
+  const absorbed = new Set(); // 살아 있는 손댄 줄이 가져가서 넣지 않는 새 줄
   for (const r of fresh) {
-    if (take(r, (k) => k.status !== 'drop')) continue;
+    if (take(r, (k) => k.status !== 'drop')) { absorbed.add(r); continue; }
     const slot = (slots.get(r.orig) || []).shift();
     if (slot) { r.quiet = quietOf(slot); placed.add(r); continue; }
     const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && x.status === 'drop' && x.seenSig === sig);
     if (k) { used.add(k); later.push([r, k]); continue; }
+    loose.push(r);
+  }
+  //   처음 값이 같은 옛 줄이 없는 새 줄은, 이번에 버려지는 손대지 않은 줄 가운데 품목과 받는 곳이 비슷한 줄의 자리를 잇는다.
+  //   AI가 같은 주문을 이번에는 다른 글자로 읽은 것이다('갈치 2'를 '갈치 2마리'로, '서울시'를 '서울특별시'로).
+  //   전에는 처음 값이 똑같을 때만 자리를 이어서, 같은 주문 두 줄 가운데 하나를 빼고 남긴 주문이 다른 글자로 다시 읽히면
+  //   겹쳐서 뺀 줄과 견줘져 '뺀 주문과 비슷함'이 붙었다. 안내대로 빼면 주문이 없어졌다 (12-14 여섯 번째 검증에서 찾음).
+  //   처음 값이 같은 새 줄이 먼저 자리를 고르고(위), 남은 자리만 여기서 고른다.
+  //   주소는 둘 다 있거나 둘 다 없을 때만 견준다. 빈 주소는 무엇과도 비슷하다고 봐서, 주소 없이 읽혔던 줄의 자리를 다른 주소로 다시 읽힌
+  //   취소 주문이 이어받으면 그 자리와 겹쳐서 뺀 줄(취소한 주문의 줄)과 견주지 않고 나갔다 (이 고침을 무작위 누르기로 돌려 보다 찾음).
+  //   이번 읽기의 다른 새 줄도 그 자리와 비슷하면 어느 새 줄이 그 주문인지 모른다. 자리를 잇지 않고 새 줄로 넣어 견주기에 맡긴다.
+  //   같은 손님이 같은 품목을 같은 곳으로 두 번 주문하고 하나를 취소했을 때, 취소된 주문의 새 줄이 남은 주문의 자리를 가져가
+  //   취소한 줄과의 견주기를 건너뛰었다 (같은 무작위 누르기에서 찾음).
+  const slotLike = (r, d) => !clean(r.address) === !clean(d.address) && alike(r, d);
+  for (const r of loose) {
+    for (const list of slots.values()) {
+      const i = list.findIndex((d) => slotLike(r, d) && !fresh.some((f) => f !== r && !absorbed.has(f) && slotLike(f, d)));
+      if (i >= 0) { r.quiet = quietOf(list.splice(i, 1)[0]); break; }
+    }
     placed.add(r);
   }
   // 둘째 차례: 뺀 줄을 그대로 다시 읽은 새 줄.
@@ -453,7 +473,10 @@ function markOverlaps(state, added, today, skip, { wide = false, dropped = true 
     if (!r.marks.includes('maybe_sent') && sent.some((x) => maybeSent(x, r))) r.marks.push('maybe_sent');
     // 사장이 뺀 주문과 비슷하다. 뺀 주문이 글자만 조금 달리 읽혀 표시 없이 되살아나지 않게 한다.
     // 버려지는 줄의 자리를 이어받은 새 줄은 그 줄과 겹쳐서 뺀 줄을 견주지 않는다 (applyRead의 quiet)
-    for (const x of gone) if (!(r.quiet || []).includes(x.id) && maybeDropped(x, r, today)) linkPair(r, x, 'd');
+    // AI가 주소를 비워 읽어 주소록이 채운 줄은, 채우기 전의 주소(처음 읽힌 값)로도 견준다. 취소로 뺀 주문이 주소 없이 다시 읽혔는데
+    // 주소록이 다른 주소(지난번 주소)를 먼저 채워서 견주기를 피해 가, 취소된 주문이 지난번 주소로 나갈 뻔했다 (12-14 여섯 번째 검증에서 찾음).
+    const asRead = { ...r, address: String(r.orig || '').split('|')[1] || '' };
+    for (const x of gone) if (!(r.quiet || []).includes(x.id) && (maybeDropped(x, r, today) || maybeDropped(x, asRead, today))) linkPair(r, x, 'd');
   }
 }
 
@@ -493,6 +516,29 @@ function linkPair(r, x, kind) {
 function pairsOf(r) {
   if (!Array.isArray(r.pairs)) r.pairs = [];
   return r.pairs;
+}
+
+// 뺀 줄 x가 겹쳐서 뺀 줄인지: '같은 주문일 수 있음' 짝을 따라가(뺀 줄만 거쳐서) 같은 손님의 살아 있는 줄에 닿으면 그 줄을 돌려준다.
+// 품목과 받는 곳까지 비슷한 짝만 따라간다 ('같은 주문일 수 있음'은 받는 곳을 보지 않고도 붙는다. 서울 주문과 짝이던 부산 주문을
+// 취소로 뺐으면 겹쳐서 뺀 것이 아니다). 닿지 않으면 null. 취소로 뺀 것인지는 여기서도 넘겨짚지 않는다.
+function overlapOfLive(state, x) {
+  const byId = new Map(state.rows.map((y) => [y.id, y]));
+  const seen = new Set([x.id]);
+  const queue = [x];
+  while (queue.length) {
+    const a = queue.shift();
+    const ids = [...pairsOf(a).filter((p) => p[1] === 's').map((p) => p[0]),
+      ...state.rows.filter((y) => (y.pairs || []).some((p) => p[0] === a.id && p[1] === 's')).map((y) => y.id)];
+    for (const id of ids) {
+      const b = byId.get(id);
+      if (!b || seen.has(id) || b.exported || b.threadKey !== x.threadKey) continue;
+      if (!maybeDropped(a, b) && !maybeDropped(b, a)) continue;
+      if (b.status !== 'drop') return b;
+      seen.add(id);
+      queue.push(b);
+    }
+  }
+  return null;
 }
 
 // 줄 r과 같은 주문일 수 있는, 지금 살아 있는 줄들 (화면의 '비슷한 주문 보기'와 '다른 주문이에요' 단추가 쓴다)
@@ -664,11 +710,24 @@ export function editRow(state, id, patch, now) {
 // 빈칸을 채운 순간 같은 주문 두 줄이 표시 없이 나갈 수 있었다 (12-14 다섯 번째 검증에서 찾음).
 // 이미 짝인 줄과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다 (linkPair).
 function recheckTwice(state, r, today) {
+  recheckDropped(state, r);
   if (r.source !== 'ai' || !r.readNo || r.status === 'drop') return;
   for (const x of state.rows) {
     if (x === r || x.source !== 'ai' || x.readNo !== r.readNo || x.threadKey !== r.threadKey || x.exported || x.status === 'drop') continue;
     if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
     if (maybeTwice(x, r, today)) linkPair(r, x, x.reborn ? 'd' : 's');
+  }
+}
+
+// 사람이 줄을 고치거나 지난번 주소를 채운 뒤에는 이번 마감에서 뺀 줄과도 다시 견준다 ('뺀 주문과 비슷함').
+// 취소로 뺀 주문이 다시 읽힌 줄을 손님 문자대로 고쳤더니 뺀 주문과 같아졌는데 표시가 없어 그대로 나갈 뻔했다 (12-14 여섯 번째 검증에서 찾음).
+// 이미 짝인 줄(겹쳐서 뺀 줄과의 짝도 여기에 든다)과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다.
+function recheckDropped(state, r) {
+  if (r.status === 'drop' || r.exported) return;
+  for (const x of state.rows) {
+    if (x === r || x.status !== 'drop' || x.exported || x.closedOn) continue;
+    if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
+    if (maybeDropped(x, r)) linkPair(r, x, 'd');
   }
 }
 
@@ -892,10 +951,13 @@ export function addRow(state, fields, now) {
       // (전에는 살아 있는 줄과만 적어서, 겹친 줄 하나를 뺀 채 저장한 뒤 그 줄을 되살리면 두 번 나갔다. 12-14 다섯 번째 검증에서 찾음).
       // 빠진 줄과는 'd'로 적는다. 그 줄이 취소된 주문이면 손으로 넣은 줄이 그 주문을 다시 넣은 것일 수 있다 ('뺀 주문과 비슷함').
       // 겹친 줄이라서 뺀 것인지 취소라서 뺀 것인지는 프로그램이 알 수 없어서 막는 쪽으로 적는다.
+      // 다만 살아 있는 같은 주문과 '같은 주문일 수 있음' 짝으로 이어진 뺀 줄은 겹쳐서 뺀 것이다. 그 줄과는 's'로 적는다.
+      // 'd'로 적으면, 사장이 안내대로 손 줄과 겹친 살아 있는 AI 줄을 뺀 뒤 손 줄에 '뺀 주문과 비슷함'만 남아
+      // 그 안내대로 빼면 주문이 없어졌다 (12-14 여섯 번째 검증에서 찾음). 's'로 적어 두면 그 줄을 되살릴 때 다시 막힌다.
       for (const x of state.rows) {
         if (x.source !== 'ai' || x.threadKey !== thread.key || !after(x)) continue;
         if (x.status === 'drop' && x.closedOn) continue; // 지난 마감 전에 뺀 줄은 그때 정리된 것이다
-        linkPair(r, x, x.status === 'drop' || x.reborn ? 'd' : 's');
+        linkPair(r, x, x.status === 'drop' ? (overlapOfLive(state, x) ? 's' : 'd') : x.reborn ? 'd' : 's');
       }
     }
   }

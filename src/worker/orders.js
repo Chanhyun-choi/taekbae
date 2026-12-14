@@ -365,10 +365,12 @@ export async function handleOrders(request, env, url, session, now) {
       const had = await env.DB.prepare(`SELECT m.settled, r.failed FROM messages m LEFT JOIN reads r ON r.shop_id = m.shop_id AND r.thread_key = m.from_no
         WHERE m.shop_id = ? AND m.id = ?`).bind(shopId, id).first();
       // 보관소가 실패하면 오류 화면 대신 알린다. 둔 사진은 남고, 같은 캡처를 다시 올리면 빈자리만 채워진다 (12-14 네 번째 검증)
+      if (!had || had.settled || !had.failed) return back('?n=shotdup');
       let restored = null;
-      try { restored = had && !had.settled && had.failed ? await restoreShots(env, shopId, id, got.files) : null; } catch (e) { return back('?n=shotstore', '#first'); }
-      if (!restored) return back('?n=shotdup');
-      got.files = restored; // 처음 올린 순서로 읽힌다
+      try { restored = await restoreShots(env, shopId, id, got.files); } catch (e) { return back('?n=shotstore', '#first'); }
+      // 사진이 다 있는데 읽지 못하고 있는 캡처(AI가 멈췄던 것)도 다시 올리면 다시 읽는다. 사진은 보관소에서 처음 올린 순서로 꺼낸다.
+      // (전에는 "같은 캡처가 오늘 이미 올라와 있어요"라고만 알려서, 다음 날 다시 올린 사장은 무엇을 해야 할지 몰랐다. 12-14 여섯 번째 검증)
+      got.files = restored; // 되살렸으면 처음 올린 순서로 읽힌다
       const again = await mutate(env, shopId, now, (state) => rereadThread(state, key, now));
       if (!again) return notFound();
       if (!again.out) return back('?n=shotdup');

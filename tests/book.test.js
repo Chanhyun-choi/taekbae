@@ -487,3 +487,69 @@ test('일부러 망가뜨려 봤을 때 못 잡은 자리 (12-14): 고객 번호
     assert.equal(f(head), null, head.join(' | '));
   }
 });
+
+/* ---------- 12-14 여섯 번째 검증에서 찾은 것 (고치기 전에는 다른 사람의 번호 아래에 받는 분 주소가 기억되거나, 상세주소가 빠졌다) ---------- */
+
+const V6R = { name: '김영희', phone: '010-0000-0201', addr: '서울시 가나구 다라로 12', detail: '301호' };
+const V6S = { name: '박민수', phone: '010-0000-0306', addr: '부산시 마바구 사아로 7' };
+const V6SHOP = { name: '가나수산', phone: '070-0000-0001', addr: '대구시 가나구 마바로 3' };
+// 표를 읽어 '번호:이름/주소' 모양으로 (읽지 않았으면 빈 글자)
+const v6read = (rows) => { const f = {}; collectBook(f, rows, '2026-12-01'); return Object.entries(f).map(([k, v]) => `${k}:${v.map((e) => `${e.name}/${e.address}`).join(';')}`).join(' '); };
+
+test('여섯 번째 검증 H3: 우리가 모르던 낱말(회원, 예약자, 선물하시는분, 담당자, 영어 제목)이 붙은 다른 사람의 칸을 받는 분 칸으로 고르지 않는다', () => {
+  const R = V6R, S = V6S, SHOP = V6SHOP;
+  const tables = [
+    [['Sender', 'Sender Phone', 'Recipient', 'Recipient Phone', 'Address'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['Shipper', 'Shipper Tel', 'Consignee', 'Consignee Tel', 'Consignee Address'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['Buyer Phone', 'Receiver', 'Receiver Phone', 'Address'], [S.phone, R.name, R.phone, R.addr]],
+    [['이름', '회원 연락처', '연락처', '주소'], [R.name, S.phone, R.phone, R.addr]],
+    [['예약자 연락처', '연락처', '주소', '품목'], [S.phone, R.phone, R.addr, '갈치 2']],
+    [['받는분', '선물하시는분 연락처', '연락처', '주소'], [R.name, S.phone, R.phone, R.addr]],
+    [['이름', '담당자 연락처', '연락처', '주소'], [R.name, SHOP.phone, R.phone, R.addr]],
+  ];
+  for (const rows of tables) {
+    const got = v6read(rows);
+    assert.ok(got.startsWith(`01000000201:`) && got.includes(`/${R.addr}`) && !got.includes('01000000306') && !got.includes('07000000001'), `${rows[0].join(' | ')}: ${got}`);
+  }
+  // 누구 것인지 모르는 낱말이 붙은 앞 칸이 있으면 읽지 않아도 된다 (다른 사람의 번호에 짝짓지만 않으면 된다)
+  assert.ok(['', `01000000201:/${R.addr}`].includes(v6read([['송신인 연락처', '연락처', '주소'], [S.phone, R.phone, R.addr]])));
+});
+
+test('여섯 번째 검증 H4: 도로명주소 칸을 먼저 고르는 규칙이 다른 사람이나 가게의 주소로 건너가지 않는다', () => {
+  const R = V6R, S = V6S, SHOP = V6SHOP;
+  // 누구 것인지 안 적힌 두 사람의 표: 고른 번호와 같은 사람의 주소여야 한다
+  const two = v6read([['이름', '연락처', '주소', '연락처', '도로명주소'], [S.name, S.phone, S.addr, R.phone, R.addr]]);
+  assert.ok(two === '' || two === `01000000306:${S.name}/${S.addr}` || two === `01000000201:/${R.addr}`, two);
+  // 받는 분 표 뒤의 가게 주소 칸
+  for (const w of ['반송지 도로명주소', '사업장 도로명주소', '창고 도로명주소', '본사 도로명주소', '집하지 도로명주소', '픽업지 도로명주소', '도로명주소(가게)']) {
+    assert.equal(v6read([['받는분', '연락처', '주소', w], [R.name, R.phone, R.addr, SHOP.addr]]), `01000000201:${R.name}/${R.addr}`, w);
+  }
+  assert.equal(v6read([['수령인', '연락처', '주소', '판매자', '도로명주소'], [R.name, R.phone, R.addr, SHOP.name, SHOP.addr]]), `01000000201:${R.name}/${R.addr}`);
+});
+
+test('여섯 번째 검증 H5: 받는 분 묶음에 이름 칸이 없어도 묶음 제목이 한 칸 밀린 표는 읽지 않는다', () => {
+  const R = V6R, S = V6S;
+  assert.equal(findBookColumns([['주문자', '받는분', '', ''], ['주문자명', '연락처', '연락처', '주소'], [S.name, S.phone, R.phone, R.addr]]), null);
+  assert.equal(findBookColumns([['보내는분', '받는분', '', ''], ['보내는분 성명', '전화번호', '전화번호', '주소'], [S.name, S.phone, R.phone, R.addr]]), null);
+  assert.equal(findBookColumns([['주문자', '', '받는분', '', ''], ['주문자명', '주문일', '휴대폰', '휴대폰', '배송지'], [S.name, '2026-12-01', S.phone, R.phone, R.addr]]), null);
+  // 맞게 놓인 묶음은 읽는다
+  assert.equal(v6read([['주문자', '', '받는분', ''], ['주문자명', '연락처', '연락처', '주소'], [S.name, S.phone, R.phone, R.addr]]), `01000000201:/${R.addr}`);
+});
+
+test('여섯 번째 검증 M2: 주소 칸 제목이 두 칸에 걸친 표(오른쪽 칸 제목이 비었거나 아래 줄에 기본 | 상세)는 상세주소까지 기억한다', () => {
+  const R = ['김영희', '010-0000-0201', '서울시 가나구 다라로 12', '301호'];
+  const want = '01000000201:김영희/서울시 가나구 다라로 12 301호';
+  assert.equal(v6read([['이름', '연락처', '주소', ''], R]), want);
+  assert.equal(v6read([['이름', '연락처', '주소', ''], ['', '', '기본', '상세'], R]), want);
+  assert.equal(v6read([['이름', '연락처', '주소', ''], ['', '', '기본주소', '상세주소'], R]), want);
+  assert.equal(v6read([['받는분', '', '', ''], ['성명', '전화', '주소', ''], R]), want);
+  // 제목 안의 보기 글('연락처(예: 010-…)')은 누구의 칸인지 가리는 데 쓰지 않는다
+  assert.equal(v6read([['이름', '연락처(예: 010-0000-0000)', '주소', '상세주소'], R]), want);
+});
+
+test('여섯 번째 검증 L4: 나라 번호를 괄호 안에 적거나 +없이 적거나 뒤에 0을 남긴 번호도 우리 번호로 되살린다', () => {
+  assert.equal(phoneDigitsFromCell('(+82) 10-0000-0201'), '01000000201');
+  assert.equal(phoneDigitsFromCell('82 10 0000 0201'), '01000000201');
+  assert.equal(phoneDigitsFromCell('+82 (0)10-0000-0201'), '01000000201');
+  assert.equal(phoneDigitsFromCell('(+82) 70-0000-0123'), '07000000123');
+});

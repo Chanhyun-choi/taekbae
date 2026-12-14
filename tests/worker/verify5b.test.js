@@ -326,7 +326,8 @@ test('읽지 못한 캡처를 다른 날 올린 것은 사진이 다 남아 있�
   Date.now = () => realNow() + 86400000;
   let loc;
   try { loc = (await sendShots(shop.browser, [a])).headers.get('Location'); } finally { Date.now = realNow; }
-  assert.equal(loc, '/orders?n=shotdup');
+  // 새 캡처로 넣지 않고 처음 캡처를 다시 읽는다 (12-14 여섯 번째 검증. 이 시험의 AI는 또 실패한다)
+  assert.equal(loc, '/orders?n=shotfail#first');
   assert.equal((await shop.stored()).length, 1);
   // 사진 묶음이 다르면(한 장 더) 새 캡처로 들어간다
   Date.now = () => realNow() + 86400000;

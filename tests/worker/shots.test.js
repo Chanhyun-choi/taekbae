@@ -309,7 +309,7 @@ test('사진이 사라져 읽지 못한 캡처는 같은 캡처를 다시 올리
   assert.equal(server.aiCalls.length, 1);
 });
 
-test('읽지 못하고 있는 캡처만 되살린다. 이미 읽힌 캡처, 사진이 멀쩡한 캡처, 정리 끝난 캡처는 다시 올려도 건드리지 않는다', opts, async () => {
+test('읽지 못하고 있는 캡처만 되살린다. 이미 읽힌 캡처, 정리 끝난 캡처는 다시 올려도 건드리지 않는다. 읽지 못하고 있는 캡처는 사진이 멀쩡해도 다시 읽는다', opts, async () => {
   const shop = await server.makeShop();
   ai();
   const a = pic(73), b = pic(74);
@@ -324,13 +324,18 @@ test('읽지 못하고 있는 캡처만 되살린다. 이미 읽힌 캡처, 사�
   assert.equal(JSON.stringify(await orderRows(shop)), before);
   assert.equal(await server.env.MEDIA.head(mediaKey(shop.id, stored.id, 0)), null);
   assert.deepEqual(new Uint8Array(await (await server.env.MEDIA.get(mediaKey(shop.id, stored.id, 1))).arrayBuffer()), b);
-  // 읽기가 실패 중이어도, 없는 사진이 없으면 다시 올린다고 다시 읽지 않는다 ('다시 읽기' 단추가 따로 있다)
+  // 읽기가 실패 중인 캡처는 사진이 멀쩡해도 다시 올리면 다시 읽는다. 사진은 새로 두지 않는다 (12-14 여섯 번째 검증.
+  // 전에는 "같은 캡처가 오늘 이미 올라와 있어요"라고만 알려서, 다시 올린 사장이 무엇을 해야 할지 몰랐다)
   ai({ shots: new Error('시험용 오류') });
   const c = pic(75);
   await upload(shop.browser, [c]);
   server.aiCalls.length = 0;
-  assert.equal((await upload(shop.browser, [c])).headers.get('Location'), '/orders?n=shotdup');
-  assert.equal(server.aiCalls.length, 0);
+  let puts = 0;
+  await withMedia((real, ...x) => { puts += 1; return real.put(...x); }, async () => {
+    assert.equal((await upload(shop.browser, [c])).headers.get('Location'), '/orders?n=shotfail#first');
+  });
+  assert.equal(server.aiCalls.length, 1);
+  assert.equal(puts, 0);
   // 정리가 끝난 캡처는 읽지 못한 채 끝났고 사진이 없어도 되살리지 않고 다시 읽지도 않는다 (끝난 것이 다시 살아나지 않게)
   const failed = (await shop.stored()).find((m) => m.id !== stored.id);
   await server.rawDb.prepare('UPDATE messages SET settled = 1, settled_on = ? WHERE shop_id = ? AND id = ?').bind(dayOf(Date.now()), shop.id, failed.id).run();
@@ -543,11 +548,11 @@ test('사진 줄의 지문과 맞지 않는 사진으로는 되살리지 않는�
   assert.notEqual(rows[0].url, rows[1].url);
   await server.env.MEDIA.delete(mediaKey(shop.id, stored.id, 0));
   await shop.pressThread('reread', stored.from_no);
-  // 지문이 지워진 줄이면 어느 자리의 사진인지 알 수 없다. 아무것도 두지 않고 이미 있는 캡처라고 답한다.
+  // 지문이 지워진 줄이면 어느 자리의 사진인지 알 수 없다. 아무것도 두지 않는다. 다시 읽어도 빈 자리의 사진이 없어 읽지 못한 채로 남는다.
   await server.rawDb.prepare("UPDATE media SET url = '' WHERE shop_id = ? AND idx = 0").bind(shop.id).run();
   let puts = 0;
   await withMedia((real, ...x) => { puts += 1; return real.put(...x); }, async () => {
-    assert.equal((await upload(shop.browser, [b, a])).headers.get('Location'), '/orders?n=shotdup');
+    assert.equal((await upload(shop.browser, [b, a])).headers.get('Location'), '/orders?n=shotfail#first');
   });
   assert.equal(puts, 0);
   // 지문이 있으면 빈 자리(첫째)에 첫째 사진(a)이 들어간다

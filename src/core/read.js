@@ -217,6 +217,7 @@ export const ATTENTION_MAX = 280;
 const clipTail = (text, max) => { const chars = Array.from(text); return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text; };
 
 // 답의 빈 곳을 채워 뒤에서 다루기 쉽게 한다
+// 알림은 한 줄로 줄인다. 이어 둔 알림은 줄바꿈으로 가르는데, 알림 안에 줄바꿈이 있으면 같은 알림이 두 칸에 두 번 보였다 (12-14 여섯 번째 검증에서 찾음).
 function tidy(r) {
-  return { orders: r.orders.filter((o) => o && typeof o === 'object'), summary: clean(r.summary), attention: clipTail(clean(r.attention), ATTENTION_MAX) };
+  return { orders: r.orders.filter((o) => o && typeof o === 'object'), summary: clean(r.summary), attention: clipTail(clean(r.attention).replace(/\s+/g, ' '), ATTENTION_MAX) };
 }

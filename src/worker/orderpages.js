@@ -6,6 +6,7 @@ import { FLAG, flagsOf, hasRed, CONFIRMABLE, FAR_SHIP_DAYS } from '../core/rows.
 import { clean, formatPhone, weekdayOf, tagOf, addDays } from '../core/util.js';
 import { seamsOf } from '../core/stitch.js';
 import { twinsOf, goneOf } from '../core/shop.js';
+import { likeItems } from '../core/dedupe.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
 export const PASTE_MAX = 4000;
@@ -48,8 +49,10 @@ function noticeOf(q) {
   if (n === 'shotstore') return '캡처 사진을 보관하지 못했어요. 같은 캡처를 한 번 더 올려 주세요. 주문은 새로 생기지 않아요.';
   if (n === 'shotmany') return `사진은 한 번에 ${SHOTS_MAX}장까지 올릴 수 있어요. 나눠서 올려 주세요. 아무것도 넣지 않았어요.`;
   if (n === 'empty') return '품목, 이름, 주소 가운데 하나는 적어 주세요.';
-  if (n === 'readagain') return '그사이 이 손님의 문자가 다시 읽혔어요. 아래에서 지금 모습을 보고, 그래도 다시 읽어야 하면 한 번 더 눌러 주세요.';
-  if (n === 'moved') return '그사이 다른 기기에서 이 주문을 빼거나 되살렸어요. 지금 모습을 보고 다시 눌러 주세요.';
+  // 그사이 다시 읽기가 실패했을 수도 있어서 '읽혔어요'라고 하지 않는다 (12-14 여섯 번째 검증)
+  if (n === 'readagain') return '그사이 이 손님의 문자를 다시 읽어 보았어요. 아래에서 지금 모습을 보고, 그래도 다시 읽어야 하면 한 번 더 눌러 주세요.';
+  // 다른 기기에서 한 일은 빼기, 되살리기만이 아니라 보류나 오늘 보내기일 수도 있다 (12-14 여섯 번째 검증)
+  if (n === 'moved') return '그사이 다른 기기에서 이 주문을 바꿨어요(빼기, 되살리기, 보류, 오늘 보내기 같은 것). 지금 모습을 보고 다시 눌러 주세요.';
   if (n === 'gone') return '그 주문이나 문자는 지금 목록에 없어요. 손님의 새 문자가 와서 다시 읽혔거나, 이미 정리된 것이에요.';
   if (n === 'skipped') return "이 문자는 정리했어요. 주문 없이 넘긴 문자는 아래 '주문이 없다고 읽은 문자'에서 다시 볼 수 있어요.";
   if (n === 'skippedhas') return "이 문자는 정리했어요. 문자는 이 손님의 주문에 있는 '손님 문자 보기'와 문자함에서 다시 볼 수 있어요.";
@@ -188,10 +191,20 @@ function hintsOf(row, view) {
         : '어제나 오늘 내보낸 주문과 번호나 주소가 같고 품목이 비슷해요.'));
   }
   if (flags.includes('maybe_dropped')) {
+    // 사장은 그 주문을 왜 뺐는지 안다. 뺀 까닭(취소인지, 같은 주문이 두 줄로 읽혀 하나를 뺀 것인지)으로 고르게 한다.
+    // 전에는 "손님이 다시 보내 달라고 한 것이면 '새 주문이에요', 아니면 빼 주세요"로만 갈라서, 같은 주문 두 줄 가운데 하나를 뺀 주문이나
+    // 품목이 다른 새 주문까지 안내대로 빼면 주문이 빠졌다 (12-14 여섯 번째 검증에서 찾음). 품목이 다르면 그렇다고 적는다.
     const was = view.rowById.get(row.droppedOf);
-    out.push(was && was.source === 'manual' && row.source === 'ai'
-      ? "이 손님의 문자를 보고 손으로 넣었다가 빼 둔 주문이 있어요. 같은 문자를 AI가 다시 읽어서 나온 줄이라 그 주문일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요."
-      : "빼 둔 주문과 손님, 품목, 주소가 비슷해요. 문자를 다시 읽으면서 또 나온 것일 수 있어요. 손님이 다시 보내 달라고 한 것이면 '새 주문이에요'를 누르고, 아니면 빼 주세요.");
+    const gone = goneOf(view.rowById, row).map((i) => view.rowById.get(i)).filter(Boolean);
+    const differ = gone.length > 0 && !gone.some((g) => likeItems(g.items, row.items));
+    const hand = was && was.source === 'manual' && row.source === 'ai';
+    if (differ) {
+      out.push(`${hand ? '이 손님의 문자를 보고 손으로 넣었다가 빼 둔 주문이 있어요. AI가 같은 문자에서 읽은 줄이라 짝을 지어 두었는데, 품목이 달라요.'
+        : '이 손님의 문자에서 나온 줄 가운데 빼 둔 주문이 있어요. 품목이 달라요.'} 아래 '뺀 주문 보기'의 주문과 다른 주문이면 '새 주문이에요'를 눌러 남겨 주세요. 그 주문을 다르게 적은 것이면 빼 주세요.`);
+    } else {
+      out.push(`${hand ? '이 손님의 문자를 보고 손으로 넣었다가 빼 둔 주문이 있어요. AI가 같은 문자를 다시 읽어서 그 주문이 또 나온 것일 수 있어요.'
+        : '빼 둔 주문과 손님, 품목, 주소가 비슷해요. 문자를 다시 읽으면서 그 주문이 또 나온 것일 수 있어요.'} 그 주문을 취소라서 뺐으면 이 줄도 빼 주세요. 같은 주문이 두 줄로 읽혀서 하나를 뺀 것이거나, 다른 주문이거나, 손님이 다시 보내 달라고 했으면 '새 주문이에요'를 눌러 남겨 주세요.`);
+    }
   }
   if (flags.includes('maybe_same') && view.rowById.get(row.maybeOf) && view.rowById.get(row.maybeOf).source === 'manual' && row.source === 'ai') {
     out.push('이 손님의 문자를 보고 손으로 넣어 둔 주문이 있어요. 같은 문자를 AI가 다시 읽어서 나온 줄이라 같은 주문일 수 있어요. 같은 주문이면 한쪽을 빼 주세요.');

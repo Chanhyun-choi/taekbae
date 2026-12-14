@@ -190,7 +190,7 @@ test('사장이 뺀 주문이 글자만 조금 달리 다시 읽히면 "뺀 주�
   let page = await shop.page();
   const card = cardOf(section(page, 'fix'), '갈치 2마리');
   assert.ok(card.includes('뺀 주문과 비슷함') && card.includes('새 주문이에요'), '뺀 주문이 표시 없이 되살아나면 안 된다');
-  assert.ok(card.includes('문자를 다시 읽으면서 또 나온 것일 수 있어요') && card.includes('뺀 주문 보기: 갈치 2'));
+  assert.ok(card.includes('문자를 다시 읽으면서 그 주문이 또 나온 것일 수 있어요') && card.includes('취소라서 뺐으면 이 줄도 빼 주세요') && card.includes('뺀 주문 보기: 갈치 2'));
   assert.equal(page.includes('name="seen"'), false);
   // 새 주문이 맞다고 누르면 나간다
   const id = Number(card.match(/id="r(\d+)"/)[1]);

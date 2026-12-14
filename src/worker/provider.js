@@ -79,10 +79,28 @@ export async function fetchMedia(env, shop, now, only = {}) {
 export function listTime(v) {
   if (typeof v === 'number' || (typeof v === 'string' && /^\s*\d{9,}\s*$/.test(v))) {
     const n = Number(v);
-    return n < 1e11 ? n * 1000 : n; // 10자리쯤이면 초, 13자리쯤이면 밀리초
+    // 10자리쯤이면 초, 13자리쯤이면 밀리초, 16자리쯤이면 마이크로초 (마이크로초를 밀리초로 읽으면 수만 년 뒤가 된다. 12-14 여섯 번째 검증)
+    return n < 1e11 ? n * 1000 : n < 1e14 ? n : Math.floor(n / 1000);
   }
   return typeof v === 'string' ? Date.parse(v) : NaN;
 }
+
+// 업체 목록의 받은 쪽 칸(direction). 받은 문자로 보는 말과 보낸 문자로 보는 말을 나눈다.
+// 받은 문자만 달라고 물었으니(status=received) 칸이 비어 있으면 받은 문자로 본다 (12-14 다섯 번째 검증).
+// 문서는 inbound라고만 적었다. 다른 말로 오면(incoming, MO 같은 것) 전에는 말없이 건너뛰고 "빠진 문자 없음"이라고 적었다 (12-14 여섯 번째 검증).
+// 어느 쪽인지 모르는 말은 보낸 문자일 수도 있어서 쌓지 않고 '알아보지 못한 문자'로 센다 (사장이 업체 사이트에서 보낸 문자가 주문으로 읽히지 않게).
+const DIR_IN = /^(inbound|incoming|in|mo|received?|receive|recv)([-_ ].*)?$/;
+const DIR_OUT = /^(outbound|outgoing|out|mt|sent|send)([-_ ].*)?$/;
+export function directionOf(v) {
+  const d = v == null ? '' : String(v).trim().toLowerCase();
+  if (!d || DIR_IN.test(d)) return 'in';
+  if (DIR_OUT.test(d)) return 'out';
+  return '';
+}
+
+// 목록이 최신 것부터 오는지 볼 때 봐주는 어긋남. 쪼개져 온 조각은 1초 차이로 순서가 바뀌어 적히기도 한다.
+// 그런 작은 어긋남에 '최신 것부터 오지 않는 목록'으로 보면 끝까지 넘기느라 쪽 한도에 걸려, 문자가 많은 가게에 늘 '끝까지 보지 못함'이 떴다 (12-14 여섯 번째 검증).
+const ORDER_SLACK = 10 * 60 * 1000;
 
 // 웹훅이 빠뜨린 문자가 없는지 업체의 목록과 견줘, 빠진 것을 채운다.
 // 끝 기준 "서버가 받은 문자 수와 업체 목록의 문자 수가 같다"를 지키는 장치다.
@@ -92,6 +110,7 @@ export async function reconcile(env, shop, now) {
   const since = now - SYNC_DAYS * 24 * 3600 * 1000;
   let seen = 0, added = 0, mine = 0, note = '', ok = false;
   let cut = false;   // 쪽 한도에 걸려 볼 기간의 끝까지 가지 못했는지
+  let stuck = false; // 쪽을 넘겨도 앞에서 본 문자만 다시 나와서(업체가 쪽 번호를 다르게 셀 때) 끝까지 가지 못했는지
   let strange = 0;   // 목록에 있는데 알아보지 못한 문자 (시각이나 문자 id가 없거나 읽을 수 없는 모양)
   // 사진 주소는 글자로 오거나 { url } 묶음으로 올 수 있다고 보고 둘 다 받는다 (실제 모양은 아직 확인하지 못했다)
   const urlOf = (u) => (typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : ''));
@@ -117,18 +136,21 @@ export async function reconcile(env, shop, now) {
         if (!m || typeof m !== 'object') { strange += 1; continue; }
         const at = listTime(m.dateCreated);
         if (!Number.isFinite(at)) { strange += 1; continue; }
+        // 지금보다 한참 뒤의 시각은 읽을 수 없는 모양으로 본다 (웹훅도 5분 뒤까지만 받는다)
+        if (at > now + 5 * 60 * 1000) { strange += 1; continue; }
         // 순서는 처음 보는 문자로만 따진다 (밀려서 다시 나온 문자는 순서가 어긋나 보여도 목록의 순서가 바뀐 것이 아니다)
         const again = m.messageId != null && ids.has(String(m.messageId));
         if (m.messageId != null) ids.add(String(m.messageId));
         if (!again) {
-          if (at > lastAt) newestFirst = false;
-          lastAt = at;
+          if (at > lastAt + ORDER_SLACK) newestFirst = false;
+          lastAt = Math.min(lastAt, at);
         }
         // 볼 기간보다 오래된 문자 (목록이 최신 것부터 왔다면 목록의 끝, 곧 기간의 처음까지 온 것이다)
         if (at < since) { older += 1; continue; }
-        // 받은 문자만 본다. 받은 문자만 달라고 물었으니(status=received) 받은 쪽 칸(direction)이 비어 있으면 받은 문자로 본다 (12-14 다섯 번째 검증)
-        const dir = m.direction == null || m.direction === '' ? 'inbound' : String(m.direction).toLowerCase();
-        if (dir !== 'inbound') continue;
+        // 받은 문자만 본다 (위의 directionOf)
+        const dir = directionOf(m.direction);
+        if (dir === 'out') continue;
+        if (!dir) { strange += 1; continue; }
         if (!m.messageId) { strange += 1; continue; }
         fresh += 1;
         const id = String(m.messageId);
@@ -138,11 +160,18 @@ export async function reconcile(env, shop, now) {
           media: (Array.isArray(m.mediaUrl) ? m.mediaUrl : []).map(urlOf).filter(Boolean).slice(0, 20), at, source: 'sync',
         });
       }
-      // 끝내는 때: 빈 쪽, 업체가 알려 준 전체 건수를 다 봄, 앞에서 본 문자만 되풀이됨,
-      // 그리고 목록이 최신 것부터 왔는데 볼 기간보다 오래된 문자가 나옴(기간의 처음까지 왔다. 최근 3일의 문자가 401~499건일 때 다섯째 쪽이 그렇다. 12-14 네 번째 검증).
-      // (한 쪽이 100건보다 적다고 끝내지 않는다. 업체가 한 쪽의 크기를 더 작게 잡을 수 있다)
-      const total = Number(body && body.meta && body.meta.total);
-      if (!data.length || (Number.isFinite(total) && got >= total) || (fresh && repeated === fresh) || (newestFirst && older)) break;
+      // 끝까지 본 것으로 치고 끝내는 때: 빈 쪽, 그리고 목록이 최신 것부터 왔는데 볼 기간보다 오래된 문자가 나옴
+      // (기간의 처음까지 왔다. 최근 3일의 문자가 401~499건일 때 다섯째 쪽이 그렇다. 12-14 네 번째 검증).
+      // 업체가 알려 준 전체 건수(meta.total)는 숫자이고 0보다 크고, 다 찬 쪽이면 그 쪽의 건수와 다를 때만 믿는다.
+      // 전체 건수가 비었거나 0이거나 그 쪽의 건수로 오면 첫 쪽만 보고 끝내서, 빠진 문자가 있는데도 "빠진 문자 없음"이라고 적었다
+      // (12-14 여섯 번째 검증). 믿지 못하면 한 쪽을 더 물어 빈 쪽을 본다.
+      // (한 쪽이 100건보다 적다는 것만으로 끝내지 않는다. 업체가 한 쪽의 크기를 더 작게 잡을 수 있다)
+      const raw = body && body.meta ? body.meta.total : undefined;
+      const total = typeof raw === 'number' || (typeof raw === 'string' && /^\s*\d+\s*$/.test(raw)) ? Number(raw) : NaN;
+      const allSeen = total > 0 && got >= total && (data.length < 100 || total !== data.length);
+      if (!data.length || (newestFirst && older) || allSeen) break;
+      // 앞에서 본 문자만 다시 나왔다: 업체가 쪽 번호를 우리와 다르게 세거나 무시한다. 더 넘겨도 같으니 끝내되, 끝까지 본 것으로 치지 않는다.
+      if (fresh && repeated === fresh) { stuck = true; break; }
       // 마지막 쪽까지 볼 기간의 새 문자로 차 있었다. 그 뒤에 더 있을 수 있는데 보지 못했다.
       if (page === SYNC_PAGES - 1) cut = true;
     }
@@ -159,11 +188,17 @@ export async function reconcile(env, shop, now) {
     //    붙여 넣은 글과 올린 캡처는 문자가 아니라 세지 않는다. 방금 채운 문자는 더한다.
     mine = mineRows.filter((r) => r.at >= since && r.source !== 'paste' && r.source !== 'shot').length + added;
     const counts = `최근 ${SYNC_DAYS}일: 업체 목록 ${seen}건, 서버 ${mine}건`;
-    note = added ? `빠진 문자 ${added}건을 채움 (${counts})` : `빠진 문자 없음 (${counts})`;
-    // 목록에 알아보지 못한 문자가 있으면 빠진 것이 없다고 하지 않는다 (업체가 모양을 바꿨을 수 있다. 12-14 다섯 번째 검증)
-    if (strange) note = `${added ? `빠진 문자 ${added}건을 채움. ` : ''}업체 목록에서 알아보지 못한 문자 ${strange}건이 있음 (${counts})`;
-    // 다 보지 못했으면 "빠진 문자 없음"이라고 하지 않는다. 본 데까지만 맞춰 봤다고 적는다 (12-14 세 번째 검증에서 찾음).
-    if (cut) note = `${added ? `빠진 문자 ${added}건을 채움. ` : ''}문자가 많아 최근 ${SYNC_DAYS}일을 끝까지 보지 못함 (업체 목록은 최신 ${seen}건까지 봄, 서버 ${mine}건)`;
+    // 빠진 것이 없다고 할 수 없는 까닭들. 여럿이면 모두 적는다 (전에는 뒤의 까닭이 앞의 까닭을 덮어 맨 위 알림이 까닭을 틀리게 말했다. 12-14 여섯 번째 검증).
+    //   알아보지 못한 문자: 업체가 목록의 모양을 바꿨을 수 있다 (12-14 다섯 번째 검증)
+    //   끝까지 보지 못함: 본 데까지만 맞춰 봤다 (12-14 세 번째 검증)
+    const why = [];
+    if (strange) why.push(`업체 목록에서 알아보지 못한 문자 ${strange}건이 있음`);
+    if (cut) why.push(`문자가 많아 최근 ${SYNC_DAYS}일을 끝까지 보지 못함`);
+    if (stuck) why.push(`업체 목록의 쪽을 넘겨 보지 못해 최근 ${SYNC_DAYS}일을 끝까지 보지 못함`);
+    const filled = added ? `빠진 문자 ${added}건을 채움` : '';
+    if (!why.length) note = added ? `${filled} (${counts})` : `빠진 문자 없음 (${counts})`;
+    else if (cut || stuck) note = `${filled ? `${filled}. ` : ''}${why.join('. ')} (업체 목록은 최신 ${seen}건까지 봄, 서버 ${mine}건)`;
+    else note = `${filled ? `${filled}. ` : ''}${why.join('. ')} (${counts})`;
     if (added < missing.length) note += `, ${missing.length - added}건은 쌓지 못함`;
     ok = true;
   } catch (e) {

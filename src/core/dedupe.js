@@ -72,17 +72,29 @@ const CITY = /^(서울|부산|대구|인천|광주|대전|울산|세종|제주|�
 // 이름이 줄여 쓰이는 도 ("경상남도"와 "경남"). 서울만 맞춰 두어서, 다른 도의 줄임말로 갈린 같은 주문 두 줄을 못 잡았다 (12-14 다섯 번째 검증에서 찾음).
 const PROVINCE = [[/^(충청북도|충북)/, '충북'], [/^(충청남도|충남)/, '충남'], [/^(전라북도|전북특별자치도|전북)/, '전북'],
   [/^(전라남도|전남)/, '전남'], [/^(경상북도|경북)/, '경북'], [/^(경상남도|경남)/, '경남']];
-const spotKey = (v) => PROVINCE.reduce((k, [re, to]) => k.replace(re, to), addrKey(v).replace(CITY, '$1'));
+// 견주는 열쇠들. '제주시', '광주시'는 도 이름(제주도, 광주광역시)일 수도 있고 시 이름(제주도 제주시, 경기도 광주시)일 수도 있어서,
+// '시'를 뗀 열쇠와 남긴 열쇠를 둘 다 본다. 전에는 '시'를 늘 떼어서 "제주특별자치도 제주시 연동"과 앞이 잘린 "제주시 연동"을,
+// "경기도 광주시 오포읍"과 "광주시 오포읍"을 다른 곳으로 봤다 (12-14 여섯 번째 검증에서 찾음).
+const province = (k) => PROVINCE.reduce((acc, [re, to]) => acc.replace(re, to), k);
+const spotKeys = (v) => {
+  const k = addrKey(v);
+  const m = k.match(CITY);
+  const keys = [province(k.replace(CITY, '$1'))];
+  if (m && m[2] === '시') keys.push(province(k));
+  return keys;
+};
 
 // 두 주소가 같은 곳인지: 똑같거나, 한쪽이 다른 쪽의 앞이나 뒤가 잘린 것이다 (짧은 쪽이 8글자 넘을 때만. "12"는 어디에나 들어 있다).
 // 겹쳐 찍힌 캡처의 두 장에서 같은 말풍선이 한쪽은 끝이, 한쪽은 앞이 잘려 읽히는 일이 있다 (12-14 네 번째 검증에서 찾음).
 // "다라로 12 301호"와 "다라로 12 302호"처럼 끝자리만 다른 주소는 같은 곳으로 보지 않는다.
 export function sameSpot(a, b) {
-  const ka = spotKey(a), kb = spotKey(b);
-  if (!ka || !kb) return false;
-  if (ka === kb) return true;
-  const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
-  return short.length >= 8 && (long.startsWith(short) || long.endsWith(short));
+  const near = (ka, kb) => {
+    if (!ka || !kb) return false;
+    if (ka === kb) return true;
+    const [short, long] = ka.length <= kb.length ? [ka, kb] : [kb, ka];
+    return short.length >= 8 && (long.startsWith(short) || long.endsWith(short));
+  };
+  return spotKeys(a).some((ka) => spotKeys(b).some((kb) => near(ka, kb)));
 }
 
 // 한 번의 읽기에서 같이 나온 두 줄이 같은 주문을 두 번 읽은 것일 수 있는지: 받는 곳이 같고 품목이 비슷하다.

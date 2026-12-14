@@ -136,13 +136,13 @@ test('K. 넣는 화면을 연 사이에 AI가 같은 주문을 두 줄로 읽고
   await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '대하 1kg' }), order({ items: '대하 1kg' })] }));
   dropRow(shop, 2); // 폰에서 겹친 줄 하나를 뺐다
   const hand = addRow(shop, { threadKey: KEY, items: '새우 1', ...FULL, seen, wasOpen: true, readAt }, NOON); // PC에서 저장
-  // 저장할 때 살아 있던 #1과 짝을 적고, 빠져 있던 #2와도 'd'로 적는다 (#2가 겹쳐서 뺀 줄인지 취소인지 프로그램은 모른다)
-  assert.deepEqual(hand.pairs, [[1, 's'], [2, 'd']]);
-  assert.deepEqual(hand.marks.filter((m) => m.startsWith('maybe')), ['maybe_same', 'maybe_dropped']);
+  // 저장할 때 살아 있던 #1과 짝을 적고, 빠져 있던 #2와도 적는다. #2는 살아 있는 #1과 같은 주문으로 짝지어진 채 빠졌으니
+  // (겹쳐서 뺀 줄) 'd'가 아니라 's'로 적는다 (12-14 여섯 번째 검증. 'd'로 적으면 손 줄에 "뺀 주문과 비슷함"이 붙어 안내대로 빼면 주문이 빠졌다)
+  assert.deepEqual(hand.pairs, [[1, 's'], [2, 's']]);
+  assert.deepEqual(hand.marks.filter((m) => m.startsWith('maybe')), ['maybe_same']);
   dropRow(shop, 1); // 손 줄을 남기려고 AI 줄을 뺐다
-  assert.ok(blocked(shop), '빠져 있던 #2와의 짝이 남아 있다');
-  dismissMark(shop, hand.id, 'maybe_dropped'); // '새 주문이에요'
-  assert.deepEqual(wouldSend(shop), ['새우 1']);
+  assert.deepEqual(wouldSend(shop), ['새우 1'], '같은 주문의 AI 줄 둘이 다 빠졌으니 손 줄 하나만 나간다');
+  assert.ok(!blocked(shop), show(shop));
   restoreRow(shop, 2, NOON); // '뺀 주문' 칸에서 #2를 잘못 되살렸다
   assert.ok(blocked(shop), `같은 주문이 두 번 나간다: ${JSON.stringify(wouldSend(shop))} / ${show(shop)}`);
 });
