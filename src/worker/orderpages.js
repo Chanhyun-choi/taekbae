@@ -6,7 +6,7 @@ import { FLAG, flagsOf, hasRed, CONFIRMABLE, FAR_SHIP_DAYS } from '../core/rows.
 import { clean, formatPhone, weekdayOf, tagOf, addDays } from '../core/util.js';
 import { seamsOf } from '../core/stitch.js';
 import { twinsOf, goneOf } from '../core/shop.js';
-import { likeItems, likeAddr, sameSpot } from '../core/dedupe.js';
+import { likeItems, likeAddr, sameSpot, firmSpot } from '../core/dedupe.js';
 
 // 한 번에 붙여 넣을 수 있는 글자 수
 export const PASTE_MAX = 4000;
@@ -212,6 +212,11 @@ function hintsOf(row, view) {
     const near = differ ? gone : gone.filter((g) => likeItems(g.items, row.items));
     // 처음 읽힌 주소: 사장이 주소를 고친 줄은 고치기 전의 주소로도 견준다. AI가 받는 곳을 잘못(부산) 읽어 사장이 서울로 고친 뒤 취소로 뺐는데,
     // 같은 주문이 또 부산으로 읽히면 "받는 주소는 달라요"라고 적어서 사장이 다른 주문으로 알고 남기면 취소한 주문이 나갔다 (아홉 번째 검증에서 찾음).
+    // 같은 주문 쪽으로 미는 말은 하지 않는다. 처음 읽힌 주소가 실은 다른 주문의 주소(AI가 두 주문의 주소를 엇갈려 읽음)일 수도 있어서,
+    // "같은 주문일 수 있어요"라고 적었더니 무작위 누르기에서 그 말을 믿고 다른 주문을 빼는 일이 나왔다. 사실만 적고 손님 문자를 보게 한다.
+    // 한쪽 주소의 앞이나 뒤가 잘린 것(같은 읽기의 두 줄을 견줄 때는 같은 곳으로 보는 것)은 같은 곳이라고 말하지 않는다. '다라로 12'와
+    // '다라로 12 302호'를 "같은 곳으로 보여요"라고 적었더니, 무작위 누르기에서 그 말을 믿고 다른 집으로 가는 새 주문을 빼는 일이 가장 많았다
+    // (12-14 아홉 번째 검증을 반영하며 찾음). 글자가 같을 때(시·도 이름의 꼴만 다른 것 포함)만 같은 곳이라고 적는다.
     const readAddr = (x) => String(x.orig || '').split('|')[1] || '';
     // (지금 주소끼리 같은 곳이면 앞 갈래에서 끝나므로, 여기서 같은 곳으로 나오면 어느 한쪽의 고치기 전 주소로 같은 것이다)
     const viaRead = near.some((g) => [g.address, readAddr(g)].some((a) => [row.address, readAddr(row)].some((b) => clean(a) && clean(b) && sameSpot(a, b))));
@@ -219,8 +224,9 @@ function hintsOf(row, view) {
     const spot = !near.length ? '' : !clean(row.address) || near.some((g) => !clean(g.address)) ? '한쪽 주소가 비어 있어서 같은 곳으로 가는 주문인지는 몰라요.'
       : memo(row) ? '이 줄의 주소는 손님이 이번에 적은 것이 아니라 주소록에서 채운 지난번 주소라서, 같은 곳으로 가는 주문인지는 몰라요.'
         : near.some(memo) ? "'뺀 주문 보기'의 주소는 손님이 적은 것이 아니라 주소록에서 채운 지난번 주소라서, 같은 곳으로 가는 주문인지는 몰라요."
-          : near.some((g) => sameSpot(g.address, row.address)) ? '받는 주소도 같은 곳으로 보여요.'
-            : viaRead ? '지금 적힌 주소는 다르지만, 주소를 고치기 전에 처음 읽힌 주소로는 같은 곳이에요. 같은 주문일 수 있어요.'
+          : near.some((g) => firmSpot({ address: g.address }, { address: row.address })) ? '받는 주소도 같은 곳으로 보여요.'
+            : near.some((g) => sameSpot(g.address, row.address)) ? '받는 주소가 한쪽은 더 짧게 적혀 있어요(호수나 앞쪽이 빠졌어요). 같은 집인지 봐 주세요.'
+            : viaRead ? '지금 적힌 주소는 서로 다르지만, 주소를 고친 주문이 있어요. 고치기 전에 처음 읽힌 주소로는 같은 곳이에요. 손님 문자를 보고 같은 주문인지 봐 주세요.'
               : near.some((g) => likeAddr(g.address, row.address)) ? '받는 주소가 비슷하지만 조금 달라요(호수나 글자가 달라요). 같은 집인지 봐 주세요.'
                 : '받는 주소는 달라요.';
     if (differ) {

@@ -228,7 +228,7 @@ test('카드 K1: 사장이 주소를 바로잡은 뒤 취소로 뺀 주문이 �
   const card = strip(cardById(await (await shop.browser.get('/orders')).text(), x.id));
   assert.ok(card.includes('뺀 주문과 비슷함'), card);
   assert.equal(card.includes('받는 주소는 달라요'), false, card);
-  assert.match(card, /주소를 고치기 전에 처음 읽힌 주소로는 같은 곳이에요/);
+  assert.match(card, /주소를 고친 주문이 있어요. 고치기 전에 처음 읽힌 주소로는 같은 곳이에요. 손님 문자를 보고 같은 주문인지 봐 주세요/);
 });
 
 test('흡수 풀기 H1(서버): 같은 주문 두 줄 가운데 한 줄의 품목을 바로잡은 뒤 새 문자로 다시 읽혀 한 줄만 나오면, 두 줄이 막혀 파일 만들기 폼이 없다', opts, async () => {
@@ -295,6 +295,29 @@ test('카드 K3: 품목이 비슷한 뺀 줄과 받는 곳이 같은 뺀 줄이 
   assert.ok(card.includes('뺀 주문과 비슷함'), card);
   assert.doesNotMatch(card, /같은 곳으로 보여요|받는 주소도 비슷해요/);
   assert.match(card, /받는 주소는 달라요/); // 품목이 비슷한 뺀 줄(대전 병어)을 두고 적는다
+});
+
+test('카드: 뺀 주문과 받는 주소의 한쪽이 앞이나 뒤가 잘린 것이면 "같은 곳으로 보여요"라고 하지 않고 같은 집인지 보게 한다 (글자가 같을 때만 같은 곳)', opts, async () => {
+  // '다라로 12'와 '다라로 12 302호'는 같은 읽기의 두 줄을 견줄 때는 같은 곳으로 본다(잘려 읽히기 쉬워서). 그러나 카드가 같은 곳이라고 말하면
+  // 사장이 다른 집(302호)으로 가는 새 주문을 취소한 주문으로 알고 뺀다. 무작위 누르기에서 카드 글을 믿고 주문을 빼는 일의 대부분이 이 경우였다.
+  const cardFor = async (first, again) => {
+    const shop = await server.makeShop();
+    await shop.hook({ MessageId: 'cs1', From: FROM, Body: '갈치 2' });
+    aiBy({ [KEY]: answer([order({ address: first })]) });
+    await shop.browser.post('/orders/read');
+    await shop.browser.post('/orders/1/drop', { st: 'today' }); // 손님이 전화로 취소했다
+    await shop.hook({ MessageId: 'cs2', From: FROM, Body: '갈치 2 또 보내 주세요' });
+    aiBy({ [KEY]: answer([order({ address: again })]) });
+    await shop.browser.post('/orders/read');
+    const x = (await rowsOf(shop)).find((r) => r.status !== 'drop');
+    return strip(cardById(await (await shop.browser.get('/orders')).text(), x.id));
+  };
+  const cut = await cardFor('서울시 가나구 다라로 12', '서울시 가나구 다라로 12 302호');
+  assert.ok(cut.includes('뺀 주문과 비슷함'), cut);
+  assert.doesNotMatch(cut, /같은 곳으로 보여요/);
+  assert.match(cut, /받는 주소가 한쪽은 더 짧게 적혀 있어요\(호수나 앞쪽이 빠졌어요\)\. 같은 집인지 봐 주세요/);
+  const same = await cardFor('서울특별시 가나구 다라로 12 302호', '서울시 가나구 다라로 12 302호'); // 시 이름의 꼴만 다르다
+  assert.match(same, /받는 주소도 같은 곳으로 보여요/);
 });
 
 test('확인 E1: 고치기 화면을 연 사이에 새 문자로 그 줄이 다시 읽혀 없어졌으면, 옛 고치기 화면과 빈칸 저장은 저장되지 않았다고 알리고 새 줄을 바꾸지 않는다', opts, async () => {
