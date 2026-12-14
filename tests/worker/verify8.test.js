@@ -68,7 +68,10 @@ test('맞춰 보기 R2. 마지막 쪽 뒤의 쪽을 업체가 404로 답해도 �
   const now = Date.now();
   const list = Array.from({ length: 30 }, (_, i) => item(shop, i, now - (i + 1) * 30 * MIN));
   server.outHandler = async (url) => (pageOf(url) ? new Response('없는 쪽', { status: 404 }) : Response.json({ data: list, meta: { page: 0, pageSize: 100, total: list.length } }));
-  await fillsOne(shop, list, list[5].messageId, now);
+  const res = await fillsOne(shop, list, list[5].messageId, now);
+  // 다 차지 않은 쪽 뒤의 404는 목록의 끝이다. 받지 못한 쪽이 있다고 적거나 알리지 않는다 (망가뜨리기에서 찾은 빈틈)
+  assert.doesNotMatch(res.note, /받지 못해/, res.note);
+  assert.doesNotMatch(await banner(shop), /중간까지만/);
 });
 
 test('맞춰 보기 R2. 다 찬 쪽 뒤의 쪽을 받지 못하면, 본 데까지 채우고 끝까지 보지 못했다고 알린다', opts, async () => {
@@ -172,6 +175,8 @@ test('카드 A. 뺀 줄의 주소가 주소록이 채운 지난번 주소면, �
   assert.ok(card.includes('뺀 주문과 비슷함'), card);
   assert.equal(card.includes('받는 주소는 달라요'), false, card);
   assert.match(card, /주소록에서 채운 지난번 주소/, card);
+  // '뺀 주문 보기' 링크에도 그 주소가 주소록에서 채운 것이라고 붙는다 (망가뜨리기에서 찾은 빈틈: 위 문장만 봐서는 링크의 글을 가리지 못했다)
+  assert.ok(card.includes(`${SEOUL} (주소록에서 채운 지난번 주소)`), card);
 });
 
 test('카드 B. 같은 품목을 301호와 303호로 주문하고 303호 것을 취소로 뺀 뒤 301호 주문이 다시 읽혀 막히면, 카드가 주소가 같다고 하지 않고 조금 다르다고 알린다', opts, async () => {

@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newShop, receive, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, memoryOf, fillFromBook } from '../src/core/shop.js';
+import { newShop, receive, receivePaste, readAll, closeOut, editRow, holdRow, dropRow, dismissMark, memoryOf, fillFromBook } from '../src/core/shop.js';
 import { flagsOf } from '../src/core/rows.js';
 
 const at = (s) => Date.parse(`${s}+09:00`);
@@ -81,6 +81,19 @@ for (const [name, book] of [['C1 (뺀 줄이 주소 없음)', false], ['C2 (뺀 
   });
 }
 
+test('C3 (망가뜨리기에서 찾은 빈틈). 고친 줄의 주소를 주소록이 채웠으면, 뺀 줄과 다시 견줄 때 AI가 읽은 빈 주소로도 견준다', async () => {
+  const shop = newShop({ strictMarks: true });
+  shop.book[KEY] = [{ name: '김영희', phone: '010-0000-0001', address: SEOUL, date: '2026-12-10' }];
+  receive(shop, sms('C3', '2026-12-14T09:00:00', '갈치 2 부산 동생네 부산시 마바구 사아로 7'));
+  // 같은 주문이 '갈치 2'(부산)와 주소 없는 '생선 2'로 읽혔다. 생선 줄의 빈 주소는 주소록이 서울로 채웠다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ address: BUSAN }), order({ items: '생선 2', address: '' })] }));
+  const fish = shop.rows.find((r) => r.items === '생선 2');
+  assert.equal(fish.address, SEOUL, show(shop));
+  dropRow(shop, 1); // 손님이 전화로 갈치를 취소했다
+  editRow(shop, fish.id, { items: '갈치 2' }, NOON); // 사장이 '생선'을 문자대로 '갈치'로 고쳤다
+  assert.ok(hasMark(shop.rows.find((r) => r.id === fish.id), 'maybe_dropped'), `취소한 주문이 주소록 주소를 달고 표시 없이 나간다: ${wouldSend(shop)} / ${show(shop)}`);
+});
+
 /* ---------- D. 손댄 줄이 다른 주문의 새 줄을 가져가 그 주문이 말없이 사라지지 않는다 ---------- */
 
 test('D. 같은 품목을 두 곳으로 주문했는데 둘 다 주소 없이 읽혀 한 줄에만 주소를 채운 뒤 다시 읽히면, 다른 주문이 사라지지 않고 막혀서 사장이 고른다', async () => {
@@ -138,6 +151,21 @@ test('D (무작위 누르기 씨앗 645). 주소까지 읽혔던 주문이 이�
   assert.match(String(wouldSend(shop)), /^막힘/);
 });
 
+test('D (망가뜨리기에서 찾은 빈틈). 손댄 줄이 가져가지 않고 버려지는 줄의 자리를 처음 값 그대로 이은 새 줄은, 그 줄과 겹쳐서 뺀 줄과 "뺀 주문과 비슷함"으로 견주지 않는다', async () => {
+  const shop = newShop({ strictMarks: true });
+  receive(shop, sms('D1', '2026-12-14T09:00:00', '병어 2 부산시 마바구 사아로 7'));
+  // 같은 주문이 세 줄로 읽혔다
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '병어 2', address: BUSAN }), order({ items: '병어 2', address: BUSAN }), order({ items: '병어 2', address: BUSAN })] }));
+  holdRow(shop, 1, ''); // 사장이 첫 줄을 맡아 두고
+  dropRow(shop, 3); // 셋째 줄은 겹친 줄이라 뺐다 (둘째 줄은 그대로 뒀다)
+  receive(shop, sms('D2', '2026-12-14T10:00:00', '입금했어요'));
+  await readAll(shop, NOON, fakeAI({ [KEY]: [order({ items: '병어 2', address: BUSAN })] }));
+  const x = live(shop).find((r) => r.id !== 1);
+  assert.ok(x, `손대지 않은 둘째 줄의 자리가 사라졌다: ${show(shop)}`);
+  assert.equal(hasMark(x, 'maybe_dropped'), false, `겹쳐서 뺀 줄 때문에 "뺀 주문과 비슷함"이 붙었다 (안내대로 빼면 주문이 빠진다): ${show(shop)}`);
+  assert.match(String(wouldSend(shop)), /^막힘/, '맡아 둔 줄과는 같은 주문일 수 있어서 사장이 고른다');
+});
+
 /* ---------- F. 빈칸을 채운 뒤 이미 내보낸 줄과 다시 견준다 ---------- */
 
 for (const how of ['빈칸 저장', '지난번 주소']) {
@@ -159,3 +187,20 @@ for (const how of ['빈칸 저장', '지난번 주소']) {
     assert.equal(hasMark(shop.rows.find((r) => r.id === 2), 'maybe_sent'), false, show(shop));
   });
 }
+
+test('F3 (망가뜨리기에서 찾은 빈틈). 붙여 넣은 글의 줄은 빈칸을 채운 뒤 사흘 전에 내보낸 줄과도 다시 견준다', async () => {
+  const shop = newShop({ strictMarks: true });
+  // 사흘 전(12-11)에 문자로 받은 주문이 대전으로 나갔다
+  const OLD = at('2026-12-11T12:00:00');
+  receive(shop, sms('F3a', '2026-12-11T09:00:00', '대하 1키로 대전시 자차구 카타로 5 로 보내주세요'));
+  await readAll(shop, OLD, fakeAI({ [KEY]: [order({ items: '대하 1키로', address: DJ })] }));
+  assert.ok(closeTwice(shop, OLD).ok);
+  // 오늘 카카오톡 대화를 붙여 넣었는데 그 대화에 사흘 전 주문이 같이 들어 있었다. 번호와 주소 없이 읽혔다
+  const got = receivePaste(shop, '김영희 오전 9:00\n대하 1키로 보내주세요 주소는 지난번 거기요', NOON);
+  await readAll(shop, NOON, fakeAI({ [got.key]: [order({ items: '대하 1키로', recipient_phone: '', address: '' })] }));
+  const y = shop.rows.find((r) => r.threadKey === got.key);
+  assert.ok(y, show(shop));
+  // 사장이 빈칸(번호와 주소)을 채웠다
+  editRow(shop, y.id, { phone: '010-0000-0001', address: DJ }, NOON);
+  assert.ok(hasMark(shop.rows.find((r) => r.id === y.id), 'maybe_sent'), `사흘 전에 나간 주문이 표시 없이 한 번 더 나간다: ${wouldSend(shop)} / ${show(shop)}`);
+});

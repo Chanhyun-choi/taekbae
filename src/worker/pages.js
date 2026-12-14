@@ -201,7 +201,8 @@ function providerForm(action, shop, hookUrl) {
 <label class="check"><input type="checkbox" name="register" value="1" checked> 저장하면서 문자 받을 주소를 통신 업체에 등록하기</label>
 <button class="btn" type="submit">저장</button>
 </form>
-<p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code></p>`;
+<p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code></p>
+<p class="hint">저장하면서 등록하지 못했으면, 이 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신). 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.</p>`;
 }
 
 // 전화번호로 찾은 손님 한 명의 주소들과, 그 번호의 주소를 지우는 단추.

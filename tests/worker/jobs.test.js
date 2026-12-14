@@ -216,8 +216,25 @@ test('문자 받을 주소를 가게의 키로 등록한다. 이미 있으면 �
   assert.equal(again.note, '이미 등록돼 있어요.');
   assert.equal(hooks.length, 1);
   // 키가 틀리면 알려 준다
-  server.outHandler = async () => new Response('no', { status: 403 });
-  assert.match((await registerHook(server.env, await shopRow(shop), shop.hookUrl)).note, /권한이 없어요/);
+  server.outHandler = async () => new Response('no', { status: 401 });
+  assert.match((await registerHook(server.env, await shopRow(shop), shop.hookUrl)).note, /API 키가 맞지 않아요/);
+  // 권한을 골라 발급한 키(웹훅 조회만 됨): 등록은 403이라 업체 화면에서 직접 등록하라고 알린다 (12-14 진짜 발급 화면에서 확인)
+  const listed = [];
+  server.outHandler = async (url, init) => ((init.method || 'GET') === 'GET' ? Response.json({ data: listed }) : new Response('{"code":"api_key_scope_denied"}', { status: 403 }));
+  const denied = await registerHook(server.env, await shopRow(shop), shop.hookUrl);
+  assert.equal(denied.ok, false);
+  assert.match(denied.note, /직접 등록해 주세요/);
+  // 사장이 업체 화면에서 직접 등록한 뒤 다시 저장하면, 목록을 읽어 등록됐다고 알린다
+  listed.push({ id: 'wh-2', url: shop.hookUrl, events: ['message.received'], active: true });
+  assert.equal((await registerHook(server.env, await shopRow(shop), shop.hookUrl)).note, '이미 등록돼 있어요.');
+  // 주소는 있는데 문자 수신이 켜졌는지 모르면 그렇다고 알린다 (등록했다고 하지 않는다)
+  listed[0].events = ['call.completed'];
+  const unsure = await registerHook(server.env, await shopRow(shop), shop.hookUrl);
+  assert.equal(unsure.ok, false);
+  assert.match(unsure.note, /문자 수신/);
+  // 설정 화면에 직접 등록하는 길이 적혀 있다
+  const settings = (await (await shop.browser.get('/settings')).text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(settings, /개발자 메뉴, 웹훅에 직접 등록해 주세요/);
 });
 
 /* ---------- 기한 지난 자료 지우기 ---------- */

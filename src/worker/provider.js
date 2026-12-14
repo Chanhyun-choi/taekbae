@@ -287,6 +287,9 @@ export async function reconcile(env, shop, now) {
 
 // 가게 계정에 우리 서버의 주소를 '문자 받을 주소(웹훅)'로 등록한다. 이미 등록돼 있으면 그대로 둔다.
 // 돌려주는 값: { ok, note }
+// 업체 콘솔에서 권한을 골라 발급한 키는 웹훅을 등록하지 못한다(화면에 웹훅 '쓰기'가 없고, 문서에도 웹훅 관리는 403이라고 적혀 있다.
+// 12-14에 진짜 발급 화면으로 확인). 그런 키에는 '웹훅 조회' 권한만 있으므로, 사장이 업체 화면에서 주소를 직접 등록한 뒤
+// 다시 저장하면 여기서 목록을 읽어 "이미 등록돼 있어요"로 확인해 준다.
 export async function registerHook(env, shop, hookUrl) {
   if (!shop.api_key_enc || !shop.account_id) return { ok: false, note: '계정 ID와 API 키를 먼저 넣어 주세요.' };
   const key = await keyOf(env, shop);
@@ -294,14 +297,19 @@ export async function registerHook(env, shop, hookUrl) {
   const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
   try {
     const list = await out(env)(base, { headers, redirect: 'manual' });
+    if (list.status === 401) return { ok: false, note: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.' };
     if (list.ok) {
       const body = await list.json();
       const hooks = Array.isArray(body) ? body : (body.data || body.webhooks || []);
-      if (hooks.some((h) => h && h.url === hookUrl && (h.events || []).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
+      const mine = hooks.filter((h) => h && h.url === hookUrl);
+      if (mine.some((h) => (h.events || []).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
+      // 주소는 있는데 문자 수신이 빠졌으면 문자가 오지 않는다. 이벤트 이름이 다르게 적혀 올 수도 있어서(진짜 목록은 아직 못 봤다) 그렇다고만 알린다.
+      if (mine.length) return { ok: false, note: '주소는 등록돼 있지만 문자 수신(message.received)이 켜져 있는지 알아보지 못했어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 문자 수신이 켜져 있는지 봐 주세요.' };
     }
     const res = await out(env)(base, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify({ url: hookUrl, events: ['message.received'] }) });
     if (res.ok) return { ok: true, note: '등록했어요.' };
-    if (res.status === 401 || res.status === 403) return { ok: false, note: 'API 키가 맞지 않거나 주소를 등록할 권한이 없어요.' };
+    if (res.status === 401) return { ok: false, note: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.' };
+    if (res.status === 403) return { ok: false, note: '이 API 키로는 등록할 수 없어요(권한을 골라 발급한 키는 주소를 등록하지 못해요). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요. 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.' };
     return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}).` };
   } catch (e) {
     return { ok: false, note: '통신 업체에 연결하지 못했어요.' };
