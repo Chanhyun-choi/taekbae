@@ -91,8 +91,17 @@ test('아파트 동과 호수가 따로 적힌 표에서 동, 호수가 빠진 �
 test("'배송지 수령인', '배송지 성명'처럼 배송지가 붙은 이름 칸을 주소로 보지 않는다", () => {
   for (const head of [['배송지 수령인', '배송지 연락처', '배송지 주소', '배송지 상세주소'], ['배송지 성명', '배송지 전화번호', '배송지주소', '배송지주소2']]) {
     const got = readBook([head, [R.name, R.phone, R.addr, R.detail]]);
-    if (got) assert.equal(got[digits(R.phone)][0][1], FULL, `${head.join('|')}: ${got[digits(R.phone)][0][1]}`);
+    // 읽어야 하고(받는 분이라고 적힌 표다), 이름 칸은 이름으로 읽는다 (일부러 망가뜨려 봤을 때 '못 읽음'도 통과로 쳐서 못 잡았다)
+    assert.ok(got, head.join('|'));
+    assert.deepEqual(got[digits(R.phone)][0], [R.name, FULL], head.join('|'));
   }
+});
+
+test('묶음 제목이 왼쪽으로 밀려 보내는 분의 상세주소 칸이 이름 칸 없는 받는 분 묶음에 든 표: 받는 분 주소에 남의 호수를 붙이지 않는다', () => {
+  const got = readBook([['보내는분', '', '', '받는분', '', ''],
+    ['이름', '연락처', '주소', '상세주소', '연락처', '주소'],
+    [S.name, S.phone, S.addr, S.detail, R.phone, R.addr]]);
+  if (got && got[digits(R.phone)]) assert.equal(got[digits(R.phone)][0][1], R.addr, '받는 분 주소에 보내는 분의 상세주소가 붙었다');
 });
 
 test('상세주소가 주소 끝의 건물 번호와 같은 숫자면(다라로 101 + 101) 상세주소를 버리지 않는다', () => {

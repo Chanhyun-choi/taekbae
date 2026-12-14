@@ -343,25 +343,42 @@ export function applyRead(state, thread, answer, now, sig) {
     }
     return null;
   };
+  // 첫째 차례: 살아 있는 손댄 줄(1)과 버려지는 줄의 자리(2)를 먼저 정한다. 뺀 줄과 처음 값이 같은 새 줄(3)은 둘째 차례로 미룬다.
+  // 뺀 줄 쪽을 나중에 보는 것은, 버려지는 줄 가운데 이번에 자리를 이을 새 줄이 없는 줄이 남는지를 알고 나서 정하려는 것이다.
+  const placed = new Set();
+  const later = [];
   for (const r of fresh) {
     if (take(r, (k) => k.status !== 'drop')) continue;
     const slot = (slots.get(r.orig) || []).shift();
-    if (slot) r.quiet = quietOf(slot);
-    else {
-      const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && x.status === 'drop' && x.seenSig === sig);
-      if (k) {
-        used.add(k);
-        // 뺀 줄을 그대로 다시 읽은 것이면 넣지 않는다. 다만 그 뺀 줄이 남겨 둔 줄과 겹쳐서 뺀 것이고 남겨 둔 줄이 이번에 버려지면,
-        // 새 줄은 남겨 둔 줄의 자리를 이어받는다. AI가 이번에는 남겨 둔 줄이 아니라 뺀 줄과 같은 글자로 읽었을 뿐이다.
-        // 같은 주문이 세 줄로 읽혀 둘을 빼고 하나를 남긴 뒤 다시 읽혔을 때, 전에는 새 줄을 넣지 않고 남겨 둔 줄은 버려서
-        // 주문이 빠졌다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
-        const hit = dupChain(k);
-        if (!hit) continue;
-        const list = slots.get(hit.d.orig);
-        list.splice(list.indexOf(hit.d), 1);
-        r.quiet = quietOf(hit.d, hit.chain);
-      }
+    if (slot) { r.quiet = quietOf(slot); placed.add(r); continue; }
+    const k = keepers.find((x) => !used.has(x) && x.orig === r.orig && x.status === 'drop' && x.seenSig === sig);
+    if (k) { used.add(k); later.push([r, k]); continue; }
+    placed.add(r);
+  }
+  // 둘째 차례: 뺀 줄을 그대로 다시 읽은 새 줄.
+  //   그 뺀 줄이 남겨 둔 줄과 겹쳐서 뺀 것이고 남겨 둔 줄이 이번에 버려지면, 새 줄은 남겨 둔 줄의 자리를 이어받는다.
+  //   AI가 이번에는 남겨 둔 줄이 아니라 뺀 줄과 같은 글자로 읽었을 뿐이다. 같은 주문이 세 줄로 읽혀 둘을 빼고 하나를 남긴 뒤
+  //   다시 읽혔을 때, 전에는 새 줄을 넣지 않고 남겨 둔 줄은 버려서 주문이 빠졌다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
+  //   짝으로 이어지지 않았는데 이번에 버려지는 줄 가운데 자리를 이을 새 줄이 없는 줄이 남았으면, 새 줄을 넣지 않고 넘기지 않는다.
+  //   같은 주문이 품목 글자만 달리(칼치 2, 갈치 2) 짝 없이 두 줄로 읽혀 사장이 하나를 뺐는데, 다시 읽기에서 AI가 뺀 줄의 글자로만
+  //   읽으면 뺀 줄이 새 줄을 가져가고 남겨 둔 줄은 버려져 주문이 말없이 사라졌다 (같은 무작위 누르기의 씨앗 384).
+  //   뺀 줄이 겹쳐서 뺀 것인지 취소인지는 모르니, 새 줄을 넣고 그 뺀 줄과 '뺀 주문과 비슷함'으로 막아 사장이 고르게 한다.
+  //   남은 줄이 없으면(남겨 둔 줄들이 모두 새 줄로 이어졌으면) 예전처럼 넣지 않는다.
+  const goneLike = new Map(); // 새 줄 → 막는 데 쓸 뺀 줄
+  for (const [r, k] of later) {
+    const hit = dupChain(k);
+    if (hit) {
+      const list = slots.get(hit.d.orig);
+      list.splice(list.indexOf(hit.d), 1);
+      r.quiet = quietOf(hit.d, hit.chain);
+      placed.add(r);
+    } else if ([...slots.values()].some((list) => list.length)) {
+      goneLike.set(r, k);
+      placed.add(r);
     }
+  }
+  for (const r of fresh) {
+    if (!placed.has(r)) continue; // 새 줄의 차례(번호)는 AI가 읽은 차례 그대로 둔다
     r.id = state.nextRowId++;
     r.readNo = readNo;
     r.open = true;
@@ -379,6 +396,9 @@ export function applyRead(state, thread, answer, now, sig) {
   // 3. 새 줄이 이미 있는 다른 줄과 같은 주문일 수 있으면 빨간 표시를 붙인다. 말없이 지우지 않는다.
   //    붙여 넣은 글과 캡처에는 며칠 전에 이미 보낸 주문이 같이 들어 있기 쉬워서, 내보낸 줄을 넓게 견준다.
   markOverlaps(state, added, today, [], { wide: thread.pasted });
+  //    둘째 차례에서 넣은 줄(뺀 줄을 그대로 다시 읽었는데 자리를 이을 줄이 남아 넣은 것)은 그 뺀 줄과 '뺀 주문과 비슷함'으로 막는다.
+  //    위의 견주기도 대개 같은 짝을 적지만, 어떤 까닭으로 못 견줘도 이 줄이 표시 없이 나가지 않게 직접 적는다.
+  for (const [r, k] of goneLike) linkPair(r, k, 'd');
 
   //    사장이 이 손님의 지금 문자를 보면서 손으로 넣어 둔 줄이 있으면, 새로 읽힌 줄은 그 줄과 같은 주문일 수 있다.
   //    AI는 그 문자를 통째로 다시 읽기 때문이다. 품목을 다르게 적었으면(대하와 새우) 위의 견주기로는 걸리지 않아서,
