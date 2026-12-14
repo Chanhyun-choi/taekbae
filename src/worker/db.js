@@ -136,6 +136,13 @@ export const MIGRATIONS = [
   [
     "ALTER TABLE reads ADD COLUMN carry TEXT NOT NULL DEFAULT ''",
   ],
+  // 4번: 쌓지 않고 넘긴 웹훅의 때와 까닭을 가게에 적어 두는 칸 (12-14 9차 검증 뒤).
+  // 업체가 보낸 웹훅이 서명이 맞지 않거나 받은 문자가 아니라서 쌓이지 않으면 그 사실이 어디에도 남지 않아,
+  // '주소를 등록하지 않았다'와 '보내오는데 받지 못한다'를 가릴 수 없었다. 손님 번호와 문자 내용은 적지 않는다.
+  [
+    'ALTER TABLE shops ADD COLUMN hook_miss_at INTEGER',
+    "ALTER TABLE shops ADD COLUMN hook_miss_note TEXT NOT NULL DEFAULT ''",
+  ],
 ];
 
 // 틀이 맞춰졌는지는 서버가 떠 있는 동안 한 번만 확인한다

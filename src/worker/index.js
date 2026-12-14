@@ -101,7 +101,7 @@ async function saveProvider(env, shop, form, origin) {
 // 관리자 화면. 가게마다 받은 문자 수, 읽지 못한 손님 수, 최근 30일의 마감 숫자(되돌린 비율)를 같이 보여 준다.
 async function adminView(env, origin, now, extra = {}) {
   const res = await env.DB.batch([
-    env.DB.prepare('SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.shop_id = s.id) AS messages FROM shops s ORDER BY s.created_at'),
+    env.DB.prepare("SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.shop_id = s.id) AS messages, (SELECT COUNT(*) FROM messages m WHERE m.shop_id = s.id AND m.source = 'sync') AS synced FROM shops s ORDER BY s.created_at"),
     env.DB.prepare("SELECT shop_id, COUNT(*) AS n FROM reads WHERE failed <> '' GROUP BY shop_id"),
     env.DB.prepare('SELECT shop_id, count, stats FROM exports WHERE created_at >= ?').bind(now - 30 * 24 * 3600 * 1000),
   ]);

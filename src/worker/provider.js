@@ -296,22 +296,83 @@ export async function registerHook(env, shop, hookUrl) {
   const base = `${API_BASE}/v1/accounts/${encodeURIComponent(shop.account_id)}/webhooks`;
   const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
   try {
+    // 1. 이미 등록된 웹훅 목록을 본다
     const list = await out(env)(base, { headers, redirect: 'manual' });
-    if (list.status === 401) return { ok: false, note: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.' };
-    if (list.ok) {
-      const body = await list.json();
-      const hooks = Array.isArray(body) ? body : (body.data || body.webhooks || []);
-      const mine = hooks.filter((h) => h && h.url === hookUrl);
-      if (mine.some((h) => (h.events || []).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
-      // 주소는 있는데 문자 수신이 빠졌으면 문자가 오지 않는다. 이벤트 이름이 다르게 적혀 올 수도 있어서(진짜 목록은 아직 못 봤다) 그렇다고만 알린다.
-      if (mine.length) return { ok: false, note: '주소는 등록돼 있지만 문자 수신(message.received)이 켜져 있는지 알아보지 못했어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 문자 수신이 켜져 있는지 봐 주세요.' };
-    }
+    if (list.status === 401) return { ok: false, note: HOOK_NOTE.key };
+    if (list.status === 404) return { ok: false, note: HOOK_NOTE.account };
+    // 웹훅 조회 권한이 없는 키. 목록을 볼 수 없으니 등록됐는지 알려 줄 수 없다 (전에는 직접 등록한 뒤 다시 저장하면 알려 주겠다고 해서,
+    // 등록하고 다시 저장해도 같은 글만 되풀이됐다. 12-14 9차 검증)
+    if (list.status === 403) return { ok: false, note: HOOK_NOTE.noRead };
+    if (!list.ok) return { ok: false, note: `통신 업체가 웹훅 목록을 보여 주지 않았어요 (응답 ${list.status}). 잠시 뒤 다시 저장해 주세요.` };
+    let body = null;
+    try { body = await list.json(); } catch (e) { body = null; }
+    const hooks = hooksOf(body);
+    // 목록의 모양을 알아보지 못하면 새로 등록하지 않는다 (이미 있는 주소를 한 번 더 등록하면 문자가 두 번 올 수 있다)
+    if (!hooks) return { ok: false, note: HOOK_NOTE.shape };
+    const mine = hooks.filter((h) => h && typeof h === 'object' && sameHookUrl(h.url ?? h.endpoint ?? h.targetUrl ?? h.target_url, hookUrl));
+    const on = mine.filter((h) => !hookOff(h));
+    if (on.some((h) => eventsOf(h).includes('message.received'))) return { ok: true, note: '이미 등록돼 있어요.' };
+    // 등록은 돼 있는데 꺼져 있으면 문자가 오지 않는다 (전에는 켜졌는지 보지 않고 '이미 등록돼 있어요'라고 했다. 12-14 9차 검증)
+    if (mine.length && !on.length) return { ok: false, note: '주소는 등록돼 있지만 꺼져 있어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 이 주소를 켜 주세요. 켠 뒤 다시 저장하면 알려 드려요.' };
+    // 주소는 있는데 문자 수신이 빠졌으면 문자가 오지 않는다. 이벤트 이름이 다르게 적혀 올 수도 있어서(진짜 목록은 아직 못 봤다) 그렇다고만 알린다.
+    if (mine.length) return { ok: false, note: '주소는 등록돼 있지만 문자 수신(message.received)이 켜져 있는지 알아보지 못했어요. 통신 업체 화면의 개발자 메뉴, 웹훅에서 문자 수신이 켜져 있는지 봐 주세요.' };
+    // 2. 목록에 없으면 등록해 본다 (전체 권한 키만 된다)
     const res = await out(env)(base, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify({ url: hookUrl, events: ['message.received'] }) });
     if (res.ok) return { ok: true, note: '등록했어요.' };
-    if (res.status === 401) return { ok: false, note: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.' };
-    if (res.status === 403) return { ok: false, note: '이 API 키로는 등록할 수 없어요(권한을 골라 발급한 키는 주소를 등록하지 못해요). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요. 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.' };
-    return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}).` };
+    if (res.status === 401) return { ok: false, note: HOOK_NOTE.key };
+    if (res.status === 404) return { ok: false, note: HOOK_NOTE.account };
+    // 목록은 읽혔으니, 사장이 직접 등록한 뒤 다시 저장하면 위 1에서 등록됐는지 알려 줄 수 있다
+    if (res.status === 403) return { ok: false, note: '이 API 키로는 등록할 수 없어요(권한을 골라 발급한 키는 주소를 등록하지 못해요). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신). 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.' };
+    return { ok: false, note: `등록하지 못했어요 (응답 ${res.status}). 아래 문자 받을 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신).` };
   } catch (e) {
-    return { ok: false, note: '통신 업체에 연결하지 못했어요.' };
+    return { ok: false, note: '통신 업체에 연결하지 못했어요. 잠시 뒤 다시 저장해 주세요.' };
   }
+}
+
+// 주소 등록에서 알리는 글
+const HOOK_NOTE = {
+  key: 'API 키가 맞지 않아요. 키를 끝까지 복사해 넣었는지, 계정 ID가 맞는지 봐 주세요.',
+  // 계정 ID가 틀리면 업체가 404로 답한다(문서). 전에는 '등록하지 못했어요 (응답 404)'라고만 해서 무엇이 틀렸는지 몰랐다 (12-14 9차 검증)
+  account: '통신 업체 계정 ID를 찾지 못했어요. 업체 화면의 개발자 메뉴, API 키에 적힌 계정 ID(Account ID)를 그대로 넣었는지 봐 주세요.',
+  noRead: '이 API 키로는 웹훅 목록을 볼 수 없어서 등록됐는지 알려 드릴 수 없어요(키에 웹훅 조회 권한이 없거나, 계정 ID가 키를 발급한 계정의 것이 아니에요). 문자 받을 주소를 업체 화면의 개발자 메뉴, 웹훅에 직접 등록한 뒤, 가게 번호로 시험 문자를 보내 \'마지막으로 문자가 들어온 때\'에 시각이 찍히는지 봐 주세요.',
+  shape: '통신 업체의 웹훅 목록을 알아보지 못했어요. 업체 화면의 개발자 메뉴, 웹훅에서 아래 문자 받을 주소가 문자 수신으로 켜져 있는지 직접 봐 주세요. 가게 번호로 시험 문자를 보내 \'마지막으로 문자가 들어온 때\'에 시각이 찍히는지로도 알 수 있어요.',
+};
+
+// 웹훅 목록의 모양이 문서(data 배열)와 조금 달라도 읽는다. 맞춰 보기가 읽는 칸과 맞췄다 (12-14 9차 검증).
+// 목록을 찾지 못하면 null.
+function hooksOf(body) {
+  if (Array.isArray(body)) return body;
+  if (!body || typeof body !== 'object') return null;
+  for (const k of ['data', 'webhooks', 'items', 'results']) {
+    const v = body[k];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') for (const k2 of ['webhooks', 'items', 'data', 'results']) if (Array.isArray(v[k2])) return v[k2];
+  }
+  return null;
+}
+
+// 등록된 주소가 우리 주소와 같은지. 앞뒤 빈칸, 끝의 '/', 호스트의 대소문자는 가리지 않는다.
+// 길(가게 id)은 대소문자를 가린다 (다른 가게의 주소와 섞이지 않게).
+export function sameHookUrl(a, b) {
+  const norm = (u) => {
+    try {
+      const x = new URL(String(u == null ? '' : u).trim());
+      return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}${x.search}`;
+    } catch (e) { return null; }
+  };
+  const na = norm(a);
+  return !!na && na === norm(b);
+}
+
+// 웹훅 하나의 이벤트 이름들. 글자 배열, {name|type|event} 배열, 쉼표로 이은 글자 모두 읽는다.
+function eventsOf(h) {
+  const raw = h.events ?? h.event_types ?? h.eventTypes ?? h.event ?? h.subscriptions ?? [];
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : [];
+  return list.map((e) => (typeof e === 'string' ? e : (e && (e.name || e.type || e.event || e.id)) || '')).map((e) => String(e).trim().toLowerCase());
+}
+
+// 꺼진 웹훅인지 (active나 enabled가 false, 상태 칸이 inactive 같은 말)
+function hookOff(h) {
+  if ([h.active, h.enabled].some((v) => v === false || v === 0 || v === 'false')) return true;
+  return /^(inactive|disabled|paused|suspended|off|stopped)$/i.test(String(h.status ?? h.state ?? '').trim());
 }

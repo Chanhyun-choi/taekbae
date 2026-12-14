@@ -191,6 +191,20 @@ export const enterPage = (code, alive) => layout('문자함 시작하기', alive
 /* ---------- 설정 ---------- */
 
 // 통신 업체 연결 정보 넣는 칸. 넣은 값은 다시 보여 주지 않는다.
+// 통신 업체와 이어졌는지 한 줄. 키와 서명 비밀 값을 넣었다는 것만으로 '이어져 있어요'라고 하지 않고,
+// 웹훅으로 문자가 실제로 들어온 적이 있는지로 말한다 (전에는 주소를 등록하지 못했는데도 '지금 이어져 있어요'가 떴다. 12-14 9차 검증)
+function linkState(shop) {
+  if (!shop.api_key_enc || !shop.signing_enc) return '<span class="no">아직 이어지지 않았어요.</span>';
+  if (shop.last_hook_at) return `<span class="ok">지금 이어져 있어요.</span> 마지막으로 문자가 들어온 때: ${esc(whenLabel(shop.last_hook_at))}`;
+  return '<span class="no">연결 정보는 넣었지만, 통신 업체에서 문자가 넘어온 적이 아직 없어요.</span> 아래 문자 받을 주소를 통신 업체에 등록했는지 보고, 가게 번호로 시험 문자를 보내 확인해 주세요. 그동안 문자는 10분마다 통신 업체의 목록과 맞춰 보면서 들어와요.';
+}
+
+// 통신 업체가 보낸 웹훅을 쌓지 않고 넘겼으면(서명이 맞지 않음 같은 것) 그 때와 까닭. 그 뒤로 문자가 제대로 들어왔으면 보이지 않는다.
+function hookMiss(shop) {
+  if (!shop.hook_miss_at || (shop.last_hook_at && shop.last_hook_at > shop.hook_miss_at)) return '';
+  return `<p class="no">통신 업체에서 온 웹훅을 받지 못했어요 (${esc(whenLabel(shop.hook_miss_at))}): ${esc(shop.hook_miss_note)}</p>`;
+}
+
 function providerForm(action, shop, hookUrl) {
   const set = (v) => (v ? '<span class="ok">넣어 둠</span>' : '<span class="no">아직 없음</span>');
   return `<form method="post" action="${esc(action)}" class="form">
@@ -201,7 +215,7 @@ function providerForm(action, shop, hookUrl) {
 <label class="check"><input type="checkbox" name="register" value="1" checked> 저장하면서 문자 받을 주소를 통신 업체에 등록하기</label>
 <button class="btn" type="submit">저장</button>
 </form>
-<p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code></p>
+<p class="hint">문자 받을 주소: <code>${esc(hookUrl)}</code> <button class="btn small" type="button" data-copy="${esc(hookUrl)}">주소 복사</button></p>
 <p class="hint">저장하면서 등록하지 못했으면, 이 주소를 통신 업체 화면의 개발자 메뉴, 웹훅에 직접 등록해 주세요(문자 수신). 등록한 뒤 다시 저장하면 등록됐는지 알려 드려요.</p>`;
 }
 
@@ -236,7 +250,8 @@ ${deviceLink ? `<p class="link"><code>${esc(deviceLink)}</code></p><button class
 </section>
 <section class="box">
 <h2>통신 업체 연결</h2>
-<p>문자가 들어오려면 가게의 통신 업체 계정과 이어져 있어야 해요. 처음에 한 번만 하면 돼요. ${shop.api_key_enc && shop.signing_enc ? '<span class="ok">지금 이어져 있어요.</span>' : '<span class="no">아직 이어지지 않았어요.</span>'}</p>
+<p>문자가 들어오려면 가게의 통신 업체 계정과 이어져 있어야 해요. 처음에 한 번만 하면 돼요. ${linkState(shop)}</p>
+${hookMiss(shop)}
 <details${notice ? ' open' : ''}><summary>연결 정보 넣기·바꾸기</summary>
 <p class="hint">키는 서버에만 두고 화면에 다시 보여 주지 않아요.</p>
 ${providerForm('/settings/provider', shop, hookUrl)}
@@ -310,7 +325,8 @@ export function adminPage({ shops, origin, link, notice, models, defaultModel, h
     const rate = st.fields ? `${Math.round((st.changed / st.fields) * 1000) / 10}%` : '아직 없음';
     return `<section class="box">
 <h2>${esc(s.name)}</h2>
-<p>받은 문자 ${s.messages}건 · 마지막으로 들어온 때: ${esc(whenLabel(s.last_hook_at))}</p>
+<p>받은 문자 ${s.messages}건${s.synced ? ` (그 가운데 맞춰 보기로 채운 문자 ${s.synced}건)` : ''} · 마지막으로 문자가 들어온 때: ${esc(whenLabel(s.last_hook_at))}</p>
+${hookMiss(s)}
 <p>맞춰 본 때: ${esc(whenLabel(s.last_sync_at))}${s.last_sync_note ? ` · ${esc(s.last_sync_note)}` : ''}</p>
 <p>최근 30일: 마감 ${st.closes}번, 내보낸 주문 ${st.rows}건 (손으로 넣은 주문 ${st.manualRows}건)</p>
 <p>되돌린 비율: ${esc(rate)} (AI가 채운 칸 ${st.fields}개 가운데 사람이 고친 칸 ${st.changed}개, 빈칸을 사람이 채운 칸 ${st.filled}개)${s.stuck ? ` · <span class="no">읽지 못한 손님 ${s.stuck}명</span>` : ''}</p>
