@@ -145,16 +145,16 @@ test('카드 1. 손으로 넣었다 뺀 주문과 짝지어진 새 줄은, 품�
   await shop.browser.post('/orders/read');
   const page = await text(await shop.browser.get('/orders'));
   const other = cardOf(page, '<p class="items">고등어 3 ');
-  assert.ok(other.includes('품목이 달라요') && other.includes('다른 주문이면 &#39;새 주문이에요&#39;를 눌러 남겨 주세요'), other);
+  assert.ok(other.includes('품목이 달라요') && other.includes('다른 주문이거나, 같은 주문이 두 줄로 읽혀서 하나를 뺀 것이면 &#39;새 주문이에요&#39;를 눌러 남겨 주세요'), other);
   const same = cardOf(page, '<p class="items">갈치 2 ');
-  assert.ok(same.includes('그 주문을 취소라서 뺐으면 이 줄도 빼 주세요'), same);
+  assert.ok(same.includes('같은 주문이고 취소라서 뺀 것이면 이 줄도 빼 주세요'), same);
   assert.equal(same.includes('품목이 달라요'), false);
 });
 
 test('카드 2. 옛 화면의 단추가 막혔을 때 무엇이 바뀌었을 수 있는지 알린다', opts, async () => {
   const shop = await server.makeShop();
   const moved = strip(await text(await shop.browser.get('/orders?n=moved')));
-  assert.ok(moved.includes('그사이 다른 기기에서 이 주문을 바꿨어요(빼기, 되살리기, 보류, 오늘 보내기 같은 것)'), moved.slice(0, 300));
+  assert.ok(moved.includes('그사이 다른 기기에서 이 주문을 바꿨어요(고치기, 빼기, 되살리기, 보류, 오늘 보내기 같은 것)'), moved.slice(0, 300));
   const again = strip(await text(await shop.browser.get('/orders?n=readagain')));
   assert.ok(again.includes('그사이 이 손님의 문자를 다시 읽어 보았어요'), again.slice(0, 300));
 });

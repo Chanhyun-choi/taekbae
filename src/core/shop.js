@@ -14,7 +14,7 @@ import { clean, digitsOf, localDigits, formatPhone, isValidPhone, dayOf, addDays
 import { stitch, STITCH_DEFAULTS } from './stitch.js';
 import { buildPayload, extractResult } from './read.js';
 import { newRow, rowFromAI, hasBlank, hasRed, flagsOf, exportLine, EXPORT_HEADERS, BLOCKING, CONFIRMABLE } from './rows.js';
-import { maybeSame, maybeSent, maybeDropped, maybeTwice, likeAddr } from './dedupe.js';
+import { maybeSame, maybeSent, maybeDropped, maybeDroppedStrict, maybeTwice, likeAddr } from './dedupe.js';
 
 /* ---------- 가게 자료 ---------- */
 
@@ -333,7 +333,8 @@ export function applyRead(state, thread, answer, now, sig) {
   // 짝 하나하나가 품목과 받는 곳까지 비슷할 때만 따라간다. '같은 주문일 수 있음'은 받는 곳을 보지 않고도 붙어서,
   // 서울로 가는 주문과 짝이던 부산 주문을 전화로 취소해 뺐는데 그 짝을 따라가면, 다시 읽힌 취소 주문이 서울 주문의 자리로
   // 표시 없이 들어갔다 (12-14 다섯 번째 검증 뒤의 무작위 누르기에서 찾음).
-  const alike = (a, b) => maybeDropped(a, b) || maybeDropped(b, a);
+  // 빈 주소와 주소록이 채운 주소를 다리 삼아 다른 곳으로 가는 주문의 자리로 건너가지 않게, 받는 곳을 엄하게 견준다 (12-14 일곱 번째 검증)
+  const alike = (a, b) => maybeDroppedStrict(a, b, true) || maybeDroppedStrict(b, a, true);
   const dupChain = (k) => {
     const seen = new Set([k]); const queue = [k];
     while (queue.length) {
@@ -367,7 +368,8 @@ export function applyRead(state, thread, answer, now, sig) {
   //   이번 읽기의 다른 새 줄도 그 자리와 비슷하면 어느 새 줄이 그 주문인지 모른다. 자리를 잇지 않고 새 줄로 넣어 견주기에 맡긴다.
   //   같은 손님이 같은 품목을 같은 곳으로 두 번 주문하고 하나를 취소했을 때, 취소된 주문의 새 줄이 남은 주문의 자리를 가져가
   //   취소한 줄과의 견주기를 건너뛰었다 (같은 무작위 누르기에서 찾음).
-  const slotLike = (r, d) => !clean(r.address) === !clean(d.address) && alike(r, d);
+  //   주소록이 채운 주소는 '주소 있음'으로 치지 않는다 (손님이 이번에 적은 곳이 아니다. alike가 받는 곳을 그렇게 본다. 12-14 일곱 번째 검증)
+  const slotLike = (r, d) => alike(r, d);
   for (const r of loose) {
     for (const list of slots.values()) {
       const i = list.findIndex((d) => slotLike(r, d) && !fresh.some((f) => f !== r && !absorbed.has(f) && slotLike(f, d)));
@@ -532,7 +534,9 @@ function overlapOfLive(state, x) {
     for (const id of ids) {
       const b = byId.get(id);
       if (!b || seen.has(id) || b.exported || b.threadKey !== x.threadKey) continue;
-      if (!maybeDropped(a, b) && !maybeDropped(b, a)) continue;
+      // 받는 곳은 엄하게 견준다. 빈 주소를 다리 삼아 다른 곳으로 가는 살아 있는 줄에 닿으면, 넣는 줄이 그 줄과 '같은 주문일 수 있음'만 달고
+      // '다른 주문이에요' 한 번에 취소한 주문과 함께 나갔다 (12-14 일곱 번째 검증에서 찾음)
+      if (!maybeDroppedStrict(a, b, true) && !maybeDroppedStrict(b, a, true)) continue;
       if (b.status !== 'drop') return b;
       seen.add(id);
       queue.push(b);
@@ -700,7 +704,8 @@ export function editRow(state, id, patch, now) {
   if ('shipDate' in patch && r.status !== 'drop') r.status = r.shipDate && r.shipDate > dayOf(now) ? 'hold' : 'today';
   r.touched = true;
   // 받는 곳이나 품목을 고쳤으면 같은 읽기의 줄과 다시 견준다 (빈 주소를 채우면 같은 주문 두 줄이 드러난다)
-  if (['items', 'name', 'phone', 'address', 'shipDate'].some((k) => k in patch)) recheckTwice(state, r, dayOf(now));
+  // 뺀 줄과는 받는 곳, 품목, 번호를 고쳤을 때만 다시 견준다 (이름만 고쳤는데 다른 주문인 뺀 줄과 짝지어져 마감이 막혔다. 12-14 일곱 번째 검증)
+  if (['items', 'name', 'phone', 'address', 'shipDate'].some((k) => k in patch)) recheckTwice(state, r, dayOf(now), ['items', 'phone', 'address'].some((k) => k in patch));
   crossMarks(state);
   return true;
 }
@@ -709,8 +714,8 @@ export function editRow(state, id, patch, now) {
 // 그래서 사람이 빈 주소를 채우거나 칸을 고친 뒤에 다시 견준다. 겹치게 나눠 올린 긴 캡처의 겹친 자리에서 한쪽만 주소가 잘려 읽히면,
 // 빈칸을 채운 순간 같은 주문 두 줄이 표시 없이 나갈 수 있었다 (12-14 다섯 번째 검증에서 찾음).
 // 이미 짝인 줄과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다 (linkPair).
-function recheckTwice(state, r, today) {
-  recheckDropped(state, r);
+function recheckTwice(state, r, today, dropToo = true) {
+  if (dropToo) recheckDropped(state, r);
   if (r.source !== 'ai' || !r.readNo || r.status === 'drop') return;
   for (const x of state.rows) {
     if (x === r || x.source !== 'ai' || x.readNo !== r.readNo || x.threadKey !== r.threadKey || x.exported || x.status === 'drop') continue;
@@ -722,12 +727,15 @@ function recheckTwice(state, r, today) {
 // 사람이 줄을 고치거나 지난번 주소를 채운 뒤에는 이번 마감에서 뺀 줄과도 다시 견준다 ('뺀 주문과 비슷함').
 // 취소로 뺀 주문이 다시 읽힌 줄을 손님 문자대로 고쳤더니 뺀 주문과 같아졌는데 표시가 없어 그대로 나갈 뻔했다 (12-14 여섯 번째 검증에서 찾음).
 // 이미 짝인 줄(겹쳐서 뺀 줄과의 짝도 여기에 든다)과 사람이 '다른 주문이에요'로 확인한 줄은 다시 적지 않는다.
+// 받는 곳은 엄하게 견준다(maybeDroppedStrict). 빈 주소로 읽혔던 다른 뺀 주문(부산으로 갈 주문을 전화로 취소해 뺀 것)이
+// 서울로 가는 줄을 고칠 때마다 짝지어져 '빼 주세요'라는 안내가 나왔다 (12-14 일곱 번째 검증에서 찾음).
+// 사람이 '지난번 주소'로 고른 주소는 받는 곳으로 친다 (사람이 고른 곳이다).
 function recheckDropped(state, r) {
   if (r.status === 'drop' || r.exported) return;
   for (const x of state.rows) {
     if (x === r || x.status !== 'drop' || x.exported || x.closedOn) continue;
     if ((r.pairs || []).some((p) => p[0] === x.id) || (x.pairs || []).some((p) => p[0] === r.id)) continue;
-    if (maybeDropped(x, r)) linkPair(r, x, 'd');
+    if (maybeDroppedStrict(x, r)) linkPair(r, x, 'd');
   }
 }
 

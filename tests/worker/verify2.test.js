@@ -198,7 +198,7 @@ test('"뺀 주문과 비슷함"이 붙은 맡아 둔 주문은, 뺀 줄이 보�
     assert.ok(section(page, 'fix').includes('갈치 2마리'), '확인할 주문에 있다');
     assert.equal(page.includes('name="seen"'), false);
     // 뺀 줄이 없어도 카드가 깨지지 않고 까닭이 보인다
-    assert.ok(cardOf(page, '갈치 2마리').includes('빼 둔 주문과 손님, 품목, 주소가 비슷해요'));
+    assert.ok(cardOf(page, '갈치 2마리').includes('빼 둔 주문과 손님, 품목이 비슷해요'));
   });
 });
 
@@ -279,7 +279,7 @@ test('줄의 "새 문자 있음 - 봤어요"는 화면이 보여 준 문자까�
     aiBy({ [keyA]: answer([]) });
     await shop.browser.post('/orders/read');
     const old = markFields(cardOf(await shop.page(), '갈치 2'), 'new_msg'); // 사장이 연 화면의 단추
-    assert.deepEqual(Object.keys(old), ['mark', 'sig']);
+    assert.deepEqual(Object.keys(old), ['mark', 'st', 'sig']);
     // 그사이 취소 문자가 오고 예약 실행이 읽었다 (AI가 알림 없이 주문 없음으로 읽은 경우)
     await shop.hook({ MessageId: 'wa3', From: A.From, Body: '죄송해요 취소할게요' });
     aiBy({ [keyA]: answer([]) });

@@ -160,7 +160,7 @@ test('"새 주문이에요" 단추에는 화면이 보여 준 뺀 주문들이 �
   const page = await shop.page();
   const card = rowCard(page, 3);
   assert.ok(card.includes('뺀 주문 보기'), card);
-  assert.equal((card.match(/뺀 주문 보기/g) || []).length, 2, '비슷한 뺀 줄 둘을 모두 보여 준다');
+  assert.equal((card.match(/뺀 주문 보기:/g) || []).length, 2, '비슷한 뺀 줄 둘을 모두 보여 준다');
   const okForm = card.split('action="/orders/3/ok"').find((f) => f.includes('value="maybe_dropped"'));
   const fields = fieldsIn(okForm);
   assert.deepEqual(fields.gone.split(',').sort(), ['1', '2']);

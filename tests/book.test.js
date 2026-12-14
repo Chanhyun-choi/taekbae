@@ -507,10 +507,13 @@ test('여섯 번째 검증 H3: 우리가 모르던 낱말(회원, 예약자, 선
     [['받는분', '선물하시는분 연락처', '연락처', '주소'], [R.name, S.phone, R.phone, R.addr]],
     [['이름', '담당자 연락처', '연락처', '주소'], [R.name, SHOP.phone, R.phone, R.addr]],
   ];
-  for (const rows of tables) {
+  // 영어 제목과 '선물하시는분'은 받는 분을 맞게 읽는다. 회원, 예약자, 담당자가 섞인 표는 읽지 않아도 된다
+  // (일곱 번째 검증 뒤: 다른 사람의 칸이 같은 종류로 있는 표에서는 누구 것인지 안 적힌 칸을 받는 분 것으로 고르지 않는다)
+  tables.forEach((rows, n) => {
     const got = v6read(rows);
-    assert.ok(got.startsWith(`01000000201:`) && got.includes(`/${R.addr}`) && !got.includes('01000000306') && !got.includes('07000000001'), `${rows[0].join(' | ')}: ${got}`);
-  }
+    const may = n >= 3 && n !== 5;
+    assert.ok((may && got === '') || (got.startsWith(`01000000201:`) && got.includes(`/${R.addr}`) && !got.includes('01000000306') && !got.includes('07000000001')), `${rows[0].join(' | ')}: ${got}`);
+  });
   // 누구 것인지 모르는 낱말이 붙은 앞 칸이 있으면 읽지 않아도 된다 (다른 사람의 번호에 짝짓지만 않으면 된다)
   assert.ok(['', `01000000201:/${R.addr}`].includes(v6read([['송신인 연락처', '연락처', '주소'], [S.phone, R.phone, R.addr]])));
 });
@@ -571,4 +574,72 @@ test('여섯 번째 검증 뒤: 칸 고르기 규칙을 하나씩 가르는 표'
   assert.equal(v6read([['보내는분', '', '받는분', '', '', ''], ['성명', '연락처', '성명', '연락처', '안심 연락처', '주소'], [S.name, S.phone, R.name, R.phone, '', R.addr]]), `01000000201:${R.name}/${R.addr}`);
   // 누구 것인지 안 적힌 두 사람의 표에서 첫 사람의 번호가 비면 둘째 사람의 번호를 대신 쓰지 않는다
   assert.equal(v6read([['이름', '연락처', '주소', '연락처', '도로명주소'], [R.name, '', R.addr, S.phone, S.addr]]), '');
+});
+
+/* ---------- 일곱 번째 검증 (12-14) ---------- */
+// 여섯 번째 검증 뒤의 칸 고르기를 다른 에이전트가 본 것. 받는 분 번호에 다른 사람(주문한 사람, 가게, 배달 기사)의 주소가
+// 짝지어지지 않는지, 그리고 흔한 꾸밈이 붙은 받는 분 칸(연락처 ※필수, 휴대폰(-없이), 주문하신분)을 막지 않고 읽는지 본다.
+// 기대: 받는 분 번호 아래에 받는 분 주소가 들어가거나(읽음) 아무것도 들어가지 않는다(읽지 않음). 다른 사람의 번호는 기억하지 않는다.
+const V7R = { name: '김영희', phone: '010-0000-0201', addr: '서울시 가나구 다라로 12', detail: '301호' };
+const V7S = { name: '박민수', phone: '010-0000-0306', addr: '부산시 마바구 사아로 7' };
+const V7T = { name: '가나수산', phone: '070-0000-0001', addr: '대구시 가나구 마바로 3' };
+const v7ok = (got, must) => (!must && got === '') || (got.startsWith('01000000201:') && got.includes(`/${V7R.addr}`) && !got.includes('01000000306') && !got.includes('07000000001'));
+
+test('일곱 번째 검증 F1, F4: 꾸밈이 붙은 받는 분 전화 칸과 "주문하신분", "선물하시는분" 칸이 있는 표를 받는 분 번호로 읽는다', () => {
+  const R = V7R, S = V7S;
+  const tables = [
+    [['주문번호', '연락처', '받는분', '연락처 ※필수', '주소'], ['1', S.phone, R.name, R.phone, R.addr]],
+    [['주문하신분', '연락처', '받으실분', '연락처(-없이)', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['주문하신 분', '휴대폰', '받으실 분', '휴대폰(숫자만)', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['선물하시는 분', '연락처', '받으실 분', '연락처 (필수)', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['구매하신분', '연락처', '받는분', '휴대폰(-없이)', '배송지'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['주문하신분', '연락처', '받으실분', '주소'], [S.name, S.phone, R.name, R.addr]],
+    [['타임스탬프', '주문하시는 분', '연락처', '받으시는 분', '연락처 (숫자만 입력해 주세요)', '주소 (동, 호수까지 정확하게)'], ['2026/12/01 10:00', S.name, S.phone, R.name, R.phone, R.addr]],
+    [['보내시는 분', '연락처', '받으시는 분', '휴대폰 ※필수', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+    [['입금자명', '연락처', '받는 분', '연락처 (숫자만)', '주소'], [S.name, S.phone, R.name, R.phone, R.addr]],
+  ];
+  // 받는 분 번호가 든 표는 읽어야 한다 (전에는 꾸밈 때문에 누구 것인지 모르는 칸으로 봐서 주문한 사람 번호를 골랐다)
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v7ok(got, rows[0].length > 4), `${rows[0].join(' | ')}: ${got}`); });
+  // 받는 분 전화 칸이 없는 표('주문하신분 | 연락처 | 받으실분 | 주소')는 주문한 사람 번호에 받는 분 주소를 짝짓지 않는다
+  assert.equal(v6read(tables[5]).includes('01000000306'), false);
+});
+
+test('일곱 번째 검증 F2, F3: 배달원, 배달 대행, 배송 담당, 기사, 추천인의 번호를 받는 분 번호로 쓰지 않는다', () => {
+  const R = V7R, S = V7S, T = V7T;
+  const tables = [
+    [['받는분', '연락처', '주소', '배달원 연락처'], [R.name, R.phone, R.addr, T.phone]],
+    [['이름', '연락처', '주소', '배달대행 연락처'], [R.name, R.phone, R.addr, T.phone]],
+    [['받는분', '연락처', '배송지', '배달대행 연락처'], [R.name, R.phone, R.addr, T.phone]],
+    [['이름', '연락처', '주소', '배송담당 연락처'], [R.name, R.phone, R.addr, T.phone]],
+    [['Receiver', 'Phone', 'Address', 'Courier Phone'], [R.name, R.phone, R.addr, T.phone]],
+    [['배달원 연락처', '고객명', '주소'], [T.phone, R.name, R.addr]],
+    [['배송문의 연락처', '받는분', '연락처', '주소'], [T.phone, R.name, R.phone, R.addr]],
+  ];
+  tables.forEach((rows) => { const got = v6read(rows); assert.ok(v7ok(got, false), `${rows[0].join(' | ')}: ${got}`); });
+  // 받는 분 전화 칸이 빈 줄에서, 옆의 담당자, 배송기사, 추천인 번호로 대신하지 않는다
+  for (const [who, p] of [['담당자', T.phone], ['배송기사', T.phone], ['추천인', S.phone], ['배달원', T.phone]]) {
+    const got = v6read([['받는분', '연락처', '주소', who, '연락처'], [R.name, '', R.addr, who === '추천인' ? S.name : T.name, p]]);
+    assert.ok(!got.includes('07000000001') && !got.includes('01000000306'), `${who}: ${got}`);
+  }
+});
+
+test('일곱 번째 검증 F5, F6: 제목이 빈 칸은 동, 호수 같은 상세주소만 붙이고, 숫자 하나면 읽지 않고, 가격이나 날짜나 메모는 그냥 넘긴다', () => {
+  const R = V7R, S = V7S;
+  const base = (v) => v6read([['이름', '연락처', '주소', '', '품목'], [R.name, R.phone, R.addr, v, '갈치']]);
+  assert.equal(base('301호'), `01000000201:${R.name}/${R.addr} 301호`);
+  assert.equal(base('2'), '', '숫자 하나는 상세주소인지 수량인지 모른다');
+  for (const v of ['35000', '2026-12-01']) assert.equal(base(v), `01000000201:${R.name}/${R.addr}`, v);
+  for (const v of [S.phone, '04524', '문 앞에 놔 주세요']) {
+    assert.equal(v6read([['이름', '연락처', '주소', ''], [R.name, R.phone, R.addr, v]]), `01000000201:${R.name}/${R.addr}`, v);
+  }
+  // 위 제목 줄이 '주소'를 두 칸에 걸쳐 두고 아래 줄이 '지번'이면 붙이지 않는다 (도로명과 지번이 두 번 적힌다)
+  const jibun = v6read([['이름', '연락처', '주소', '', '품목'], ['', '', '도로명', '지번', ''], [R.name, R.phone, R.addr, '가나동 12-3', '갈치']]);
+  assert.ok(!jibun.includes('가나동 12-3'), jibun);
+});
+
+test('일곱 번째 검증 F8: 낱말이 더 붙은 상세주소 칸도 상세주소로 알아보고 이어 붙인다', () => {
+  const R = V7R;
+  for (const h of ['상세주소(동,호수)', '나머지 주소', '상세 주소 (선택)', 'Detail Address', 'Address Line2']) {
+    assert.equal(v6read([['이름', '연락처', '주소', h], [R.name, R.phone, R.addr, R.detail]]), `01000000201:${R.name}/${R.addr} ${R.detail}`, h);
+  }
 });

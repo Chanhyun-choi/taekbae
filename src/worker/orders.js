@@ -17,7 +17,7 @@
 import { html, redirect, notFound, formOf } from './http.js';
 import { mutate, loadShop } from './store.js';
 import { readPending, hasAI } from './reader.js';
-import { ordersPage, orderFormPage, donePage, PASTE_MAX } from './orderpages.js';
+import { ordersPage, orderFormPage, donePage, PASTE_MAX, rowPrint } from './orderpages.js';
 import { storeMessages } from './db.js';
 import { shotsOf, shotIdOf, putShots, restoreShots, failedShotOf } from './shots.js';
 import { messagePage } from './pages.js';
@@ -459,6 +459,8 @@ export async function handleOrders(request, env, url, session, now) {
     wasBlocked = isBlocked(state);
     // 단추에 실려 온, 화면이 보여 준 줄의 상태가 지금과 다르면 하지 않는다 (다른 기기에서 빼거나 되살린 뒤의 옛 화면)
     if ('st' in form && clean(form.st) !== row.status) return 'moved';
+    // 고치기 화면에는 그 화면이 보여 준 칸들의 이름표가 실려 온다. 그사이 다른 기기에서 칸을 고쳤으면 옛 값으로 덮어쓰지 않는다 (12-14 일곱 번째 검증)
+    if (act === 'edit' && 'fp' in form && clean(form.fp) !== rowPrint(row)) return 'moved';
     if (act === 'edit') {
       const blankOnly = clean(form.only) === 'blank';
       const patch = patchOf(form, row, blankOnly);

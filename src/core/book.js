@@ -42,29 +42,47 @@ export function phoneDigitsFromCell(v) {
 // '배송사', '운송사'는 택배 회사의 칸이다('배송사 연락처'. 12-14 다섯 번째 검증).
 // '고객센터', '상담', '대표번호', '업체', '매장'은 가게의 칸이다('고객센터 전화'의 '고객'은 받는 분이 아니다. 12-14 다섯 번째 검증).
 // 영어로 적힌 양식의 sender, shipper, buyer(보내는 쪽)와 recipient, receiver, consignee(받는 쪽)도 알아본다 (12-14 여섯 번째 검증)
-const OTHER = /보내는|보내시는|보내실|보낸|송하|송화|송신|발송|발신|구매|주문|입금자|결제자|판매|반품|반송|회수|교환|출고지|신청|의뢰|기사|택배사|배송사|운송사|물류|센터|상담|대표|업체|매장|상호|회사|SENDER|SHIPPER|BUYER|ORDER|SELLER/i;
-const RECV = /받는|받으시는|받으실|받을|수취|수령|수하|수화|수신|도착|배송|배달|RECIPIENT|RECEIVER|CONSIGNEE/i;
-// 칸 제목에서 누구의 칸인지 알려 주는 말을 찾는다. 어느 쪽인지 모르는 말이 붙은 칸('회원 연락처', '예약자 연락처', '담당자 연락처',
-// '선물하시는분 연락처', '반송지 도로명주소')은 '?'다. 누구 것인지 모르는 사람의 칸이라 받는 분의 칸으로 고르지 않는다.
-// 전에는 그런 칸을 누구 것인지 안 적힌 칸으로 보고 맨 앞 칸을 골라, 주문한 사람이나 가게 번호 아래에 받는 분 주소를 기억했다 (12-14 여섯 번째 검증).
-// 칸의 종류를 뜻하는 말, '집'과 '자택', 번호와 괄호와 (필수) 같은 꾸밈을 빼고도 남는 글자가 있으면 그런 칸으로 본다.
+// 배달원, 배송원, 배달대행, 라이더, 담당, 문의도 손님이 아닌 사람의 칸이다('배달원 연락처', '배송담당 연락처', '배송문의 연락처'. 12-14 일곱 번째 검증)
+const OTHER = /보내는|보내시는|보내실|보낸|송하|송화|송신|발송|발신|구매|주문|입금자|결제자|판매|반품|반송|회수|교환|출고지|신청|의뢰|기사|택배사|배송사|운송사|물류|센터|상담|대표|업체|매장|상호|회사|거래처|발주처|매입처|공급처|협력사|배달원|배송원|대행|라이더|담당|문의|SENDER|SHIPPER|BUYER|ORDER|SELLER|COURIER|DRIVER/i;
+// '배달'은 받는 쪽 말로 보지 않는다. 보면 '배달원 연락처'가 받는 분의 칸이 되어 기사 번호 아래에 손님 주소가 기억됐다 (12-14 일곱 번째 검증)
+const RECV = /받는|받으시는|받으실|받을|수취|수령|수하|수화|수신|도착|배송|RECIPIENT|RECEIVER|CONSIGNEE/i;
+// 칸 제목에서 누구의 칸인지 알려 주는 말을 찾는다. 다른 사람을 뜻하는 말이 붙은 칸('회원 연락처', '예약자 연락처', '담당자 연락처',
+// '선물하시는분 연락처')은 '?'다. 누구 것인지 모르는 사람의 칸이라 받는 분의 칸으로 고르지 않는다 (12-14 여섯 번째 검증).
+// 칸의 종류를 뜻하는 말을 빼고 남은 글자에 사람을 뜻하는 말(아래 OTHER_PERSON, 또는 '~자', '~인', '~원', '~님', '~분'으로 끝나는 낱말)이 있으면 그런 칸으로 본다.
+// 전에는 남은 글자가 무엇이든 있으면 '?'로 봐서, '연락처 ※필수', '휴대폰(-없이)', 'Phone No.', '상세주소(아파트명, 동, 호수)'처럼
+// 적는 법을 덧붙인 칸까지 '?'가 됐다. 그러면 받는 분의 전화 칸을 못 고르고 앞의 주문자 칸으로 넘어가거나(받는 분 주소가 주문자 번호 아래에 기억됨),
+// 상세주소가 말없이 빠졌다 (12-14 일곱 번째 검증).
 const FIELD_WORDS = /전화번호|전화|연락처|휴대폰|휴대전화|휴대|핸드폰|핸폰|폰번호|모바일|H\.?P|TEL|PHONE|MOBILE|CELL|NUMBER|번호|폰|주소지|주소|배송지|도착지|수령지|ADDR(ESS)?|도로명|지번|전체|기본|상세|나머지|성명|성함|이름|NAME|집|자택|명|님/gi;
-// 제목에 적힌 보기('연락처(예: 010-0000-0000)')도 꾸밈으로 본다
-const DECOR = /\((예|예시|ex|eg|e\.g\.?)[^)]*\)|\((필수|선택|\*)\)|필수|선택|[\d()[\]{}_.\-/:#*~,·]|\s/gi;
+// 다른 사람을 뜻하는 말 (글자가 붙어 적혀도 찾는다: '회원연락처', '선물하시는분연락처')
+const OTHER_PERSON = /회원|담당|선물|예약|추천|소개|계약|가입|대리|보호|가족|자녀|아들|딸|부모|배우|친구|지인|직원|사원|매니저|원장|사장|MEMBER|GIFT|AGENT|STAFF/i;
+// '~자', '~인'으로 끝나도 사람이 아닌 말 ('숫자만', '본인', '입력', '일자', '확인')
+const NOT_PERSON = /숫자|문자|글자|한자|본인|입력|일자|상자|확인|승인|할인|구분|부분|성분/g;
+// 남은 글자가 다른 사람을 뜻하는지
+const personish = (text) => {
+  const t = String(text).replace(NOT_PERSON, ' ');
+  return OTHER_PERSON.test(t) || t.split(/[^가-힣]+/).some((w) => w.length >= 2 && /[자인원님분]$/.test(w));
+};
 // 상세주소 칸의 종류를 뜻하는 말 ('동호수', '동/호수', '호수')
 const DETAIL_WORDS = /동호수|동|호수|호|층/g;
+// 괄호 안의 글 ('연락처(숫자만)', '연락처(주문자)')
+const PAREN = /[(（[【][^)）\]】]*[)）\]】]/g;
 // '손님'은 '고객'과 같이 본다 (받는 분이라고 적힌 칸이 따로 있으면 주문한 사람, 없으면 받는 분)
-const sideOf = (c) => (OTHER.test(c) ? 'send' : RECV.test(c) ? 'recv' : /고객|손님/.test(c) ? 'amb' : '');
+// 가게 쪽 곳을 뜻하는 말('사업장 도로명주소', '창고 주소', '도로명주소(가게)')은 받는 쪽 말 뒤에 본다 ('받는분 회사 주소'는 받는 분의 칸이다)
+const PLACE_OTHER = /가게|상점|사업장|창고|집하|픽업|본사|지점|공장|영업소|대리점|사무소|STORE|SHOP|WAREHOUSE|PICKUP/i;
+const sideOf1 = (c) => (OTHER.test(c) ? 'send' : RECV.test(c) ? 'recv' : PLACE_OTHER.test(c) ? 'send' : /고객|손님/.test(c) ? 'amb' : '');
+// 괄호 밖의 글을 먼저 본다. '받는분 연락처 (주문자와 다르면 적어 주세요)'는 받는 분의 칸이다. 괄호 밖에 없으면 괄호 안을 본다('연락처(주문자)') (12-14 일곱 번째 검증)
+const sideOf = (c) => sideOf1(String(c).replace(PAREN, ' ')) || sideOf1((String(c).match(PAREN) || []).join(' '));
 // 주소 조각 칸('시도', '시군구', '동', '호수')은 칸 이름 자체가 종류라 '?'로 보지 않는다. 그런 칸이 있는 표는 아래에서 읽지 않는다.
 const ownOf = (c, k) => {
   const side = sideOf(c);
   if (side || k === 'part') return side;
-  let rest = c.replace(FIELD_WORDS, '');
-  if (k === 'detail') rest = rest.replace(DETAIL_WORDS, '');
-  return rest.replace(DECOR, '') ? '?' : '';
+  let rest = c.replace(FIELD_WORDS, ' ');
+  if (k === 'detail') rest = rest.replace(DETAIL_WORDS, ' ');
+  return personish(rest) ? '?' : '';
 };
-// 칸의 종류가 아닌 칸이라도 이런 사람이 적힌 칸('판매자', '가게')이 나오면, 그 오른쪽 칸은 받는 분의 것이라고 짐작하지 않는다 (12-14 여섯 번째 검증)
-const SEND_PERSON = /판매자|판매처|판매인|셀러|SELLER|SHIPPER|SENDER|가게|상점|상호|업체|발송처|출고처|보내는|보낸|송하|송화|발송인|발신|주문자|구매자|입금자|예약자|회원/i;
+// 칸의 종류가 아닌 칸이라도 이런 사람이 적힌 칸('판매자', '가게', '담당자', '배송기사')이 나오면, 그 오른쪽 칸은 받는 분의 것이라고 짐작하지 않는다 (12-14 여섯 번째 검증)
+// 담당자, 추천인, 배달원처럼 손님이 아닌 사람의 칸 뒤에 있는 '연락처'를 받는 분의 다른 번호로 썼다 (12-14 일곱 번째 검증)
+const SEND_PERSON = /판매자|판매처|판매인|셀러|SELLER|SHIPPER|SENDER|가게|상점|상호|업체|발송처|출고처|보내는|보낸|송하|송화|발송인|발신|주문자|구매자|입금자|예약자|회원|기사|배달원|배송원|대행|라이더|담당|추천인|소개인|대리인|보호자|직원|매니저|COURIER|DRIVER/i;
 // 받는 '사람'을 가리키는 낱말. '배송지', '도착지'는 받는 곳일 뿐이라, 그런 칸이 있다고 '고객'을 주문한 사람으로 보지 않는다
 // ('고객명 | 연락처 | 배송지' 표의 고객은 받는 분이다. 12-14 다섯 번째 검증)
 const RECV_PERSON = /받는|받으시는|받으실|받을|수취|수령|수하|수화|수신|RECIPIENT|RECEIVER|CONSIGNEE/i;
@@ -91,7 +109,8 @@ function kindOf(c) {
   if (PHONE.test(c)) return 'phone';
   if (PART.test(c)) return 'part';
   // '받는분상세', '수취자상세'처럼 끝이 '상세'인 칸도 상세주소다 ('상품상세'는 아니다)
-  if (/^(상세|나머지|동호수|동\/호수)$/.test(c) || (ADDR.test(c) && /상세|나머지/.test(c)) || /(주소|ADDR(ESS)?)2$/i.test(c) || (/상세$/.test(c) && !PRODUCT.test(c))) return 'detail';
+  // 영어로 적힌 'Detail Address', 'Address Line 2'도 상세주소다 (12-14 일곱 번째 검증. 전에는 주소 칸으로 봐서 상세주소가 빠졌다)
+  if (/^(상세|나머지|동호수|동\/호수)$/.test(c) || (ADDR.test(c) && /상세|나머지|DETAIL|LINE2/i.test(c)) || /(주소|ADDR(ESS)?)2$/i.test(c) || (/상세$/.test(c) && !PRODUCT.test(c))) return 'detail';
   // '배송지 수령인', '배송지 성명'은 이름 칸이다. '배송지'가 들어 있다고 주소 칸으로 보지 않는다 (12-14 다섯 번째 검증)
   if (NAME_WORD.test(c) && !/주소|ADDR|(배송|도착|수령)지$/i.test(c) && !PRODUCT.test(c)) return 'name';
   if (ADDR.test(c)) return 'addr';
@@ -99,6 +118,9 @@ function kindOf(c) {
   // '계약자명', '가입자 이름', '예금주명'처럼 사람을 뜻하는 말(~자, ~인, ~주) 뒤에 이름이 붙은 칸도 이름 칸이다.
   // 누구인지 모르는 사람의 칸이라 고르지는 않지만, 거기서 다른 사람의 칸이 시작되는 것을 안다 (12-14 여섯 번째 검증)
   if (/(자|인|주)(명|이름|성명|성함|NAME)$/i.test(c) && !PRODUCT.test(c)) return 'name';
+  // '주문하신분', '구매하신 분', '선물하시는분', '받으실 분 성함'처럼 '~분'으로 사람을 적은 칸도 이름 칸이다.
+  // 전에는 이름 칸으로 보지 않아, '주문하신분 | 연락처 | 받으실분 | 주소'에서 주문한 사람의 연락처를 받는 분 번호로 썼다 (12-14 일곱 번째 검증)
+  if (/(신|시는|실|는|은|한|할|을)분(성함|이름|명)?$/.test(c) && !PRODUCT.test(c)) return 'name';
   return '';
 }
 // 칸의 값이 전화번호처럼 생겼는지
@@ -153,7 +175,9 @@ export function findBookColumns(rows) {
       else if (own[i] === '?') { if (boundary[i]) carry = '?'; }
       else if (own[i]) { if (!place) carry = own[i]; }
       else if (boundary[i]) carry = '';
-      else if (!kinds[i] && SEND_PERSON.test(cells[i])) carry = 'send';
+      else if (!kinds[i] && (SEND_PERSON.test(cells[i]) || PLACE_OTHER.test(cells[i]) || /거래처|발주처|매입처|공급처|협력사/.test(cells[i]))) carry = 'send';
+      // 칸의 종류가 아닌 칸에 다른 사람을 뜻하는 말('계약자', '추천인', '작성자')이 적혀 있으면, 그 오른쪽 칸은 그 사람의 것일 수 있다 (12-14 일곱 번째 검증)
+      else if (!kinds[i] && cells[i] && personish(cells[i])) carry = '?';
       ctx.push(own[i] || carry);
     }
     // 묶음 제목 없이 사람이 둘 넘게 적힌 표는 사람마다 이름 칸이 먼저 온다고 보고 칸을 가른다(이름 | 연락처 | 주소 | 이름 | 연락처).
@@ -226,7 +250,9 @@ export function findBookColumns(rows) {
     const first = (raw, k) => {
       const close = k === 'addr' ? raw.filter((i) => !apart(i)) : raw;
       const list = close.length ? close : raw;
-      const road = k === 'addr' ? list.find((i) => /도로명/.test(cells[i])) : undefined;
+      // 도로명주소라는 것 말고 다른 말이 붙은 칸('사업장 도로명주소', '창고 도로명주소')은 먼저 고르지 않는다 (12-14 일곱 번째 검증)
+      const roadOnly = (c) => /도로명/.test(c) && !c.replace(PAREN, '').replace(/받는분|받는사람|받으실분|받으시는분|수령인|수령자|수취인|수취자|배송지|도로명|주소|ADDR(ESS)?|[\d[\]_.\-/:#]/gi, '');
+      const road = k === 'addr' ? list.find((i) => roadOnly(cells[i])) : undefined;
       // '배송지'만 적힌 칸과 '배송지주소' 칸이 같이 있으면 '주소'라고 적힌 칸이 주소다 ('배송지' 칸에는 이름이 있을 수 있다)
       const named = k === 'addr' ? list.find((i) => /주소|ADDR/i.test(cells[i])) : undefined;
       return road !== undefined ? road : named !== undefined ? named : list[0];
@@ -241,7 +267,10 @@ export function findBookColumns(rows) {
       // 묶음 제목이 있는 표에서 누구 것인지 모르는 칸은 어느 묶음에도 들지 않은 칸이다. 받는 분의 칸으로 고르지 않는다 (12-14 다섯 번째 검증)
       // 누구 것인지 모르는 칸이 이름 칸을 사이에 두고 갈라져 있으면(휴대폰 | 입금자 이름 | 주소 | 이름 | 휴대전화) 어느 것이 받는 분의 칸인지 모른다
       const oneSeg = new Set(unknown.map((i) => segOf[i])).size <= 1;
-      const list = marked.length ? marked : near.length ? near : (unknown.length && oneSeg && !twoParty && !grouped ? unknown : []);
+      // 같은 종류에 다른 사람의 칸('회원 연락처')이 있는 표도 사람이 둘 넘게 적힌 표다. 누구 것인지 안 적힌 칸을 받는 분의 것으로 대신 고르지 않는다
+      // (12-14 일곱 번째 검증. 받는 분 전화 칸이 '?'로 빠지면 앞의 주문자 연락처 칸을 대신 골랐다)
+      const stranger = idx.some((i) => kinds[i] === k && own[i] === '?');
+      const list = marked.length ? marked : near.length ? near : (unknown.length && oneSeg && !twoParty && !grouped && !stranger ? unknown : []);
       tier[k] = list;
       return list.length ? first(list, k) : -1;
     };
@@ -258,16 +287,30 @@ export function findBookColumns(rows) {
     let chosen = details.filter((i) => own[i] === 'recv');
     if (!chosen.length) chosen = details.filter((i) => Math.abs(i - addr) <= 2);
     if (details.length && chosen.length !== 1) continue;
+    // 고른 주소 칸 가까이에 누구 것인지 모르는 상세주소 칸이 있으면, 상세주소를 빼고 읽지 않고 그 파일을 읽지 않는다 (호수가 빠진 주소를 기억하지 않게. 12-14 일곱 번째 검증)
+    if (!chosen.length && idx.some((i) => kinds[i] === 'detail' && (own[i] === '?' || ctx[i] === '?') && Math.abs(i - addr) <= 2)) continue;
     // 주소 칸 바로 오른쪽 칸의 제목이 비어 있으면(제목 칸을 둘 합쳐 '주소'라고 적은 표, 두 줄 제목의 아랫줄에 '상세'라고 적은 표) 그 칸에 상세주소가 있을 수 있다.
     // 아랫줄 제목이 상세주소이거나, 값이 모두 '301호', '101동 202호'처럼 짧은 동호수 모양이면 상세주소로 붙인다. 다른 것이 적혀 있으면 읽지 않는다.
     // 전에는 그 칸을 보지 않아 호수 없는 주소를 기억했다 (12-14 여섯 번째 검증)
     const next = addr + 1;
     if (!chosen.length && !cells[next]) {
+      // 제목 줄 바로 아랫줄이 둘째 제목 줄인지 (그 칸에 칸의 종류가 적혀 있다: '상세', '지번')
       const sub = norm((rows[h + 1] || [])[next]);
-      const vals = rows.slice(h + 1, h + 201).map((r) => clean((r || [])[next])).filter(Boolean);
-      const unitLike = (v) => v.length <= 20 && /\d/.test(v) && /^[\d\s\-,.()A-Za-z가-힣]+$/.test(v) && /^[^가-힣]*([가-힣]*(동|호|층|관|블럭|블록|단지|차)[\s\-,.()\d]*)*$/.test(v);
-      if (kindOf(sub) === 'detail' || (vals.length && vals.every((v) => unitLike(v) || (v === sub && !/\d/.test(v))))) chosen = [next];
-      else if (vals.some((v) => v !== sub)) continue;
+      const subKind = sub ? (kindOf(sub) || (/^(도로명|지번|구주소|신주소)$/.test(sub) ? 'addr' : '')) : '';
+      // 둘째 제목 줄의 글은 값으로 세지 않는다
+      const vals = rows.slice(h + (subKind ? 2 : 1), h + 201).map((r) => clean((r || [])[next])).filter(Boolean);
+      // 동호수 모양: 짧고, 숫자가 있고, 동, 호, 층 같은 말이 붙어 있다 ('301호', '101동 202호', '지하1층', 'B동 3층').
+      // 숫자만 적힌 값('2', '35000', '04524')과 날짜, 전화번호는 동호수가 아니다 (12-14 일곱 번째 검증. 전에는 수량과 가격이 주소 뒤에 붙었다)
+      const unitLike = (v) => v.length <= 20 && /\d/.test(v) && /(동|호|층|관|블럭|블록|단지|차|번지)/.test(v) && /^[\d\s\-,.()A-Za-z가-힣]+$/.test(v) && !looksPhone(v);
+      // 숫자만 적힌 짧은 값('101', '1203')은 호수일 수도 수량일 수도 있다
+      const bareNumber = (v) => /^\d{1,4}$/.test(v);
+      if (subKind === 'detail') chosen = [next];
+      // 둘째 제목 줄이 다른 주소 칸이면(주소 / 도로명 | 지번) 주소가 두 칸으로 적힌 표다. 어느 쪽을 이어 붙일지 모르니 읽지 않는다
+      else if (subKind === 'addr') continue;
+      else if (vals.length && vals.every(unitLike)) chosen = [next];
+      // 동호수인 값과 아닌 값이 섞였거나 숫자만 적혀 있으면 이어 붙일지 모르니 읽지 않는다.
+      // 동호수가 하나도 없으면(메모, 수량, 가격, 날짜) 주소와 상관없는 칸으로 보고 이어 붙이지 않고 읽는다 (12-14 일곱 번째 검증. 전에는 메모 칸 하나로 파일 전체를 읽지 않았다)
+      else if (vals.some(unitLike) || vals.some(bareNumber)) continue;
     }
     const out = { head: h, phone, addr, name: pick('name') };
     // 고른 전화 칸이 빈 줄에서 대신 볼, 같은 사람의 다른 전화 칸 (빈 '수령인 전화번호' 옆의 '수령인 휴대전화')
@@ -276,7 +319,18 @@ export function findBookColumns(rows) {
     // 고른 전화 칸과의 사이에 주소 칸이 있고 그 너머에도 주소 칸이 있는 전화 칸은 다음 사람의 칸이다 ('이름 | 연락처 | 주소 | 연락처 | 도로명주소'의 둘째 연락처. 12-14 여섯 번째 검증)
     const between = (x, a, b) => x > Math.min(a, b) && x < Math.max(a, b);
     const nextPerson = (i) => idx.some((x) => kinds[x] === 'addr' && between(x, phone, i)) && idx.some((x) => kinds[x] === 'addr' && (i > phone ? x > i : x < i));
-    const others = tier.phone.filter((i) => i !== phone && !nextPerson(i) && (plainPhone(cells[i]) || (RECV_PERSON.test(cells[i]) && /^[^비긴]*기타/.test(cells[i]))));
+    // 고른 전화 칸과의 사이에 칸의 종류가 아닌 제목('담당자', '품목', '추천인')이 있는 전화 칸은 다른 사람의 것일 수 있어 보지 않는다 (12-14 일곱 번째 검증)
+    const strangerBetween = (i) => idx.some((x) => between(x, phone, i) && cells[x] && !kinds[x]);
+    // 대신 볼 칸은 고른 칸과 함께 받는 분의 칸이라고 적힌 칸(받는분 전화번호와 받는분 휴대전화, 수취인연락처1과 2), 또는 받는 분 묶음 제목 아래의 칸뿐이다.
+    // 누구 것인지 안 적힌 전화 칸 둘('HP | Phone')은 서로 다른 사람의 것일 수 있다. 첫 칸이 빈 줄에서 둘째 칸의 번호로 받는 분 주소를 기억하면
+    // 가게나 주문한 사람의 번호 아래에 손님 주소가 남는다 (12-14 일곱 번째 검증)
+    const sure = (i) => (own[i] === 'recv' && RECV_PERSON.test(cells[i])) || (grouped && ctx[i] === 'recv');
+    // 한 사람만 적힌 표(이름 칸 하나, 주소 칸 하나, 다른 사람의 칸 없음)에서 이름 칸 뒤에 같이 있는 전화 칸 둘('이름 | 전화 | 휴대폰 | 주소')은 그 사람의 것이다.
+    // 이름 칸보다 앞의 전화 칸('HP | Phone | 고객명 | 배송주소')은 누구 것인지 몰라 대신 보지 않는다.
+    const single = idx.filter((i) => kinds[i] === 'name').length === 1 && idx.filter((i) => kinds[i] === 'addr').length === 1
+      && !idx.some((i) => kinds[i] && (ctx[i] === 'send' || ctx[i] === '?')) && segOf[phone] >= 0;
+    const mate = (i) => (sure(phone) && sure(i)) || (single && segOf[i] === segOf[phone]);
+    const others = tier.phone.filter((i) => i !== phone && mate(i) && !nextPerson(i) && !strangerBetween(i) && (plainPhone(cells[i]) || (RECV_PERSON.test(cells[i]) && /^[^비긴]*기타/.test(cells[i]))));
     if (others.length) out.phones = others;
     if (chosen.length) out.detail = chosen[0];
     return out;

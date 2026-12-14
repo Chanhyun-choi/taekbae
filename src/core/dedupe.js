@@ -66,6 +66,24 @@ export function maybeSent(x, r) {
 export const maybeDropped = (x, r) => sameCustomer(x, r) && likeItems(x.items, r.items)
   && (likeText(addrKey(x.address), addrKey(r.address)) || likeText(addrKey(String(x.orig || '').split('|')[1] || ''), addrKey(r.address)));
 
+// maybeDropped는 빈 주소를 어느 주소와도 비슷하다고 본다. 새로 읽힌 줄을 뺀 줄과 견줄 때는 그 편이 안전하다(막는 쪽).
+// 그런데 같은 '비슷함'으로 짝을 따라가 다른 줄의 자리를 잇거나(dupChain, overlapOfLive), 사람이 고친 줄에 새로 막는 표시를 붙이면(recheckDropped)
+// 빈 주소 하나를 다리 삼아 다른 곳으로 가는 주문까지 같은 주문으로 엮였다. 취소한 주문이 다른 주문의 짝을 달고 나가거나,
+// 남길 주문에 '뺀 주문과 비슷함'이 붙어 안내대로 빼면 빠졌다 (12-14 일곱 번째 검증에서 찾음). 그런 자리에는 아래의 엄한 견주기를 쓴다.
+//   두 줄의 받는 곳이 둘 다 없거나, 둘 다 있고 비슷할 때만 비슷하다. 한쪽만 비었으면 비슷하지 않다.
+//   firm이면 주소록이 채운 주소는 받는 곳으로 치지 않는다 (손님이 이번에 적은 곳이 아니다). 처음 읽힌 주소와 사람이 적은 주소만 본다.
+export function addrsOf(r, firm = false) {
+  const out = [String(r.orig || '').split('|')[1] || ''];
+  if (!(firm && (r.marks || []).includes('addr_from_memory'))) out.push(r.address);
+  return out.map((v) => addrKey(v)).filter(Boolean);
+}
+export function spotLike(a, b, firm = false) {
+  const x = addrsOf(a, firm), y = addrsOf(b, firm);
+  if (!x.length || !y.length) return !x.length && !y.length;
+  return x.some((p) => y.some((q) => likeText(p, q)));
+}
+export const maybeDroppedStrict = (x, r, firm = false) => sameCustomer(x, r) && likeItems(x.items, r.items) && spotLike(x, r, firm);
+
 // 같은 곳으로 보내는 주소인지 견줄 때 쓰는 열쇠: addrKey에 더해, 맨 앞 시·도 이름의 꼬리(특별시, 광역시, 시, 도)를 뗀다.
 // ("서울특별시 가나구"와 "서울시 가나구"와 "서울 가나구"를 같은 곳으로 본다)
 const CITY = /^(서울|부산|대구|인천|광주|대전|울산|세종|제주|경기|강원)(특별자치시|특별자치도|특별시|광역시|시|도)?/;
