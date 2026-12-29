@@ -16,9 +16,11 @@ const STORE = {
   cutoff: 'tb_cutoff',      // 지난번에 어디까지 읽었는지 (시각)
   held: 'tb_held',          // 다른 날짜에 보내려고 미리 받아 둔 주문들
   sent: 'tb_sent',          // 엑셀로 내보낸 주문의 이름표 (보관해 둔 기록 파일을 다시 가져와도 또 넣지 않게)
+  close: 'tb_close',        // 이 기기에서 따로 정한 택배 마감 규칙 (관리 설정과 다를 때만 적는다)
+  admin: 'tb_admin',        // 마지막으로 받은 관리 설정의 마감 규칙과 공휴일 (관리 설정을 못 받았을 때 쓴다)
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.29-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.29-2'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -45,6 +47,11 @@ const state = {
   fileNewest: null, // 파일 안에서 가장 최근 문자의 시각
   tab: 'fix',       // 지금 보고 있는 탭: fix(고칠 주문) / ready(다 채운 주문) / drop(버림)
   day: 'today',     // 날짜 줄에서 고른 날: today(오늘 보낼 주문) / none(날짜 미정) / '2026-12-14' 같은 출고일
+  readDay: '',      // '이번에 읽는 주문을 보낼 날'을 사람이 직접 골랐으면 그 날. 비어 있으면 마감 규칙대로 저절로 잡는다
+  readDayOn: '',    // 그 날을 고른 날짜. 자정을 넘기면 고른 것을 버리고 저절로 잡는 쪽으로 돌아간다
+  readDaySig: '',   // 그 칸을 마지막으로 그렸을 때의 내용 (바뀌었을 때만 다시 그린다)
+  target: 'today',  // 지금 읽고 있는 주문이 들어갈 날: today 또는 날짜. 읽기를 시작할 때 정한다
+  todayOpen: true,  // 읽기를 시작할 때 오늘 택배에 아직 실을 수 있었는지
   bulkDay: '',      // '한꺼번에 옮기기' 칸을 열어 둔 날짜. 비어 있으면 닫혀 있다
   bulkMade: '',     // 그 칸의 날짜 목록을 만든 날 (자정을 넘기면 목록이 틀려지니 닫는다)
   bulk: null,       // 방금 한꺼번에 옮긴 것: 어디서 어디로 옮겼는지와, 되돌릴 원래 값들
@@ -81,19 +88,31 @@ const state = {
 /* ---------- 1-1. 관리 설정 ---------- */
 
 // 관리자가 정한 값. 저장소의 config.json에서 읽어 온다. 여기 값이 있으면 기기에서 바꿀 수 없다.
-const config = { model: '', products: null };
+const config = { model: '', products: null, close: null, holidays: [] };
+
+// 관리 설정에서 택배 마감 규칙을 꺼낸다. 예: "deadline": "16:00", "closed": ["토", "일", "공휴일"], "holidays": ["2027-01-01"]
+function takeCloseConfig(j) {
+  const closed = (Array.isArray(j.closed) ? j.closed : []).map((x) => String(x).trim());
+  config.close = { time: String(j.deadline || '').trim(), sat: closed.some((x) => x.startsWith('토')), sun: closed.some((x) => x.startsWith('일')), hol: closed.some((x) => x.startsWith('공휴')) };
+  config.holidays = (Array.isArray(j.holidays) ? j.holidays : []).map((x) => String(x).trim());
+}
 
 async function loadConfig() {
   try {
     // 주소 뒤에 시각을 붙여서 예전에 받아 둔 파일이 아니라 지금 파일을 받는다
     const res = await fetch(`config.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) throw new Error('관리 설정을 받지 못함');
     const j = await res.json();
+    takeCloseConfig(j || {});
+    store.setJSON(STORE.admin, { deadline: (j || {}).deadline, closed: (j || {}).closed, holidays: (j || {}).holidays }); // 다음에 못 받을 때를 위해 적어 둔다
     if (j && typeof j.model === 'string' && j.model.trim()) config.model = j.model.trim();
     if (j && Array.isArray(j.products)) config.products = j.products.map(String).join('\n');
     else if (j && typeof j.products === 'string') config.products = j.products;
   } catch (e) {
-    // 파일로 직접 열었거나 인터넷이 안 되면 관리 설정 없이 기기 설정으로 돌아간다
+    // 파일로 직접 열었거나 인터넷이 안 되면 관리 설정 없이 기기 설정으로 돌아간다.
+    // 마감 규칙은 마지막으로 받아 둔 것을 쓴다. 규칙이 빠지면 밤에 읽은 주문이 말없이 오늘로 들어가기 때문이다.
+    const kept = store.getJSON(STORE.admin, null);
+    if (kept && !config.close) takeCloseConfig(kept);
   }
 }
 let configReady = Promise.resolve();
@@ -634,6 +653,9 @@ async function runAI(threads) {
   try {
     await configReady; // 관리 설정을 다 받은 뒤에 읽기 시작한다
     state.runNo++;
+    // 이번에 읽는 주문이 들어갈 날을 여기서 한 번 정한다. 읽는 사이에 마감 시각을 넘겨도 한 묶음이 두 날로 갈리지 않는다.
+    state.target = readTarget();
+    state.todayOpen = autoShipDay() === 'today';
     before = { rows: state.rows.length, skipped: state.skipped.length, failed: state.failed.length };
     setStep(2);
     const queue = threads.slice();
@@ -719,15 +741,19 @@ async function runAI(threads) {
       nSent += 1;
     }
   }
+  // 이번 택배 날에 들어간 것을 먼저 보여준다. 없으면 오늘 것, 그것도 없으면 가장 빠른 출고일을 보여준다.
+  const freshDays = fresh.map(dayOf);
+  const main = freshDays.includes(state.target) ? state.target : freshDays.includes('today') ? 'today' : freshDays.slice().sort()[0];
   if (fresh.length) {
-    const freshToday = fresh.filter((r) => r.status === 'today');
-    if (freshToday.length) { state.day = 'today'; state.tab = freshToday.some(hasRed) ? 'fix' : 'ready'; }
-    else state.day = fresh.map(dayOf).sort()[0]; // 오늘 것이 없으면 가장 빠른 출고일을 보여준다
+    state.day = main;
+    state.tab = fresh.some((r) => dayOf(r) === main && hasRed(r)) ? 'fix' : 'ready';
   }
   saveHeld(); // 다른 날짜에 보낼 주문은 읽자마자 저장해 둔다
   // 오늘 보낼 주문이 하나도 없으면(전부 다른 날짜거나 주문이 아니면) 여기까지 읽은 것으로 기억한다
   const remembered = !stopError && maybeRememberCutoff();
-  const tail = (nAlready ? ` 이미 받아 둔 ${nAlready}건은 다시 넣지 않았어요.` : '')
+  const nOff = fresh.filter((r) => r.status === 'hold' && isClosed(r.shipDate)).length; // 손님이 택배를 안 보내는 날을 말한 주문
+  const tail = (nOff ? ` 택배를 안 보내는 날로 잡힌 주문이 ${nOff}건 있어요. 출고일을 확인해 주세요.` : '')
+    + (nAlready ? ` 이미 받아 둔 ${nAlready}건은 다시 넣지 않았어요.` : '')
     + (nMaybe ? ` 이미 받아 둔 주문과 같은 주문일 수 있는 ${nMaybe}건에 빨간 표시를 붙였어요.` : '')
     + (nSent ? ` 이미 내보낸 주문과 같은 주문일 수 있는 ${nSent}건에 빨간 표시를 붙였어요.` : '')
     + (remembered ? ` ${rememberedNote()}` : '');
@@ -736,11 +762,12 @@ async function runAI(threads) {
     toast(stopError.message, true, 9000);
   } else if (fresh.length) {
     // 읽은 주문이 어느 탭으로 몇 건씩 갔는지 알려준다
-    const nFix = fresh.filter((r) => inTab(r, 'fix')).length;
-    const nReady = fresh.filter((r) => inTab(r, 'ready')).length;
-    const nHeld = fresh.filter((r) => r.status === 'hold').length;
+    const home = main === 'today' || main === state.target; // 이번 택배 날(또는 오늘)에 들어간 것이 있는지
+    const nFix = home ? fresh.filter((r) => inDayTab(r, main, 'fix')).length : 0;
+    const nReady = home ? fresh.filter((r) => inDayTab(r, main, 'ready')).length : 0;
+    const nHeld = fresh.length - nFix - nReady;
     const where = [nFix ? `고칠 주문 ${nFix}건` : '', nReady ? `다 채운 주문 ${nReady}건` : '', nHeld ? `다른 날짜에 보낼 주문 ${nHeld}건` : ''].filter(Boolean).join(', ');
-    toast(`주문 ${fresh.length}건을 읽었어요. ${where}.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : '') + tail, false, 9000);
+    toast(`주문 ${fresh.length}건을 읽었어요. ${home && main !== 'today' ? `${dayLabel(main)} 택배에 ` : ''}${where}.` + (nSkip ? ` 주문이 아닌 대화 ${nSkip}개는 아래 목록에 있어요.` : '') + (nFail ? ` 읽지 못한 ${nFail}개도 아래에 있어요.` : '') + tail, false, 9000);
   } else if (nFail) {
     toast(`읽지 못했어요. ${state.failed[state.failed.length - 1].message}`, true, 9000);
   } else if (nAlready) {
@@ -774,6 +801,7 @@ const FLAG = {
   held_overlap: ['미리 받아 둔 주문과 겹침', 'yellow'],
   maybe_same: ['이미 받아 둔 주문일 수 있음', 'red'],
   maybe_sent: ['이미 내보낸 주문일 수 있음', 'red'],
+  ship_missed: ['요청한 날 지남', 'yellow'],
   ship_date: ['출고일 지정', 'blue'],
   merged: ['추가 주문 합침', 'blue'],
   held_due: ['미리 받아 둔 주문', 'blue'],
@@ -782,7 +810,7 @@ const FLAG = {
 // 줄이 어디서 읽은 것인지 보여주는 이름
 const ORIGIN = { backup: '백업 파일', sms_shot: '문자 캡처', kakao_shot: '카톡 캡처', shot: '캡처', paste: '붙여넣은 글', manual: '직접 입력' };
 // 사람이 눌러서 지울 수 있는 표시들 (확인했다는 뜻). 나머지는 칸을 고치면 저절로 사라진다.
-const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent'];
+const DISMISSABLE = ['addr_unclear', 'check', 'check_items', 'check_name', 'check_phone', 'check_date', 'phone_from_sender', 'addr_from_old', 'ship_date', 'merged', 'held_due', 'addr_from_memory', 'maybe_same', 'maybe_sent', 'ship_missed'];
 
 function newRow(extra) {
   return Object.assign({
@@ -791,6 +819,7 @@ function newRow(extra) {
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
     maybeNote: '', maybeOf: '', // 같은 주문일 수 있다고 본 받아 둔 주문이 어느 것인지: 보여줄 글과 그 주문의 이름표
+    byRule: false, // 날짜를 말하지 않아서 이번 택배 날로 저절로 들어간 줄인지
     firstNew: 0, // 이 주문을 읽은 새 문자 가운데 가장 먼저 온 것의 시각 (이미 보낸 주문을 다시 읽은 것인지 가리는 데 쓴다)
     orig: '', seenUpTo: 0, // 처음 읽힌 그대로의 값과, 읽을 때 그 대화의 마지막 문자 시각 (같은 문자를 다시 읽었는지 가리는 데 쓴다)
     uid: '', // 저장될 때 붙는 이름표. 파일로 옮겼다가 다시 가져와도 같은 주문인지 알아본다
@@ -807,7 +836,7 @@ function rowFromAI(thread, o) {
   row.nickname = clean(o.nickname);
   row.shipNote = clean(o.ship_note);
   row.reason = clean(o.reason);
-  row.marks = (Array.isArray(o.flags) ? o.flags : []).filter((f) => DISMISSABLE.includes(f) && !['maybe_same', 'maybe_sent', 'held_due'].includes(f)); // 뒤의 셋은 프로그램이 붙이는 표시다
+  row.marks = (Array.isArray(o.flags) ? o.flags : []).filter((f) => DISMISSABLE.includes(f) && !['maybe_same', 'maybe_sent', 'held_due', 'ship_missed'].includes(f)); // 뒤의 넷은 프로그램이 붙이는 표시다
   // 받는 사람 번호가 문자에 없으면 문자를 보낸 번호를 넣고 표시해 둔다
   const phone = clean(o.recipient_phone);
   if (phone) row.phone = formatPhone(phone);
@@ -827,7 +856,95 @@ function rowFromAI(thread, o) {
   const newAt = (thread.msgs || []).filter((m) => m.isNew && m.dt).map((m) => m.dt.getTime());
   row.firstNew = newAt.length ? Math.min(...newAt) : 0;
   applyMemory(row);
+  placeRow(row);
   return row;
+}
+
+/* ---------- 7-0. 택배 마감과 택배 날 ---------- */
+
+const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(clean(v)); // '16:00' 모양인지
+// '16:00'을 '오후 4시'로, '16:30'을 '오후 4시 30분'으로 적는다
+const timeKo = (v) => { const [h, m] = v.split(':').map(Number); return `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}시${m ? ` ${m}분` : ''}`; };
+
+// 관리 설정이 정한 마감 규칙
+function adminRule() {
+  const r = config.close || {};
+  return { time: isTime(r.time) ? clean(r.time) : '', sat: !!r.sat, sun: !!r.sun, hol: !!r.hol };
+}
+// 지금 쓰는 마감 규칙: 이 기기에서 따로 정했으면 그것, 아니면 관리 설정의 것. 시각이 비어 있으면 규칙을 쓰지 않는다.
+function closeRule() {
+  const own = store.getJSON(STORE.close, null);
+  if (!own || typeof own !== 'object') return adminRule();
+  return { time: isTime(own.time) ? clean(own.time) : '', sat: !!own.sat, sun: !!own.sun, hol: !!own.hol };
+}
+
+// 택배를 안 보내는 날인지. day는 '2027-01-01' 모양이다.
+function isClosed(day, r = closeRule()) {
+  if (!r.time || !isDay(day)) return false;
+  const w = new Date(`${day}T00:00:00`).getDay();
+  return (r.sat && w === 6) || (r.sun && w === 0) || (r.hol && config.holidays.includes(day));
+}
+
+// 지금 읽는 주문이 실릴 택배 날. 마감 전이고 택배를 보내는 날이면 today, 아니면 그다음 택배 날.
+// 저녁 방송에서 받은 주문은 다음 날 택배로, 금요일 저녁 것은 월요일 택배로 들어간다.
+function autoShipDay() {
+  const r = closeRule();
+  if (!r.time) return 'today';
+  const now = new Date();
+  const [h, m] = r.time.split(':').map(Number);
+  const passed = now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+  if (!passed && !isClosed(todayStr(), r)) return 'today';
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  for (let i = 0; i < 30; i++) { d.setDate(d.getDate() + 1); if (!isClosed(fmtDate(d), r)) return fmtDate(d); }
+  return 'today';
+}
+
+// 이번 읽기에 쓸 날: 사람이 골라 뒀으면 그 날, 아니면 저절로 잡은 날.
+// 고른 것은 그날 안에만 쓴다. 창을 켜 둔 채 자정을 넘기면 어제 고른 날이 다음 날 밤까지 남아 엉뚱한 날로 들어가기 때문이다.
+function readTarget() {
+  if (state.readDay && state.readDayOn !== todayStr()) state.readDay = '';
+  return state.readDay || autoShipDay();
+}
+
+// 목록에 적는 날짜 이름. 택배를 안 보내는 날에는 '휴무'를 붙인다.
+const dayOption = (k) => dayLabel(k) + (isClosed(k === 'today' ? todayStr() : k) ? ' 휴무' : '');
+
+// AI가 방금 읽은 주문을 택배 날에 넣는다.
+// 날짜를 말하지 않은 주문은 이번 택배 날로 들어간다.
+// 손님이 말한 날짜가 오늘이거나 이미 지났는데 오늘 택배에 못 실으면, 이번 택배 날로 넣고 '요청한 날 지남'을 붙인다.
+// 손님이 말한 날짜가 택배를 안 보내는 날이면 날짜는 그대로 두고 '출고일 확인 필요'를 붙여 사람이 정하게 한다.
+function placeRow(row) {
+  if (row.status === 'hold') {
+    if (row.shipDate && isClosed(row.shipDate) && !row.marks.includes('check_date')) row.marks.push('check_date');
+    return;
+  }
+  if (state.target === 'today' || (row.shipDate && state.todayOpen)) return;
+  if (row.shipDate) row.marks.push('ship_missed');
+  row.status = 'hold'; row.shipDate = state.target; row.byRule = true;
+}
+
+// '이번에 읽는 주문을 보낼 날' 칸을 그린다. 시간이 지나 마감을 넘기면 저절로 다음 택배 날로 바뀐다.
+function renderReadDay() {
+  const r = closeRule();
+  const auto = autoShipDay();
+  const cur = readTarget();
+  const sig = JSON.stringify([r, auto, cur, state.readDay, todayStr(), state.demo, config.holidays.length]);
+  if (sig === state.readDaySig) return; // 그대로면 다시 그리지 않는다 (목록을 펼쳐 고르는 중일 수 있다)
+  state.readDaySig = sig;
+  $('#fieldReadDay').hidden = state.demo;
+  const keys = ['today'];
+  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); keys.push(fmtDate(d)); }
+  if (!keys.includes(cur)) keys.push(cur); // 연휴가 길어서 7일보다 먼 날로 잡혔을 때
+  const sel = $('#readDay');
+  sel.replaceChildren(...keys.map((k) => el('option', { value: k, text: dayOption(k) })));
+  sel.value = cur;
+  const why = state.readDay ? '직접 고른 날이에요. 새 파일을 올리면 다시 저절로 잡아요.'
+    : !r.time ? '설정에서 택배 마감 시각을 정해 두면, 마감이 지나서 읽은 주문은 다음 택배 날로 들어가요.'
+    : auto === 'today' ? `오늘 택배 마감(${timeKo(r.time)}) 전이라 오늘로 잡았어요.`
+    : isClosed(todayStr(), r) ? '오늘은 택배를 안 보내는 날이라 다음 택배 날로 잡았어요.'
+    : `오늘 택배 마감(${timeKo(r.time)})이 지나서 다음 택배 날로 잡았어요.`;
+  $('#readDayInfo').textContent = `${why} 손님이 날짜를 말한 주문은 그 날짜로 들어가요.`;
+  $('#pasteDay').textContent = `이번에 읽는 주문은 ${dayLabel(cur)} 택배로 들어가요.`;
 }
 
 /* ---------- 7-1. 손님 주소 기억 ---------- */
@@ -1057,6 +1174,15 @@ const inTab = (row, tab) => {
   return row.status === 'today' && !row.exported && hasRed(row) === (tab === 'fix');
 };
 
+// 그 날짜의 '고칠 주문'(fix)이나 '다 채운 주문'(ready) 탭에 들어가는 줄인지. 어느 날짜를 보든 두 탭으로 나뉜다.
+const inDayTab = (row, day, tab) => row.status !== 'drop' && !row.exported && dayOf(row) === day && hasRed(row) === (tab === 'fix');
+// 그 날짜를 열 때 먼저 보여줄 탭: 고칠 것이 있으면 고칠 주문, 없으면 다 채운 주문. 오늘 것을 다 내보냈으면 내보냄.
+const firstTab = (day) => {
+  const rows = dayRows(day);
+  if (rows.length) return rows.some(hasRed) ? 'fix' : 'ready';
+  return day === 'today' && state.rows.some((r) => inTab(r, 'sent')) ? 'sent' : 'fix';
+};
+
 // 줄끼리 비교해야 알 수 있는 표시: 같은 번호·같은 주소가 두 번 있는지, 미리 받아 둔 주문과 같은 손님인지
 function recomputeCross() {
   // '이미 받아 둔 주문일 수 있음' 표시는 겹친다던 상대 주문이 아직 남아 있을 때만 뜻이 있다.
@@ -1071,16 +1197,18 @@ function recomputeCross() {
     r.maybeOf = ''; r.maybeNote = '';
   }
   const seen = new Map();
-  const heldish = (y) => y.source === 'held' || y.status === 'hold'; // 다른 날짜로 맡아 둔 줄이거나 거기서 올라온 줄
+  // 다른 날짜로 맡아 둔 줄이거나 거기서 올라온 줄. 마감이 지나서 이번 택배 날로 저절로 들어간 줄은 '오늘 주문'과 같게 본다.
+  const heldish = (y) => !y.byRule && (y.source === 'held' || y.status === 'hold');
   for (const r of state.rows) {
     r.dup = false;
     // 같은 대화에서 한 줄은 다른 날짜로 맡아 둔 것이고 다른 줄은 아닌데, 둘이 서로 다른 때에 읽힌 경우에 표시한다.
     // (한 번에 읽혀 나온 '오늘 것 하나, 금요일 것 하나'는 손님이 따로 주문한 것이라 표시하지 않는다)
     r.heldOverlap = r.status !== 'drop' && !r.exported && r.threadKey !== '' &&
       state.rows.some((x) => x !== r && x.threadKey === r.threadKey && x.status !== 'drop' && !x.exported && heldish(x) !== heldish(r) && x.batch !== r.batch);
-    if (r.status !== 'today') continue;
-    const k = clean(r.phone).replace(/\D/g, '') + '|' + clean(r.address).replace(/\s/g, '');
-    if (k.length < 12) continue;
+    if (r.status === 'drop') continue;
+    const who = clean(r.phone).replace(/\D/g, '') + '|' + clean(r.address).replace(/\s/g, '');
+    if (who.length < 12) continue;
+    const k = `${dayOf(r)}|${who}`; // 같은 날 나가는 것끼리만 견준다
     if (seen.has(k)) { r.dup = true; seen.get(k).dup = true; } else seen.set(k, r);
   }
 }
@@ -1114,9 +1242,11 @@ function heldEntry(r) {
 function saveHeld() {
   if (state.demo) return;
   syncHeldFromStorage(false); // 다른 창이 그사이 넣거나 지운 주문을 먼저 받아들인다 (통째로 덮어써서 지우지 않게)
-  for (const r of state.rows) if (r.status === 'hold') r.wasHeld = true;
+  // 손으로 넣었는데 아직 아무것도 안 적은 줄은 저장하지 않는다 (창을 닫으면 빈 주문이 남지 않게)
+  const blank = (r) => r.source === 'manual' && !clean(r.items) && !clean(r.name) && !clean(r.address);
+  for (const r of state.rows) if (r.status === 'hold' && !blank(r)) r.wasHeld = true;
   const list = state.rows
-    .filter((r) => !r.exported && r.status !== 'drop' && (r.source === 'held' || r.status === 'hold' || r.wasHeld))
+    .filter((r) => !r.exported && r.status !== 'drop' && !blank(r) && (r.source === 'held' || r.status === 'hold' || r.wasHeld))
     .map(heldEntry);
   let ok = store.set(STORE.held, JSON.stringify(list) + HELD_MARK);
   // 저장 공간이 모자라면 같이 적던 대화 조각을 빼고 주문만이라도 적어 본다
@@ -1327,7 +1457,9 @@ const sameCustomer = (x, r) => {
 };
 // 출고일이 같은지: 날짜가 없거나 지났으면 '오늘'로 친다. 받아 둔 줄은 지금 날짜와 처음 읽힌 날짜 둘 다와 견준다.
 const shipKey = (v) => (!clean(v) || clean(v) <= todayStr() ? 'today' : clean(v));
-const sameShip = (x, r) => shipKey(r.shipDate) === shipKey(x.shipDate) || (!!x.orig && shipKey(r.shipDate) === shipKey(String(x.orig).split('|')[2]));
+const origShip = (r) => (r.orig ? shipKey(String(r.orig).split('|')[2]) : null); // 처음 읽힌 출고일 (없으면 견주지 않는다)
+// 두 줄의 출고일이 같은지. 지금 날짜와 처음 읽힌 날짜 가운데 하나라도 맞으면 같은 것으로 본다.
+const sameShip = (x, r) => [shipKey(r.shipDate), origShip(r)].some((a) => a !== null && (a === shipKey(x.shipDate) || a === origShip(x)));
 
 // 엑셀로 내보낸 주문의 이름표를 적어 둔다. 보관해 둔 기록 파일을 다시 가져왔을 때 이미 나간 주문을 되살리지 않으려는 것이다.
 function rememberSent(rows) {
@@ -1542,16 +1674,19 @@ function renderLoaded() {
     el('div', { class: 'muted', text: `대화 ${state.threads.length}개, 문자 ${state.messages.length}건. 가장 최근 문자는 ${state.fileNewest ? fmtFull(state.fileNewest) : '알 수 없음'}.` }),
   );
   $('#cutoff').value = fmtLocalInput(state.cutoff);
+  renderReadDay();
   renderCandInfo();
 }
 
 function renderCandInfo() {
   const n = candidates().length;
   const box = $('#candInfo');
-  box.classList.toggle('bad', n === 0);
+  const allRead = n === 0 && state.readKeys.size > 0; // 이 파일을 방금 다 읽은 것인지 (처음부터 새 문자가 없던 것과 다르다)
+  box.classList.toggle('bad', n === 0 && !allRead);
   box.textContent = n
     ? `새 문자가 온 대화가 ${n}개 있어요. AI로 읽으면 주문만 골라서 표로 만들어요.`
       + (!state.demo && state.cutoff && state.cutoff.getTime() < savedCutoff() - 60000 ? ' 지난번에 읽은 문자까지 다시 읽어요. 이미 보낸 주문이 섞일 수 있으니 확인하고 내보내세요.' : '')
+    : allRead ? '이 파일의 새 문자는 다 읽었어요. 문자가 더 오면 새 백업 파일을 올려 주세요.'
     : '이 시각 뒤에 새로 온 문자가 없어요. 시각을 앞으로 당기거나 새 백업 파일을 올려 주세요.';
   $('#btnRead').disabled = n === 0 || state.reading;
 }
@@ -1615,7 +1750,7 @@ function renderChips(row, holder) {
   const parts = [origin];
   if (isFresh) parts.push(el('span', { class: 'fresh', text: '방금 읽음' }));
   // 고칠 주문 탭에서 빨간 표시가 다 사라진 줄: 탭을 바꾸면 '다 채운 주문'으로 넘어간다는 것을 알려준다
-  if (state.day === 'today' && state.tab === 'fix' && row.status === 'today' && !row.exported && !hasRed(row)) parts.push(el('span', { class: 'donemark', text: '다 채움', title: '탭을 바꾸면 다 채운 주문으로 넘어가요' }));
+  if (state.tab === 'fix' && row.status !== 'drop' && !row.exported && dayOf(row) === state.day && !hasRed(row)) parts.push(el('span', { class: 'donemark', text: '다 채움', title: '탭을 바꾸면 다 채운 주문으로 넘어가요' }));
   // 출고일을 바꿔서 지금 보는 날짜에 속하지 않게 된 줄: 바로 사라지지 않게 그 자리에 두고 어디로 갔는지 알려준다
   if (!row.exported && row.status !== 'drop' && dayOf(row) !== state.day) parts.push(el('span', { class: 'donemark', text: '옮김', title: `${dayLabel(dayOf(row))}(으)로 옮겼어요. 날짜 줄에서 누르면 보여요` }));
   holder.replaceChildren(...parts, el('div', { class: 'chips' }, chips), ...subs);
@@ -1662,8 +1797,8 @@ function renderRow(row) {
   const st = row.status === 'drop' ? (row.prevStatus || 'today') : row.status;
   const cur = st === 'hold' ? (row.shipDate || 'none') : (row.shipDate && row.shipDate < todayStr() ? row.shipDate : 'today');
   const options = [['today', '오늘']];
-  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); options.push([fmtDate(d), dayLabel(fmtDate(d))]); }
-  if (!options.some(([k]) => k === cur) && cur !== 'none') options.push([cur, dayLabel(cur)]); // 지난 날짜나 7일보다 먼 날짜
+  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); options.push([fmtDate(d), dayOption(fmtDate(d))]); }
+  if (!options.some(([k]) => k === cur) && cur !== 'none') options.push([cur, dayOption(cur)]); // 지난 날짜나 7일보다 먼 날짜
   options.push(['pick', '다른 날짜 고르기'], ['none', '날짜 미정']);
   const sel = el('select', { 'aria-label': '출고일' }, options.map(([value, text]) => el('option', { value, text })));
   sel.value = cur;
@@ -1745,13 +1880,16 @@ function renderRow(row) {
 
 // 지금 탭이 비어 있으면 줄이 있는 탭으로 옮긴다 (고칠 주문, 다 채운 주문 순으로 찾는다)
 function autoTab() {
-  if (state.rows.some((r) => inTab(r, state.tab))) return;
-  state.tab = ['fix', 'ready'].find((t) => state.rows.some((r) => inTab(r, t))) || 'fix';
+  const has = (t) => state.rows.some((r) => (t === 'fix' || t === 'ready' ? inDayTab(r, state.day, t) : inTab(r, t)));
+  if (has(state.tab)) return;
+  state.tab = ['fix', 'ready'].find(has) || 'fix';
 }
 
+const DATE_MARKS = ['check_date', 'ship_missed']; // 출고일을 사람이 고르면 본 것으로 치고 지우는 표시
 // 줄 하나의 출고일 값만 바꾼다. 저장하거나 화면을 다시 그리지는 않는다.
 function putShip(row, key) {
-  row.marks = row.marks.filter((m) => m !== 'check_date'); // 출고일을 직접 골랐으니 '출고일 확인 필요'는 지운다
+  row.marks = row.marks.filter((m) => !DATE_MARKS.includes(m)); // 출고일을 직접 골랐으니 출고일에 관한 표시는 지운다
+  row.byRule = false;
   if (key === 'today') { row.status = 'today'; row.shipDate = ''; }
   else if (key === 'none') { row.status = 'hold'; row.shipDate = ''; }
   else if (key <= todayStr()) { row.status = 'today'; row.shipDate = key; }
@@ -1802,8 +1940,8 @@ function renderBulk() {
   $('#btnBulkOpen').hidden = open || rows.length < 2;
   $('#bulk').hidden = !open;
   if (!open) return;
-  // 오늘 것은 두 탭에 나뉘어 있어서, 안 보이는 탭의 주문까지 옮겨진다는 것을 건수로 알려준다
-  const nFix = state.day === 'today' ? rows.filter(hasRed).length : 0;
+  // 두 탭에 나뉘어 있어서, 안 보이는 탭의 주문까지 옮겨진다는 것을 건수로 알려준다
+  const nFix = rows.filter(hasRed).length;
   const split = nFix && nFix < rows.length ? `(고칠 주문 ${nFix}건, 다 채운 주문 ${rows.length - nFix}건)` : '';
   const what = state.day === 'today' ? '오늘 보낼 주문' : state.day === 'none' ? '날짜 미정인 주문' : `${dayLabel(state.day)} 주문`;
   $('#bulkText').textContent = `${what} ${rows.length}건${split}을 모두`;
@@ -1819,7 +1957,7 @@ function renderBulk() {
 // 칸을 연다: 날짜 목록을 오늘 기준으로 새로 만든다 (지금 보는 날짜는 목록에서 뺀다)
 function openBulk() {
   const options = [['', '어느 날짜로?'], ['today', dayLabel('today')]];
-  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); options.push([fmtDate(d), dayLabel(fmtDate(d))]); }
+  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); options.push([fmtDate(d), dayOption(fmtDate(d))]); }
   options.push(['pick', '다른 날짜 고르기'], ['none', '날짜 미정']);
   $('#bulkTo').replaceChildren(...options.filter(([k]) => k !== state.day).map(([value, text]) => el('option', { value, text })));
   $('#bulkTo').value = '';
@@ -1838,7 +1976,7 @@ function moveAll() {
   const rows = dayRows(from);
   if (!to || !rows.length) return;
   const already = dayRows(to).length;
-  const undo = rows.map((r) => ({ row: r, status: r.status, shipDate: r.shipDate, checkDate: r.marks.includes('check_date') }));
+  const undo = rows.map((r) => ({ row: r, status: r.status, shipDate: r.shipDate, byRule: r.byRule, marks: r.marks.filter((m) => DATE_MARKS.includes(m)) }));
   const name = (k) => (k === 'today' ? '오늘' : dayLabel(k));
   const text = `${name(from)} 주문 ${rows.length}건을 ${name(to)}${to === 'none' ? '으로' : '로'} 옮겼어요.`
     + (already ? ` 원래 있던 ${already}건과 같이 보여요.` : '');
@@ -1846,9 +1984,9 @@ function moveAll() {
   state.bulkDay = '';
   saveHeld();
   recomputeCross();
-  // 옮긴 날짜를 바로 보여준다. 오늘로 옮겼으면 고칠 것이 있는 탭부터 보여준다.
+  // 옮긴 날짜를 바로 보여준다. 고칠 것이 있으면 그 탭부터 보여준다.
   state.day = to;
-  if (to === 'today') state.tab = rows.some(hasRed) ? 'fix' : 'ready';
+  state.tab = rows.some(hasRed) ? 'fix' : 'ready';
   renderRows(true); renderBar();
   state.bulk = { from, to, undo };
   $('#bulkDoneText').textContent = text;
@@ -1864,15 +2002,15 @@ function undoBulk() {
   for (const u of b.undo) {
     const r = u.row;
     if (!state.rows.includes(r) || r.exported || r.status === 'drop' || dayOf(r) !== b.to) continue;
-    r.status = u.status; r.shipDate = u.shipDate;
-    if (u.checkDate && !r.marks.includes('check_date')) r.marks.push('check_date');
+    r.status = u.status; r.shipDate = u.shipDate; r.byRule = u.byRule;
+    for (const m of u.marks) if (!r.marks.includes(m)) r.marks.push(m);
     n += 1;
   }
   saveHeld();
   raiseDueHeld(); // 옮겨 둔 사이에 원래 출고일이 됐으면 오늘로 올린다
   recomputeCross();
   state.day = b.from;
-  if (b.from === 'today') autoTab();
+  state.tab = firstTab(b.from);
   renderRows(true); renderBar();
   const left = b.undo.length - n;
   toast(n ? `${n}건을 원래 날짜로 되돌렸어요.${left ? ` 그사이 바뀐 ${left}건은 그대로 뒀어요.` : ''}` : '그사이 모두 바뀌어서 되돌릴 주문이 없어요.', !n, 6000, 'move');
@@ -1896,8 +2034,7 @@ function moveRow(row, status) {
   saveHeld();
   recomputeCross(); renderRows(); renderBar();
   if (status === 'drop') {
-    const stillOther = state.day !== 'today'; // 마지막 주문을 빼서 화면이 오늘로 돌아왔으면 '오늘'을 누르라는 말은 필요 없다
-    toast(`뺐어요. 잘못 뺐으면 ${stillOther ? '날짜 줄의 "오늘"을 누른 다음 ' : ''}"버림" 탭에서 되살릴 수 있어요.`
+    toast('뺐어요. 잘못 뺐으면 "버림" 탭에서 되살릴 수 있어요.'
       + (wasSaved ? ' 미리 받아 둔 주문은 창을 닫으면 되살릴 수 없어요.' : ''), false, wasSaved ? 8000 : 5000, 'move');
   } else {
     const now = dayOf(row);
@@ -1908,7 +2045,7 @@ function moveRow(row, status) {
 // 탭마다 몇 줄인지 숫자를 적는다
 function renderCounts() {
   for (const [id, tab] of [['#nFix', 'fix'], ['#nReady', 'ready'], ['#nDrop', 'drop'], ['#nSent', 'sent']]) {
-    const n = state.rows.filter((r) => inTab(r, tab)).length;
+    const n = state.rows.filter((r) => (tab === 'fix' || tab === 'ready' ? inDayTab(r, state.day, tab) : inTab(r, tab))).length;
     $(id).textContent = n;
     $(id).classList.toggle('zero', n === 0); // 0이면 빨간색을 끈다
   }
@@ -1927,16 +2064,16 @@ function renderDays() {
   const holder = $('#days');
   const focused = document.activeElement && holder.contains(document.activeElement) ? document.activeElement.dataset.day : null;
   holder.replaceChildren(...keys.map((k) => el('button', {
-    class: 'day' + (k === 'none' ? ' warn' : ''), type: 'button', 'data-day': k, 'aria-pressed': String(k === state.day),
-    onclick: () => { state.day = k; renderRows(true); renderBar(); },
-  }, el('span', { text: dayLabel(k) }), el('span', { class: 'n', text: live.filter((r) => dayOf(r) === k).length }))));
+    class: 'day' + (k === 'none' || (k !== 'today' && isClosed(k)) ? ' warn' : ''), type: 'button', 'data-day': k, 'aria-pressed': String(k === state.day),
+    onclick: () => { if (k !== state.day) { state.day = k; state.tab = firstTab(k); } renderRows(true); renderBar(); },
+  }, el('span', { text: k === 'today' ? dayLabel(k) : dayOption(k) }), el('span', { class: 'n', text: live.filter((r) => dayOf(r) === k).length }))));
   const pressed = holder.querySelector('[aria-pressed="true"]');
   // 자판으로 누르던 중이면 다시 그린 뒤에도 초점을 그 칸에 돌려준다
   if (focused) { const again = holder.querySelector(`[data-day="${focused}"]`) || pressed; if (again) again.focus(); }
   // 휴대폰에서는 날짜 줄이 한 줄로 옆으로 밀린다. 고른 칸이 화면 밖이면 보이게 민다.
   if (pressed && holder.scrollWidth > holder.clientWidth) holder.scrollLeft = Math.max(0, pressed.offsetLeft - (holder.clientWidth - pressed.offsetWidth) / 2);
   renderBulk();
-  // 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭을 감추고, 그 날짜의 주문을 한 표로 보여준다
+  // 오늘이 아닌 날짜를 볼 때는 '내보냄' 탭을 감추고(내보낸 주문은 오늘 화면에만 있다), 그 날짜가 며칠인지 제목을 보여준다
   $('#secReview').classList.toggle('otherday', state.day !== 'today');
   const head = $('#dayHead');
   head.hidden = state.day === 'today';
@@ -1944,7 +2081,7 @@ function renderDays() {
   else if (state.day !== 'today') {
     const d = new Date(`${state.day}T00:00:00`);
     const diff = Math.round((d - new Date(`${todayStr()}T00:00:00`)) / 86400000);
-    head.textContent = `${diff >= 180 ? `${d.getFullYear()}년 ` : ''}${fmtDayKo(d)}에 보낼 주문 ${live.filter((r) => dayOf(r) === state.day).length}건. ${diff === 1 ? '내일이에요' : `${diff}일 뒤예요`}. 그날이 되면 "오늘"에 나와요.`;
+    head.textContent = `${diff >= 180 ? `${d.getFullYear()}년 ` : ''}${fmtDayKo(d)}에 보낼 주문 ${live.filter((r) => dayOf(r) === state.day).length}건. ${isClosed(state.day) ? '택배를 안 보내는 날이에요. 출고일을 바꿔 주세요.' : `${diff === 1 ? '내일이에요' : `${diff}일 뒤예요`}. 그날이 되면 "오늘"에 나와요.`}`;
   }
 }
 
@@ -1960,12 +2097,13 @@ function renderRows(fresh) {
     const arrived = state.day !== 'none' && state.day <= todayStr(); // 보던 날짜가 오늘이 됐다
     if (!anything || arrived) { state.day = 'today'; fresh = true; autoTab(); } // 오늘로 돌아갈 때는 주문이 있는 탭을 보여준다
   }
+  if (state.day !== 'today' && state.tab === 'sent') state.tab = firstTab(state.day); // 내보낸 주문은 오늘 화면에만 있다
   const viewKey = `${state.day}|${state.tab}`;
   if (fresh || state.stayTab !== viewKey) state.stay.clear();
   state.stayTab = viewKey;
   const otherDay = state.day !== 'today';
-  const keep = otherDay || state.tab === 'fix' || state.tab === 'ready'; // 이 보기에서는 옮겨진 줄도 그 자리에 둔다
-  const inView = (r) => (otherDay ? !r.exported && r.status === 'hold' && dayOf(r) === state.day : inTab(r, state.tab));
+  const keep = state.tab === 'fix' || state.tab === 'ready'; // 주문을 보는 탭에서는 옮겨진 줄도 그 자리에 둔다
+  const inView = (r) => (keep ? inDayTab(r, state.day, state.tab) : inTab(r, state.tab));
   // 밀린 주문이 맨 위, 그다음은 나중에 읽은 묶음이 위로 오게 한다
   const list = state.rows
     .filter((r) => inView(r) || (keep && r.status !== 'drop' && !r.exported && state.stay.has(r.id)))
@@ -1990,7 +2128,8 @@ function renderRows(fresh) {
   });
   body.replaceChildren(...nodes);
   $('#rowsEmpty').hidden = list.length > 0;
-  $('#rowsEmpty').textContent = otherDay ? '이 날짜에는 주문이 없어요.'
+  $('#rowsEmpty').textContent = otherDay ? (!keep ? '이 탭에는 주문이 없어요.' : !dayRows(state.day).length ? '이 날짜에는 주문이 없어요.'
+    : state.tab === 'fix' ? '고칠 주문이 없어요. 다 채운 주문을 한 번 훑어봐 주세요.' : '다 채운 주문이 아직 없어요.')
     : !state.rows.some((r) => r.status === 'today' && !r.exported) ? '오늘 보낼 주문이 없어요.'
     : state.tab === 'fix' ? '고칠 주문이 없어요. 다 채운 주문을 한 번 훑어보고 내보내면 돼요.' : '이 탭에는 주문이 없어요.';
   body.querySelectorAll('textarea').forEach(autoGrow);
@@ -2018,8 +2157,9 @@ function renderBar() {
   if (state.day === 'none') { $('#barCount').textContent = '날짜 미정인 주문은 출고일을 정해야 내보낼 수 있어요.'; $('#btnExport').disabled = true; }
   else if (state.day !== 'today') {
     // 그 날짜에 남은 주문이 없고 '옮김'으로 남은 줄만 보이는 중이면, 그 줄이 그날 나가는 것처럼 말하지 않는다
-    const left = state.rows.some((r) => !r.exported && r.status === 'hold' && dayOf(r) === state.day);
-    $('#barCount').textContent = left ? `이 날짜의 주문은 ${dayLabel(state.day)}에 내보내요. 먼저 보내려면 출고일을 오늘로 바꾸세요.`
+    const left = dayRows(state.day);
+    const nRed = left.filter(hasRed).length;
+    $('#barCount').textContent = left.length ? `${dayLabel(state.day)} 출고 ${left.length}건, 박스 ${left.reduce((sum, r) => sum + (Number(r.boxes) || 1), 0)}개${nRed ? `, 고칠 주문 ${nRed}개` : ''}. 엑셀은 그날 내보내요.`
       : '이 날짜에 남은 주문이 없어요. 옮긴 주문은 날짜 줄에서 그 날짜를 누르면 보여요.';
     $('#btnExport').disabled = true;
   }
@@ -2067,8 +2207,11 @@ async function retryFailed(f) {
 function addManualRow(thread) {
   const row = newRow({ threadKey: thread ? thread.key : '', custKey: custKeyOf(thread), phone: thread && isValidPhone(thread.phone) ? formatPhone(thread.phone) : '' });
   applyMemory(row);
+  // 읽은 대화에서 넣는 줄은 이번 택배 날로, '줄 추가'로 넣는 줄은 보고 있는 날짜로 들어간다
+  const day = !thread ? state.day : state.demo ? 'today' : readTarget();
+  if (day !== 'today') { row.status = 'hold'; row.shipDate = day === 'none' ? '' : day; }
   state.rows.push(row);
-  state.day = 'today'; // 손으로 넣는 줄은 오늘 보낼 주문에서 시작한다
+  state.day = day;
   state.tab = 'fix';
   showReview();
   const tr = document.querySelector(`#rows tr[data-id="${row.id}"]`);
@@ -2222,6 +2365,7 @@ function exportExcel() {
 // 새 파일을 올리면 이전에 읽은 내용은 비우고 다른 날짜에 보낼 주문만 남긴다
 function resetSession() {
   clearBulk(); // 줄이 새로 만들어지므로 '한꺼번에 옮기기'를 되돌릴 수 없다
+  state.readDay = ''; // 직접 골라 둔 '보낼 날'도 다시 저절로 잡게 한다
   const wasDemo = state.demo;
   const pastedRows = state.rows.filter((r) => /^(paste|shot)-/.test(String(r.threadKey)) && !r.exported);
   // 여기서 화면에서 비워지는 '끝내지 못한 일': 내보내지 않은 오늘 주문(백업에서 읽은 것), 읽지 못한 대화, 아직 안 읽은 대화.
@@ -2420,6 +2564,7 @@ function loadDemo() {
   state.rows = [];
   state.threads = [];
   state.demo = true;
+  state.target = 'today'; state.todayOpen = true; // 예시는 마감 규칙과 상관없이 오늘 주문으로 보여준다
   const base = new Date(); base.setHours(9, 0, 0, 0);
   const at = (dayOffset, h, mi) => { const d = new Date(base); d.setDate(d.getDate() + dayOffset); d.setHours(h, mi, 0, 0); return d; };
   const msg = (phone, dir, dt, body) => ({ dir, dt, phone, dual: true, body, mms: false, isNew: false });
@@ -2475,6 +2620,8 @@ function openSettings() {
   if (![...sel.options].some((o) => o.value === model)) sel.append(el('option', { value: model, text: model }));
   sel.value = model;
   $('#setProducts').value = store.get(STORE.products);
+  const rule = closeRule();
+  $('#setClose').value = rule.time; $('#setSat').checked = rule.sat; $('#setSun').checked = rule.sun; $('#setHol').checked = rule.hol;
   $('#testStatus').textContent = '';
   $('#dlgSettings').showModal();
 }
@@ -2490,6 +2637,11 @@ function saveSettings() {
   // 관리자가 정한 항목은 기기에 따로 저장하지 않는다
   if (!config.model) store.set(STORE.model, $('#setModel').value);
   if (config.products == null) store.set(STORE.products, $('#setProducts').value);
+  // 택배 마감: 관리 설정과 같으면 따로 적지 않는다. 그래야 나중에 관리 설정이 바뀌면 그대로 따라간다.
+  const mine = { time: isTime($('#setClose').value) ? $('#setClose').value : '', sat: $('#setSat').checked, sun: $('#setSun').checked, hol: $('#setHol').checked };
+  if (JSON.stringify(mine) === JSON.stringify(adminRule())) store.del(STORE.close); else store.setJSON(STORE.close, mine);
+  renderReadDay();
+  if (!$('#secReview').hidden) { renderRows(); renderBar(); } // 날짜 옆의 '휴무' 글자를 새 규칙에 맞춘다
   return ok;
 }
 
@@ -2525,7 +2677,16 @@ async function takeFiles(fileList) {
 
 function init() {
   $('#ver').textContent = APP_VERSION;
-  configReady = loadConfig().then(() => { $('#modelNow').textContent = modelName(currentModel()) + (config.model ? ', 관리자가 정함' : ''); });
+  configReady = loadConfig().then(() => {
+    $('#modelNow').textContent = modelName(currentModel()) + (config.model ? ', 관리자가 정함' : '');
+    renderReadDay();
+    // 마감이 지난 뒤나 쉬는 날에 열었는데 오늘 보낼 것이 없으면, 다음 택배 날의 주문을 먼저 보여준다
+    const next = autoShipDay();
+    if (state.touched || $('#secReview').hidden) return;
+    if (state.day === 'today' && next !== 'today' && !dayRows('today').length && dayRows(next).length) { state.day = next; state.tab = firstTab(next); }
+    renderRows(true); renderBar();
+  });
+  renderReadDay();
   loadHeld();
   setStep(1);
 
@@ -2541,7 +2702,7 @@ function init() {
   });
   // 화면을 앞에 띄워 둔 채 자정을 넘기는 경우: 20초마다 날짜가 바뀌었는지 본다
   state.todayKey = todayStr();
-  setInterval(checkDay, 20000);
+  setInterval(() => { checkDay(); if (!state.reading) renderReadDay(); }, 20000); // 마감 시각을 넘기면 '보낼 날'도 다음 택배 날로 바꾼다
   // 같은 브라우저의 다른 창이 받아 둔 주문을 저장했으면 이 창에도 바로 맞춘다
   window.addEventListener('storage', (e) => {
     if (e.key !== STORE.held) return;
@@ -2582,6 +2743,13 @@ function init() {
     state.cutoff = d; markNew(); renderCandInfo();
   });
   $('#dualOnly').addEventListener('change', renderCandInfo);
+  // 이번에 읽는 주문을 보낼 날: 저절로 잡힌 날을 다시 고르면 저절로 잡는 쪽으로 돌아간다
+  $('#readDay').addEventListener('change', (e) => {
+    state.readDay = e.target.value === autoShipDay() ? '' : e.target.value;
+    state.readDayOn = todayStr();
+    renderReadDay();
+    if (state.rows.some((r) => r.source === 'ai' && !r.exported && r.status !== 'drop')) toast('다음에 읽는 주문부터 이 날로 들어가요. 이미 읽은 주문은 날짜 줄 아래의 "한꺼번에 옮기기"로 옮겨 주세요.', false, 9000);
+  });
 
   // AI로 읽기: 키가 없으면 설정부터 연다
   $('#btnRead').addEventListener('click', () => {
@@ -2695,7 +2863,7 @@ function init() {
   });
 
   // 붙여넣기, 예시, 원문 창
-  $('#btnPaste').addEventListener('click', () => { $('#dlgPaste').showModal(); renderPending(); });
+  $('#btnPaste').addEventListener('click', () => { renderReadDay(); $('#dlgPaste').showModal(); renderPending(); });
   $('#btnPasteClose').addEventListener('click', () => $('#dlgPaste').close());
   $('#btnPasteRead').addEventListener('click', readPasted);
   // 캡처 사진 고르기, 창에 끌어다 놓기, 복사한 사진 붙여넣기
@@ -2707,7 +2875,7 @@ function init() {
     if (!state.cutoff) state.cutoff = new Date(Date.now() - 1000);
     readShots('');
   });
-  $('#btnPendingOpen').addEventListener('click', () => { $('#dlgPaste').showModal(); renderPending(); });
+  $('#btnPendingOpen').addEventListener('click', () => { renderReadDay(); $('#dlgPaste').showModal(); renderPending(); });
   $('#dlgPaste').addEventListener('drop', (e) => { e.preventDefault(); addShots(e.dataTransfer.files); });
   $('#dlgPaste').addEventListener('paste', (e) => {
     const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));

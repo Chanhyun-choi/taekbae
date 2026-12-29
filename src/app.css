@@ -262,8 +262,13 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 .bulk span { font-weight: 700; }
 .bulk select, .bulk input { min-height: 40px; padding: 6px 10px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; }
 #bulkDone { margin: 0 0 14px; }
-/* 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭 줄을 감춘다 */
-#secReview.otherday .tabs { display: none; }
+/* 오늘이 아닌 날짜를 볼 때는 '내보냄' 탭을 감춘다 (내보낸 주문은 오늘 화면에만 있다) */
+#secReview.otherday #tabSent { display: none; }
+/* 설정 창의 택배 마감: 안 보내는 날을 한 줄에 늘어놓는다 */
+.field input[type="time"] { width: 100%; max-width: 200px; padding: 9px 12px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; }
+.closed { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; margin: 8px 0 2px; }
+.field .closed label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; cursor: pointer; }
+.closed input { width: 18px; height: 18px; accent-color: var(--sea); }
 .c-ship .late { margin-top: 4px; font-size: 12.5px; font-weight: 700; color: var(--red); }
 
 /* 휴대폰: 날짜가 많아도 날짜 줄이 한 줄만 차지하게 하고, 넘치는 칸은 옆으로 밀어서 본다 */
@@ -278,5 +283,5 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 }
 @media (min-width: 861px) and (max-width: 1300px) {
   .review { grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; }
-  .c-items { min-width: 136px; } .c-name { min-width: 94px; } .c-phone { min-width: 132px; } .c-addr { min-width: 160px; } .c-box { min-width: 58px; }
+  .c-items { min-width: 130px; } .c-name { min-width: 94px; } .c-phone { min-width: 138px; } .c-addr { min-width: 160px; } .c-box { min-width: 58px; }
 }
