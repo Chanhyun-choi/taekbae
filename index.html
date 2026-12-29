@@ -264,6 +264,11 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 .day[aria-pressed="true"] .n { background: #fff; color: var(--ink); }
 .dayhint { margin: 0 0 14px; font-size: 13.5px; }
 #dayHead { margin: 0 0 10px; font-size: 16px; }
+/* 출고일 한꺼번에 옮기기: 날짜 줄 바로 아래에 한 줄로 열린다 */
+.bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--paper); }
+.bulk span { font-weight: 700; }
+.bulk select, .bulk input { min-height: 40px; padding: 6px 10px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; }
+#bulkDone { margin: 0 0 14px; }
 /* 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭 줄을 감춘다 */
 #secReview.otherday .tabs { display: none; }
 .c-ship .late { margin-top: 4px; font-size: 12.5px; font-weight: 700; color: var(--red); }
@@ -363,7 +368,21 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
     </div>
     <!-- 날짜 줄: 오늘, 주문이 있는 다른 출고일들, 날짜 미정. 누르면 그날 보낼 주문이 보인다 -->
     <div class="days" id="days" role="group" aria-label="출고일"></div>
-    <p class="muted dayhint">날짜를 누르면 그날 보낼 주문이 보여요. 주문의 출고일을 바꾸면 그 날짜로 옮겨가요.</p>
+    <p class="muted dayhint">날짜를 누르면 그날 보낼 주문이 보여요. 주문의 출고일을 바꾸면 그 날짜로 옮겨가요. <button class="linkbtn" id="btnBulkOpen" type="button" hidden>한꺼번에 옮기기</button></p>
+    <!-- 한꺼번에 옮기기: 보고 있는 날짜의 주문을 모두 다른 출고일로 옮긴다. 위의 글자 단추를 눌러야 나온다 -->
+    <div class="bulk" id="bulk" hidden>
+      <span id="bulkText"></span>
+      <select id="bulkTo" aria-label="옮길 출고일"></select>
+      <input type="date" id="bulkDate" aria-label="옮길 날짜" hidden>
+      <button class="btn small" id="btnBulk" type="button" disabled>옮기기</button>
+      <button class="btn ghost small" id="btnBulkCancel" type="button">그만두기</button>
+    </div>
+    <!-- 한꺼번에 옮긴 뒤의 안내: 잘못 옮겼으면 여기서 바로 되돌린다 -->
+    <div class="notice pending" id="bulkDone" role="status" hidden>
+      <span id="bulkDoneText"></span>
+      <button class="btn small" id="btnBulkUndo" type="button">되돌리기</button>
+      <button class="btn ghost small" id="btnBulkOk" type="button">닫기</button>
+    </div>
     <h3 id="dayHead" hidden></h3>
     <div class="tabs" role="tablist">
       <!-- 오늘 출고할 주문은 두 탭으로 나뉜다: 손봐야 하는 것과 다 채워진 것 -->
@@ -404,7 +423,7 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
   </section>
   </div>
 
-  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.14-1</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
+  <p class="muted" style="font-size:12.5px;margin-top:28px">버전 <span id="ver">12.29-1</span>, 읽는 모델 <span id="modelNow">확인 중</span></p>
 </main>
 
 <!-- 4단계: 아래 고정 막대 -->
@@ -577,7 +596,7 @@ const STORE = {
   sent: 'tb_sent',          // 엑셀로 내보낸 주문의 이름표 (보관해 둔 기록 파일을 다시 가져와도 또 넣지 않게)
   book: 'tb_book',          // 손님별로 기억해 둔 최근 주소 (엑셀을 내보낼 때 쌓인다)
 };
-const APP_VERSION = '12.14-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
+const APP_VERSION = '12.29-1'; // 화면 맨 아래에 보이는 버전. 고칠 때마다 올린다.
 const DEFAULT_MODEL = 'claude-sonnet-5-5'; // 관리 설정 파일을 못 읽었을 때 쓰는 기본 모델
 const MODEL_NAMES = { 'claude-sonnet-5-5': '소넷 (더 꼼꼼함)', 'claude-haiku-5-5': '하이쿠 (빠르고 저렴함)' };
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -604,6 +623,9 @@ const state = {
   fileNewest: null, // 파일 안에서 가장 최근 문자의 시각
   tab: 'fix',       // 지금 보고 있는 탭: fix(고칠 주문) / ready(다 채운 주문) / drop(버림)
   day: 'today',     // 날짜 줄에서 고른 날: today(오늘 보낼 주문) / none(날짜 미정) / '2026-12-14' 같은 출고일
+  bulkDay: '',      // '한꺼번에 옮기기' 칸을 열어 둔 날짜. 비어 있으면 닫혀 있다
+  bulkMade: '',     // 그 칸의 날짜 목록을 만든 날 (자정을 넘기면 목록이 틀려지니 닫는다)
+  bulk: null,       // 방금 한꺼번에 옮긴 것: 어디서 어디로 옮겼는지와, 되돌릴 원래 값들
   heldSeen: new Set(), // 이 창이 마지막으로 본 저장소에 들어 있던 주문의 이름표 (다른 창이 넣거나 지운 것을 가리는 데 쓴다)
   todayKey: '',     // 화면이 알고 있는 오늘 날짜. 열어 둔 채 날짜가 바뀌었는지 보는 데 쓴다
   saveWarned: false, // 저장 공간이 가득 찼다는 알림을 이미 띄웠는지
@@ -1231,7 +1253,18 @@ async function runAI(threads) {
   // 어제와 오늘 엑셀로 내보낸 주문들 (붙여넣기로 받아 내보낸 주문이 백업에서 또 읽히는 경우를 가린다)
   const since = new Date(); since.setDate(since.getDate() - 1);
   const sentList = store.getJSON(STORE.sent, []);
-  const recent = (Array.isArray(sentList) ? sentList : []).filter((x) => x && (x.p || x.a) && x.d >= fmtDate(since));
+  const sentAll = (Array.isArray(sentList) ? sentList : []).filter((x) => x && x.d && (x.p || x.a));
+  // 내보낸 지 이틀이 넘은 주문은, 이번에 읽은 문자가 그 주문을 내보내기 전에 온 것일 때만 견준다.
+  // 시각을 앞으로 당기거나 기억을 지우고 다시 읽으면, 이미 보낸 주문이 새 주문처럼 올라오기 때문이다.
+  // (내보낸 시각을 안 적던 예전 기록은 그날 낮 12시에 내보낸 것으로 친다)
+  const sentAt = (x) => Number(x.t) || new Date(`${x.d}T12:00:00`).getTime();
+  const sinceDay = fmtDate(since);
+  const sentBefore = (r) => {
+    const p = digitsOf(r.phone).length >= 9 ? hashOf(digitsOf(r.phone)) : null;     // 번호가 같은지
+    const a = addrKey(r.address).length >= 8 ? hashOf(addrKey(r.address)) : null;   // 주소가 같은지
+    return sentAll.some((x) => ((p !== null && x.p === p) || (a !== null && x.a === a))
+      && (x.d >= sinceDay || (r.firstNew > 0 && r.firstNew < sentAt(x))) && likeItems(x.i, r.items));
+  };
   let nSent = 0;
   const kept = state.rows.filter((x) => !fresh.includes(x) && !x.exported && x.status !== 'drop' && (x.source === 'held' || x.status === 'hold' || x.wasHeld));
   const used = new Set();
@@ -1258,8 +1291,8 @@ async function runAI(threads) {
       r.maybeOf = ensureUid(like); // 어느 주문과 겹치는지 적어 둔다. 그 주문이 빠지거나 나가면 표시도 따라 풀린다.
       r.maybeNote = `${dayLabel(dayOf(like))} ${clean(like.name)} ${clean(like.items).slice(0, 18)}`.replace(/\s+/g, ' ').trim();
       nMaybe += 1;
-    } else if (recent.some((x) => likeItems(x.i, r.items) && ((digitsOf(r.phone).length >= 9 && x.p === hashOf(digitsOf(r.phone))) || (addrKey(r.address).length >= 8 && x.a === hashOf(addrKey(r.address)))))) {
-      // 어제나 오늘 이미 엑셀로 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
+    } else if (sentBefore(r)) {
+      // 이미 엑셀로 내보낸 주문과 번호나 주소가 같고 품목이 비슷하다
       r.marks.push('maybe_sent');
       nSent += 1;
     }
@@ -1336,6 +1369,7 @@ function newRow(extra) {
     shipDate: '', shipNote: '', nickname: '', reason: '',
     marks: [], status: 'today', exported: false, dup: false, heldOverlap: false, snap: null,
     maybeNote: '', maybeOf: '', // 같은 주문일 수 있다고 본 받아 둔 주문이 어느 것인지: 보여줄 글과 그 주문의 이름표
+    firstNew: 0, // 이 주문을 읽은 새 문자 가운데 가장 먼저 온 것의 시각 (이미 보낸 주문을 다시 읽은 것인지 가리는 데 쓴다)
     orig: '', seenUpTo: 0, // 처음 읽힌 그대로의 값과, 읽을 때 그 대화의 마지막 문자 시각 (같은 문자를 다시 읽었는지 가리는 데 쓴다)
     uid: '', // 저장될 때 붙는 이름표. 파일로 옮겼다가 다시 가져와도 같은 주문인지 알아본다
   }, extra || {});
@@ -1357,17 +1391,19 @@ function rowFromAI(thread, o) {
   if (phone) row.phone = formatPhone(phone);
   else if (isValidPhone(thread.phone)) { row.phone = formatPhone(thread.phone); row.marks.push('phone_from_sender'); }
   // 출고일이 지정된 주문: 날짜가 오늘보다 뒤면 그날까지 맡아 둔다 (코드 안에서는 이 상태를 hold라고 부른다)
-  const sd = clean(o.ship_date);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(sd)) {
+  const sd = fixYear(clean(o.ship_date));
+  if (isDay(sd)) {
     row.shipDate = sd;
     row.marks.push('ship_date');
     if (sd > todayStr()) row.status = 'hold';
-  } else if (row.shipNote && !row.marks.includes('check_date')) {
-    row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다
+  } else if ((sd || row.shipNote) && !row.marks.includes('check_date')) {
+    row.marks.push('check_date'); // 손님이 날짜 얘기를 했는데 출고일을 정하지 못했다 (달력에 없는 날짜를 적은 경우도 같다)
   }
   // 처음 읽힌 그대로의 값을 적어 둔다. 사람이 주소나 출고일을 고친 뒤에도, 같은 문자를 다시 읽으면 같은 주문인지 알아볼 수 있다.
   row.orig = origOf(row);
   row.seenUpTo = Math.max(0, ...(thread.msgs || []).map((m) => (m.dt ? m.dt.getTime() : 0)));
+  const newAt = (thread.msgs || []).filter((m) => m.isNew && m.dt).map((m) => m.dt.getTime());
+  row.firstNew = newAt.length ? Math.min(...newAt) : 0;
   applyMemory(row);
   return row;
 }
@@ -1824,6 +1860,22 @@ const origOf = (r) => [clean(r.phone).replace(/\D/g, ''), clean(r.address).repla
 // 2026-12-14 같은 모양이고 실제로 있는 날짜인지
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(new Date(`${v}T00:00:00`).getTime()) && fmtDate(new Date(`${v}T00:00:00`)) === v; // 2월 31일 같은 없는 날짜도 거른다
 // 견주기에 쓰는 도우미들
+// 연말에 한 해씩 어긋난 연도를 바로잡는다. 손님은 "1월 5일"처럼 연도 없이 말해서 AI가 연도를 잘못 적을 수 있다.
+// 올해로 잘못 적힌 1월 날짜는 이미 지난 날짜가 돼서 오늘 보낼 주문에 섞인다. 반년 넘게 지난 날짜는 한 해 뒤로 읽는다.
+// 거꾸로 내년으로 잘못 적힌 12월 31일은 1년 뒤로 숨어서 빠진다. 1년 넘게 남은 날짜는 한 해 앞으로 읽는다.
+function fixYear(day) {
+  if (!isDay(day)) return day;
+  const half = new Date(); half.setDate(half.getDate() - 180);
+  const d = new Date(`${day}T00:00:00`);
+  for (let i = 0; i < 3 && d < half; i++) d.setFullYear(d.getFullYear() + 1);
+  const today = new Date(`${todayStr()}T00:00:00`);
+  for (let i = 0; i < 3; i++) {
+    const back = new Date(d); back.setFullYear(back.getFullYear() - 1);
+    if (back < today) break;
+    d.setTime(back.getTime());
+  }
+  return fmtDate(d);
+}
 const digitsOf = (v) => clean(v).replace(/\D/g, '');
 const squash = (v) => clean(v).replace(/\s/g, '');
 const hashOf = (text) => { let h = 5381; for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0; return h.toString(36); };
@@ -1859,7 +1911,7 @@ const sameShip = (x, r) => shipKey(r.shipDate) === shipKey(x.shipDate) || (!!x.o
 function rememberSent(rows) {
   if (state.demo) return;
   const limit = new Date(); limit.setDate(limit.getDate() - 120); // 이름표는 넉 달 동안 둔다
-  const near = new Date(); near.setDate(near.getDate() - 3);      // 번호·주소 표는 사흘만 둔다
+  const near = new Date(); near.setDate(near.getDate() - 30);     // 번호·주소 표는 한 달 둔다 (지난 문자를 다시 읽었을 때 알아보려고)
   const old = store.getJSON(STORE.sent, []);
   const list = [];
   for (const x of (Array.isArray(old) ? old : [])) {
@@ -1868,7 +1920,7 @@ function rememberSent(rows) {
     else if (x.u && x.d >= fmtDate(limit)) list.push({ u: x.u, d: x.d });
   }
   // 번호와 주소는 그대로 적지 않고 섞은 글자로 적는다. 번호만 같거나 주소만 같아도 알아볼 수 있게 따로 적는다.
-  for (const r of rows) list.push({ u: r.uid || '', d: todayStr(), p: hashOf(digitsOf(r.phone)), a: hashOf(addrKey(r.address)), i: itemWords(r.items).slice(0, 40) });
+  for (const r of rows) list.push({ u: r.uid || '', d: todayStr(), t: Date.now(), p: hashOf(digitsOf(r.phone)), a: hashOf(addrKey(r.address)), i: itemWords(r.items).slice(0, 40) });
   if (!store.setJSON(STORE.sent, list.slice(-3000))) warnMeta();
 }
 
@@ -1892,14 +1944,29 @@ function maybeRememberCutoff() {
   if (state.failed.length || state.saveFailed || state.unsavedDropped) return false;
   if (candidates().some((t) => !state.readKeys.has(t.key))) return false;
   if (state.rows.some((r) => r.source === 'ai' && r.status === 'today' && !r.exported && !r.wasHeld)) return false;
-  if ((Number(store.get(STORE.cutoff, '')) || 0) >= state.fileNewest.getTime()) return false; // 이미 넘어가 있다
+  if (savedCutoff() >= state.fileNewest.getTime()) return false; // 이미 넘어가 있다
   return rememberCutoff();
+}
+
+// 폰과 PC의 시계가 조금 다를 수 있어서, 지금보다 10분까지 뒤인 시각은 앞날로 치지 않는다.
+const CLOCK_SLACK = 10 * 60000;
+// 기억해 둔 시각. 지금보다 앞날로 적혀 있으면 잘못 기억한 것이라 없는 것으로 친다 (그대로 믿으면 그날까지 새 주문이 하나도 안 읽힌다).
+const savedCutoff = () => { const v = Number(store.get(STORE.cutoff, '')) || 0; return v > Date.now() + CLOCK_SLACK ? 0 : v; };
+// 기억해 둔 시각이 없을 때 쓰는 처음 값: 파일에서 가장 최근 문자의 전날 낮 12시.
+// 마지막으로 엑셀을 내보낸 지 며칠 지났으면 그 내보낸 날의 전날 낮 12시로 더 당긴다 (주말에 온 주문이 말없이 빠지지 않게).
+function firstCutoff() {
+  const d = new Date(state.fileNewest);
+  const list = store.getJSON(STORE.sent, []);
+  const last = (Array.isArray(list) ? list : []).map((x) => (x && isDay(x.d) ? x.d : '')).sort().pop() || '';
+  if (last && last < fmtDate(d)) d.setTime(new Date(`${last}T00:00:00`).getTime());
+  d.setDate(d.getDate() - 1); d.setHours(12, 0, 0, 0);
+  return d;
 }
 
 // 어디까지 읽었는지 기억한다. 예전 백업을 올렸더라도 이미 기억한 시각보다 앞으로는 가지 않는다.
 function rememberCutoff() {
   if (state.demo || !state.fileNewest) return false;
-  const next = Math.max(Number(store.get(STORE.cutoff, '')) || 0, state.fileNewest.getTime());
+  const next = Math.max(savedCutoff(), state.fileNewest.getTime());
   const ok = store.set(STORE.cutoff, String(next));
   if (!ok) warnMeta();
   // 화면의 기준 시각도 같이 옮긴다. 같은 화면에서 같은 문자를 다시 읽어 두 번 나가는 일을 막는다.
@@ -2062,6 +2129,7 @@ function renderCandInfo() {
   box.classList.toggle('bad', n === 0);
   box.textContent = n
     ? `새 문자가 온 대화가 ${n}개 있어요. AI로 읽으면 주문만 골라서 표로 만들어요.`
+      + (!state.demo && state.cutoff && state.cutoff.getTime() < savedCutoff() - 60000 ? ' 지난번에 읽은 문자까지 다시 읽어요. 이미 보낸 주문이 섞일 수 있으니 확인하고 내보내세요.' : '')
     : '이 시각 뒤에 새로 온 문자가 없어요. 시각을 앞으로 당기거나 새 백업 파일을 올려 주세요.';
   $('#btnRead').disabled = n === 0 || state.reading;
 }
@@ -2259,19 +2327,24 @@ function autoTab() {
   state.tab = ['fix', 'ready'].find((t) => state.rows.some((r) => inTab(r, t))) || 'fix';
 }
 
+// 줄 하나의 출고일 값만 바꾼다. 저장하거나 화면을 다시 그리지는 않는다.
+function putShip(row, key) {
+  row.marks = row.marks.filter((m) => m !== 'check_date'); // 출고일을 직접 골랐으니 '출고일 확인 필요'는 지운다
+  if (key === 'today') { row.status = 'today'; row.shipDate = ''; }
+  else if (key === 'none') { row.status = 'hold'; row.shipDate = ''; }
+  else if (key <= todayStr()) { row.status = 'today'; row.shipDate = key; }
+  else { row.status = 'hold'; row.shipDate = key; }
+}
+
 // 줄의 출고일을 바꾼다. key는 today(오늘), none(날짜 미정), 또는 날짜.
 // 오늘이거나 지난 날짜를 고르면 오늘 보낼 주문이 되고, 뒤의 날짜를 고르면 그날까지 맡아 둔다.
 function setShip(row, key) {
   if (key !== 'today' && key !== 'none' && !isDay(key)) return; // 날짜 모양이 아니면 아무것도 바꾸지 않는다
   if (key === todayStr()) key = 'today'; // 달력에서 오늘 날짜를 고른 것은 '오늘'을 고른 것과 같다
   const was = dayOf(row);
-  row.marks = row.marks.filter((m) => m !== 'check_date'); // 출고일을 직접 골랐으니 '출고일 확인 필요'는 지운다
   const active = document.activeElement;
   const hadFocus = !!(active && active.matches && active.matches('.c-ship select')); // 자판으로 고르던 중이면 다시 그린 뒤에도 초점을 돌려준다
-  if (key === 'today') { row.status = 'today'; row.shipDate = ''; }
-  else if (key === 'none') { row.status = 'hold'; row.shipDate = ''; }
-  else if (key <= todayStr()) { row.status = 'today'; row.shipDate = key; }
-  else { row.status = 'hold'; row.shipDate = key; }
+  putShip(row, key);
   saveHeld();
   recomputeCross(); renderRows(); renderBar();
   if (hadFocus) { const again = document.querySelector(`#rows tr[data-id="${row.id}"] .c-ship select`); if (again) again.focus(); }
@@ -2280,6 +2353,113 @@ function setShip(row, key) {
   toast(now === 'today' ? '오늘 보낼 주문으로 옮겼어요.'
     : now === 'none' ? '날짜 미정으로 옮겼어요. 날짜 줄의 "날짜 미정"을 누르면 보여요.'
     : `${dayLabel(now)}에 보낼 주문으로 옮겼어요. 날짜 줄에서 그 날짜를 누르면 보여요.`, false, 4500, 'move');
+}
+
+/* ---------- 출고일 한꺼번에 옮기기 ---------- */
+
+// 그 날짜에 보낼 주문들 (뺀 것과 이미 내보낸 것은 세지 않는다)
+const dayRows = (day) => state.rows.filter((r) => r.status !== 'drop' && !r.exported && dayOf(r) === day);
+
+// 고른 날짜를 돌려준다. 아직 안 골랐거나 쓸 수 없는 날짜면 빈 글자.
+function bulkTarget() {
+  let key = $('#bulkTo').value;
+  if (key === 'pick') {
+    const v = $('#bulkDate').value;
+    const last = new Date(); last.setFullYear(last.getFullYear() + 1);
+    key = !isDay(v) || v < todayStr() || v > fmtDate(last) ? '' : v === todayStr() ? 'today' : v;
+  }
+  return key === state.day ? '' : key;
+}
+
+// 지금 보는 날짜에 맞게 '한꺼번에 옮기기' 단추와 칸을 고친다.
+// 주문이 한 건뿐이면 그 줄의 출고일 칸에서 바꾸면 되니 단추를 감춘다. 다른 날짜를 보거나 자정을 넘기면 열어 둔 칸은 닫는다.
+function renderBulk() {
+  const rows = dayRows(state.day);
+  if (rows.length < 2 || state.bulkDay !== state.day || state.bulkMade !== todayStr()) state.bulkDay = '';
+  const open = !!state.bulkDay;
+  $('#btnBulkOpen').hidden = open || rows.length < 2;
+  $('#bulk').hidden = !open;
+  if (!open) return;
+  // 오늘 것은 두 탭에 나뉘어 있어서, 안 보이는 탭의 주문까지 옮겨진다는 것을 건수로 알려준다
+  const nFix = state.day === 'today' ? rows.filter(hasRed).length : 0;
+  const split = nFix && nFix < rows.length ? `(고칠 주문 ${nFix}건, 다 채운 주문 ${rows.length - nFix}건)` : '';
+  const what = state.day === 'today' ? '오늘 보낼 주문' : state.day === 'none' ? '날짜 미정인 주문' : `${dayLabel(state.day)} 주문`;
+  $('#bulkText').textContent = `${what} ${rows.length}건${split}을 모두`;
+  $('#bulkDate').hidden = $('#bulkTo').value !== 'pick';
+  const to = bulkTarget();
+  const btn = $('#btnBulk');
+  btn.disabled = !to;
+  // 단추에 어디로 가는지 적어 둔다. 달력에서 못 쓰는 날짜를 골랐으면 왜 안 되는지 적는다.
+  btn.textContent = to ? `${dayLabel(to)}${to === 'none' ? '으로' : '로'} 옮기기`
+    : $('#bulkTo').value === 'pick' && $('#bulkDate').value ? '이 날짜로는 못 옮겨요' : '옮기기';
+}
+
+// 칸을 연다: 날짜 목록을 오늘 기준으로 새로 만든다 (지금 보는 날짜는 목록에서 뺀다)
+function openBulk() {
+  const options = [['', '어느 날짜로?'], ['today', dayLabel('today')]];
+  for (let i = 1; i <= 7; i++) { const d = new Date(); d.setDate(d.getDate() + i); options.push([fmtDate(d), dayLabel(fmtDate(d))]); }
+  options.push(['pick', '다른 날짜 고르기'], ['none', '날짜 미정']);
+  $('#bulkTo').replaceChildren(...options.filter(([k]) => k !== state.day).map(([value, text]) => el('option', { value, text })));
+  $('#bulkTo').value = '';
+  const last = new Date(); last.setFullYear(last.getFullYear() + 1);
+  const date = $('#bulkDate');
+  date.min = todayStr(); date.max = fmtDate(last); date.value = '';
+  state.bulkDay = state.day; state.bulkMade = todayStr();
+  renderBulk();
+  $('#bulkTo').focus();
+}
+
+// 보고 있는 날짜의 주문을 모두 고른 날짜로 옮긴다. 되돌릴 수 있게 원래 값을 적어 둔다.
+function moveAll() {
+  const from = state.day;
+  const to = bulkTarget();
+  const rows = dayRows(from);
+  if (!to || !rows.length) return;
+  const already = dayRows(to).length;
+  const undo = rows.map((r) => ({ row: r, status: r.status, shipDate: r.shipDate, checkDate: r.marks.includes('check_date') }));
+  const name = (k) => (k === 'today' ? '오늘' : dayLabel(k));
+  const text = `${name(from)} 주문 ${rows.length}건을 ${name(to)}${to === 'none' ? '으로' : '로'} 옮겼어요.`
+    + (already ? ` 원래 있던 ${already}건과 같이 보여요.` : '');
+  for (const r of rows) putShip(r, to);
+  state.bulkDay = '';
+  saveHeld();
+  recomputeCross();
+  // 옮긴 날짜를 바로 보여준다. 오늘로 옮겼으면 고칠 것이 있는 탭부터 보여준다.
+  state.day = to;
+  if (to === 'today') state.tab = rows.some(hasRed) ? 'fix' : 'ready';
+  renderRows(true); renderBar();
+  state.bulk = { from, to, undo };
+  $('#bulkDoneText').textContent = text;
+  $('#bulkDone').hidden = false;
+}
+
+// 방금 한꺼번에 옮긴 것을 원래 날짜로 되돌린다. 그사이 내보냈거나 뺐거나 다른 날짜로 또 옮긴 주문은 건드리지 않는다.
+function undoBulk() {
+  const b = state.bulk;
+  clearBulk();
+  if (!b) return;
+  let n = 0;
+  for (const u of b.undo) {
+    const r = u.row;
+    if (!state.rows.includes(r) || r.exported || r.status === 'drop' || dayOf(r) !== b.to) continue;
+    r.status = u.status; r.shipDate = u.shipDate;
+    if (u.checkDate && !r.marks.includes('check_date')) r.marks.push('check_date');
+    n += 1;
+  }
+  saveHeld();
+  raiseDueHeld(); // 옮겨 둔 사이에 원래 출고일이 됐으면 오늘로 올린다
+  recomputeCross();
+  state.day = b.from;
+  if (b.from === 'today') autoTab();
+  renderRows(true); renderBar();
+  const left = b.undo.length - n;
+  toast(n ? `${n}건을 원래 날짜로 되돌렸어요.${left ? ` 그사이 바뀐 ${left}건은 그대로 뒀어요.` : ''}` : '그사이 모두 바뀌어서 되돌릴 주문이 없어요.', !n, 6000, 'move');
+}
+
+// 되돌리기 안내를 치운다 (닫기를 눌렀거나, 새로 읽거나 내보내서 되돌릴 뜻이 없어졌을 때)
+function clearBulk() {
+  state.bulk = null;
+  $('#bulkDone').hidden = true;
 }
 
 // 줄을 빼거나(버림) 되살린다
@@ -2333,6 +2513,7 @@ function renderDays() {
   if (focused) { const again = holder.querySelector(`[data-day="${focused}"]`) || pressed; if (again) again.focus(); }
   // 휴대폰에서는 날짜 줄이 한 줄로 옆으로 밀린다. 고른 칸이 화면 밖이면 보이게 민다.
   if (pressed && holder.scrollWidth > holder.clientWidth) holder.scrollLeft = Math.max(0, pressed.offsetLeft - (holder.clientWidth - pressed.offsetWidth) / 2);
+  renderBulk();
   // 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭을 감추고, 그 날짜의 주문을 한 표로 보여준다
   $('#secReview').classList.toggle('otherday', state.day !== 'today');
   const head = $('#dayHead');
@@ -2598,6 +2779,7 @@ function exportExcel() {
   // 내보낸 뒤 정리: 보낸 줄은 흐리게, 다른 날짜 줄은 저장, 어디까지 읽었는지 기억, 손님 주소 기억
   rememberAddresses(today);
   for (const r of today) r.exported = true;
+  clearBulk();
   rememberSent(today);
   for (const r of state.rows) if (r.status === 'hold') r.source = 'held';
   saveHeld();
@@ -2617,6 +2799,7 @@ function exportExcel() {
 
 // 새 파일을 올리면 이전에 읽은 내용은 비우고 다른 날짜에 보낼 주문만 남긴다
 function resetSession() {
+  clearBulk(); // 줄이 새로 만들어지므로 '한꺼번에 옮기기'를 되돌릴 수 없다
   const wasDemo = state.demo;
   const pastedRows = state.rows.filter((r) => /^(paste|shot)-/.test(String(r.threadKey)) && !r.exported);
   // 여기서 화면에서 비워지는 '끝내지 못한 일': 내보내지 않은 오늘 주문(백업에서 읽은 것), 읽지 못한 대화, 아직 안 읽은 대화.
@@ -2658,11 +2841,16 @@ function useMessages(messages, fileName) {
   state.messages = messages;
   // 앞 파일에서 끝내지 못한 문자가 새 파일에 하나라도 없으면, 이 화면에서는 엑셀을 내보내기 전까지 읽은 시각을 스스로 넘기지 않는다
   if (pending.length) { const have = new Set(messages.map((m) => `${m.phone}|${m.dt.getTime()}`)); if (pending.some((k) => !have.has(k))) state.unsavedDropped = true; }
-  state.fileNewest = messages.reduce((mx, m) => (!mx || m.dt > mx ? m.dt : mx), null);
-  // 기준 시각: 지난번에 기억해 둔 시각. 없으면 가장 최근 문자 전날 낮 12시.
-  const saved = Number(store.get(STORE.cutoff, ''));
-  if (saved > 0) state.cutoff = new Date(saved);
-  else { const d = new Date(state.fileNewest); d.setDate(d.getDate() - 1); d.setHours(12, 0, 0, 0); state.cutoff = d; }
+  // 앞날로 적힌 문자(보낸 쪽 시계가 틀린 문자나 광고)는 '가장 최근 문자'로 치지 않는다.
+  // 그 시각까지 읽은 것으로 기억하면, 그날이 올 때까지 새 주문이 하나도 안 읽히기 때문이다. 읽을 대화에서 빼지는 않는다.
+  const past = messages.filter((m) => m.dt.getTime() <= Date.now() + CLOCK_SLACK);
+  state.fileNewest = (past.length ? past : messages).reduce((mx, m) => (!mx || m.dt > mx ? m.dt : mx), null);
+  // 기준 시각: 지난번에 기억해 둔 시각. 없으면 처음 값.
+  const saved = savedCutoff();
+  state.cutoff = saved ? new Date(saved) : firstCutoff();
+  if (!saved && Number(store.get(STORE.cutoff, '')) > 0) {
+    toast(`지난번에 읽은 시각이 앞날로 잘못 적혀 있어서 ${fmtFull(state.cutoff)}로 되돌렸어요. 맞지 않으면 파일 아래 칸에서 고쳐 주세요.`, true, 12000);
+  }
   buildThreads();
   // 듀얼번호로 온 대화가 하나라도 있으면 그것만 읽게 기본으로 켠다 (개인 문자가 AI에 가지 않게)
   $('#dualOnly').checked = state.threads.some((t) => t.dual);
@@ -2986,6 +3174,7 @@ function init() {
     }
     state.rereadUntil = 0;
     state.lastReadKey = key;
+    clearBulk();
     raiseDueAndShow(); // 출고일이 된 주문이 있으면 먼저 올린다
     // 다시 읽을 때는 앞서 AI가 백업에서 읽은 '오늘 주문'만 비운다.
     // 다른 날짜로 맡아 뒀거나 거기서 올라온 줄, 손으로 넣은 줄, 이미 내보낸 줄, 캡처·붙여넣기로 읽은 줄은 남긴다.
@@ -3006,6 +3195,19 @@ function init() {
   $('#btnNoKeySettings').addEventListener('click', openSettings);
   updateKeyNotice();
   $('#btnAddRow').addEventListener('click', () => addManualRow(null));
+  // 출고일 한꺼번에 옮기기
+  $('#btnBulkOpen').addEventListener('click', openBulk);
+  $('#btnBulkCancel').addEventListener('click', () => { state.bulkDay = ''; renderBulk(); });
+  $('#bulkTo').addEventListener('change', () => {
+    renderBulk();
+    if ($('#bulkTo').value !== 'pick') return;
+    $('#bulkDate').focus();
+    try { $('#bulkDate').showPicker(); } catch (e) { /* 달력을 못 띄우는 브라우저에서는 칸에 직접 적는다 */ }
+  });
+  ['input', 'change'].forEach((ev) => $('#bulkDate').addEventListener(ev, renderBulk));
+  $('#btnBulk').addEventListener('click', moveAll);
+  $('#btnBulkUndo').addEventListener('click', undoBulk);
+  $('#btnBulkOk').addEventListener('click', clearBulk);
   $('#btnExport').addEventListener('click', exportExcel);
 
   // 설정 창
@@ -3018,7 +3220,14 @@ function init() {
   });
   $('#formSettings').addEventListener('submit', (e) => { e.preventDefault(); $('#btnSettingsSave').click(); });
   $('#btnTest').addEventListener('click', testConnection);
-  $('#btnClearCutoff').addEventListener('click', () => { store.del(STORE.cutoff); toast('기억한 시각을 지웠어요.'); });
+  $('#btnClearCutoff').addEventListener('click', () => {
+    store.del(STORE.cutoff);
+    // 파일을 올려 둔 채로 누르면 화면의 시각도 바로 되돌린다. 그대로 두면 지워지지 않은 것처럼 보인다.
+    if (!state.fileNewest || state.demo) { toast('기억한 시각을 지웠어요. 다음에 파일을 올리면 시각을 처음 값으로 잡아요.', false, 7000); return; }
+    state.cutoff = firstCutoff();
+    markNew(); renderLoaded();
+    toast(`기억한 시각을 지우고 ${fmtFull(state.cutoff)}로 되돌렸어요. 그 뒤에 온 문자를 새 주문으로 읽어요. 맞지 않으면 파일 아래 칸에서 고쳐 주세요.`, false, 10000);
+  });
   $('#btnClearBook').addEventListener('click', () => { store.del(STORE.book); renderBookInfo(); toast('기억한 손님 주소를 모두 지웠어요.'); if (!$('#secReview').hidden) renderRows(); });
   // 지난 엑셀 가져오기: 그동안 택배사에 올렸던 엑셀을 여러 개 골라 단골 주소록을 채운다
   $('#btnBookImport').addEventListener('click', () => $('#bookInput').click());
@@ -3058,8 +3267,9 @@ function init() {
     state.rows = state.rows.filter((r) => !saved(r));
     store.set(STORE.held, '[]' + HELD_MARK); // 비웠다는 것도 이 판의 표시와 함께 적는다
     state.heldSeen = new Set();
+    clearBulk();
     if (!$('#secReview').hidden) showReview();
-    toast(`받아 둔 주문 ${all.length}건을 모두 지웠어요.`);
+    toast(`받아 둔 주문 ${all.length}건을 모두 지웠어요. 문자에서 다시 읽으려면 파일을 올리고 그 아래 시각을 앞으로 당기세요. 이미 보낸 주문이 섞여 나올 수 있으니 확인하고 내보내세요.`, false, 12000);
   });
 
   // 붙여넣기, 예시, 원문 창

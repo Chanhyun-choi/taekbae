@@ -257,6 +257,11 @@ table.orders tr.grouphead td { background: #E9EEF0; font-weight: 800; padding: 8
 .day[aria-pressed="true"] .n { background: #fff; color: var(--ink); }
 .dayhint { margin: 0 0 14px; font-size: 13.5px; }
 #dayHead { margin: 0 0 10px; font-size: 16px; }
+/* 출고일 한꺼번에 옮기기: 날짜 줄 바로 아래에 한 줄로 열린다 */
+.bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--paper); }
+.bulk span { font-weight: 700; }
+.bulk select, .bulk input { min-height: 40px; padding: 6px 10px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; }
+#bulkDone { margin: 0 0 14px; }
 /* 오늘이 아닌 날짜를 볼 때는 '고칠 주문/다 채운 주문' 탭 줄을 감춘다 */
 #secReview.otherday .tabs { display: none; }
 .c-ship .late { margin-top: 4px; font-size: 12.5px; font-weight: 700; color: var(--red); }

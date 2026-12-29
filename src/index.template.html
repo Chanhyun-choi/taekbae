@@ -86,7 +86,21 @@
     </div>
     <!-- 날짜 줄: 오늘, 주문이 있는 다른 출고일들, 날짜 미정. 누르면 그날 보낼 주문이 보인다 -->
     <div class="days" id="days" role="group" aria-label="출고일"></div>
-    <p class="muted dayhint">날짜를 누르면 그날 보낼 주문이 보여요. 주문의 출고일을 바꾸면 그 날짜로 옮겨가요.</p>
+    <p class="muted dayhint">날짜를 누르면 그날 보낼 주문이 보여요. 주문의 출고일을 바꾸면 그 날짜로 옮겨가요. <button class="linkbtn" id="btnBulkOpen" type="button" hidden>한꺼번에 옮기기</button></p>
+    <!-- 한꺼번에 옮기기: 보고 있는 날짜의 주문을 모두 다른 출고일로 옮긴다. 위의 글자 단추를 눌러야 나온다 -->
+    <div class="bulk" id="bulk" hidden>
+      <span id="bulkText"></span>
+      <select id="bulkTo" aria-label="옮길 출고일"></select>
+      <input type="date" id="bulkDate" aria-label="옮길 날짜" hidden>
+      <button class="btn small" id="btnBulk" type="button" disabled>옮기기</button>
+      <button class="btn ghost small" id="btnBulkCancel" type="button">그만두기</button>
+    </div>
+    <!-- 한꺼번에 옮긴 뒤의 안내: 잘못 옮겼으면 여기서 바로 되돌린다 -->
+    <div class="notice pending" id="bulkDone" role="status" hidden>
+      <span id="bulkDoneText"></span>
+      <button class="btn small" id="btnBulkUndo" type="button">되돌리기</button>
+      <button class="btn ghost small" id="btnBulkOk" type="button">닫기</button>
+    </div>
     <h3 id="dayHead" hidden></h3>
     <div class="tabs" role="tablist">
       <!-- 오늘 출고할 주문은 두 탭으로 나뉜다: 손봐야 하는 것과 다 채워진 것 -->
